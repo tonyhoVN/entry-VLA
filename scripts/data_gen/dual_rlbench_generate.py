@@ -27,8 +27,8 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from entry_vla.sim.dual_rlbench.environment import SCENE_ID, make_environment  # noqa: E402
-from entry_vla.sim.dual_rlbench.layout import DuoFrankaLayout  # noqa: E402
+from entry_vla.sim.dual_rlbench.environment import SCENE_ID, make_environment, paint_background  # noqa: E402
+from entry_vla.sim.dual_rlbench.layout import DuoFrankaLayout, WristCameraSpec  # noqa: E402
 from entry_vla.sim.dual_rlbench.tasks import TASKS, get_task_class  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -44,10 +44,19 @@ def load_cfg(path):
     home = {a: list(map(float, v)) for a, v in cfg["home_tcp"].items()}
     for a in ("right", "left"):
         layout.home_q(a, home[a])     # fail early if the home pose is outside FR3 limits
+    wc = cfg.get("wrist_camera")
+    cfg["_wrist_spec"] = WristCameraSpec(**wc) if wc else None
     return cfg, layout, home
 
 
-def save_episode(demo, path, variation, descriptions, cameras, meta):
+def camera_size(cfg, cam):
+    """(W, H) for ``cam``: wrist cameras follow ``wrist_camera.resolution`` when configured."""
+    if cam.startswith("wrist") and cfg.get("_wrist_spec") is not None:
+        return tuple(int(x) for x in cfg["_wrist_spec"].resolution)
+    return tuple(cfg["image_size"])
+
+
+def save_episode(demo, path, variation, descriptions, cameras, meta, white_ids=()):
     from PIL import Image
     from rlbench.backend import utils
     from rlbench.backend.const import DEPTH_SCALE, LOW_DIM_PICKLE, VARIATION_DESCRIPTIONS, VARIATION_NUMBER
@@ -60,6 +69,9 @@ def save_episode(demo, path, variation, descriptions, cameras, meta):
                 if data is None:
                     continue
                 if dtype == "rgb":
+                    mask = obs.perception_data.get(f"{cam}_mask")
+                    if white_ids and mask is not None:   # background (walls/roof) -> white, by mask id
+                        data = paint_background(data, mask, white_ids)
                     img = Image.fromarray(data)
                     if cam == "front":
                         frames.append(img.copy())
@@ -100,7 +112,13 @@ def main():
     cfg, layout, home = load_cfg(args.config)
     if args.dry_run:
         print(json.dumps({"task": args.task, "scene_id": SCENE_ID, "layout": layout.as_dict(), "home_tcp": home,
-                          "home_q": {a: layout.home_q(a, home[a]).tolist() for a in home}}, indent=1))
+                          "home_q": {a: layout.home_q(a, home[a]).tolist() for a in home},
+                          "camera_sizes": {c: camera_size(cfg, c) for c in cfg["cameras"]},
+                          "wrist_camera": None if cfg["_wrist_spec"] is None else {
+                              "K": cfg["_wrist_spec"].K().tolist(),
+                              "perspective_angle_deg": cfg["_wrist_spec"].perspective_angle_deg(),
+                              "T_flange_cam_opencv": cfg["_wrist_spec"].T_flange_cam(layout, "right").tolist()},
+                          "white_background": cfg.get("white_background")}, indent=1))
         return
     if not os.environ.get("COPPELIASIM_ROOT"):
         sys.exit("COPPELIASIM_ROOT is not set (source scripts/setup/RLBench_env.sh)")
@@ -116,12 +134,13 @@ def main():
 
     oc = ObservationConfig()
     oc.set_all(True)
-    oc.camera_configs = {c: CameraConfig(image_size=tuple(cfg["image_size"]),
+    oc.camera_configs = {c: CameraConfig(image_size=camera_size(cfg, c),
                                          depth_in_meters=bool(cfg.get("depth_in_meters", False)),
                                          masks_as_one_channel=False) for c in cfg["cameras"]}
     np.random.seed(args.seed)
     env = make_environment(BimanualMoveArmThenGripper(BimanualJointPosition(), BimanualDiscrete()), oc, layout,
-                           home, headless=not args.no_headless)
+                           home, headless=not args.no_headless, wrist_camera=cfg["_wrist_spec"],
+                           white_background=cfg.get("white_background") or ())
     env.launch()
     task_cls = get_task_class(args.task)
     ep_root = os.path.join(args.out, args.task, "all_variations", "episodes")
@@ -155,7 +174,10 @@ def main():
                 save_episode(demo, path, variation, descriptions, cfg["cameras"],
                              {"scene_id": SCENE_ID, "acting_arm": "right", "provenance":
                               "RLBench scripted waypoints + motion planning (not teleoperation)",
-                              "layout_report": env.layout_report, "episode": rec})
+                              "layout_report": env.layout_report, "episode": rec,
+                              "rgb_background": "pixels of white_background shapes (by mask id) painted white; "
+                                                "depth and masks unchanged"},
+                             white_ids=list(env.layout_report["white_background"].values()))
                 summary["episodes"].append(rec)
                 logging.info("saved %s: %s", path, rec)
                 break

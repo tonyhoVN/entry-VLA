@@ -63,3 +63,58 @@ def test_base_geometry(layout):
     g = {x["name"]: x for x in base_box_and_rail(layout)}
     np.testing.assert_allclose(g["duo_rail_link"]["T_W"][:3, 1], [0, 0, 1], atol=1e-9)  # cylinder z along rail y
     np.testing.assert_allclose(g["duo_rail_link"]["T_W"][:3, 2], [0, -1, 0], atol=1e-9)
+
+
+def test_wrist_camera_extrinsics(layout):
+    from entry_vla.geometry.transforms import invert_T, make_T
+    from entry_vla.geometry.rotations import rot_z
+    from entry_vla.sim.dual_rlbench.layout import T_CV_COPPELIA, WristCameraSpec, origin_T
+
+    spec = WristCameraSpec(xyz=[0.0005, 0.082615, -0.152760], rpy=[-0.785398, 0.0, 3.141593])
+    T_tcp_cam = origin_T(spec.xyz, spec.rpy)
+    # matches the user-supplied OpenCV matrix
+    np.testing.assert_allclose(T_tcp_cam[:3, :3], [[-1, 0, 0], [0, -0.707107, -0.707107], [0, -0.707107, 0.707107]],
+                               atol=1e-5)
+    T_fc = spec.T_flange_cam(layout, "right")
+    np.testing.assert_allclose(T_fc, layout.T_flange_tcp("right") @ T_tcp_cam)
+    # flange -> tcp is 0.1034 m along z, so the camera sits 0.1034 - 0.15276 m along flange z
+    np.testing.assert_allclose(T_fc[2, 3], 0.1034 - 0.15276, atol=1e-9)
+    # sensor pose relative to a tip that coincides with the flange: OpenCV frame rotated pi about z
+    T_ts = spec.T_tip_sensor(layout, "right", np.eye(4))
+    np.testing.assert_allclose(T_ts, T_fc @ make_T(rot_z(np.pi)), atol=1e-12)
+    np.testing.assert_allclose(T_ts @ invert_T(T_CV_COPPELIA), T_fc, atol=1e-12)
+    for parent, T in (("flange", np.eye(4)), ("hand", layout.joints["right_fr3_hand_joint"].T_parent_child)):
+        s = WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, parent=parent)
+        np.testing.assert_allclose(s.T_flange_cam(layout, "right"), T @ T_tcp_cam)
+    with pytest.raises(ValueError):
+        WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, parent="elbow").T_flange_cam(layout, "right")
+    yawed = WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, parent_yaw_deg=90.0)
+    np.testing.assert_allclose(yawed.T_flange_cam(layout, "right"),
+                               layout.T_flange_tcp("right") @ make_T(rot_z(np.pi / 2)) @ T_tcp_cam, atol=1e-12)
+    # +90 deg about TCP z: the 8.3 cm offset moves from TCP +y (finger direction) to TCP -x (hand face)
+    off = invert_T(layout.T_flange_tcp("right")) @ yawed.T_flange_cam(layout, "right")
+    np.testing.assert_allclose(off[:3, 3], [-0.082615, 0.0005, -0.152760], atol=1e-9)
+
+
+def test_wrist_camera_intrinsics():
+    from entry_vla.sim.dual_rlbench.layout import WristCameraSpec
+
+    s = WristCameraSpec(xyz=[0, 0, 0], rpy=[0, 0, 0], resolution=(640, 480), fx=616.67)
+    assert abs(s.perspective_angle_deg() - np.degrees(2 * np.arctan(320 / 616.67))) < 1e-9
+    np.testing.assert_allclose(s.K(), [[616.67, 0, 320], [0, 616.67, 240], [0, 0, 1]])
+    # PyRep's K for this angle/resolution (vision_sensor.get_intrinsic_matrix, sign flipped) recovers fx, fy
+    pa = np.radians(s.perspective_angle_deg())
+    pa_y = 2 * np.arctan(np.tan(pa / 2) / (640 / 480))
+    np.testing.assert_allclose([640 / (2 * np.tan(pa / 2)), 480 / (2 * np.tan(pa_y / 2))], [616.67, 616.67])
+
+
+def test_paint_background_by_mask_id():
+    from entry_vla.sim.dual_rlbench.environment import paint_background
+
+    rgb = np.full((2, 3, 3), 7, np.uint8)
+    ids = np.array([[5, 66, 70000], [5, 1, 66]])
+    mask = np.stack([ids % 256, (ids // 256) % 256, ids // 65536], -1)
+    out = paint_background(rgb, mask.astype(np.float64) / 255.0, [5, 70000])   # float mask as RLBench returns
+    assert (out[ids == 5] == 255).all() and (out[ids == 70000] == 255).all()
+    assert (out[(ids != 5) & (ids != 70000)] == 7).all() and (rgb == 7).all()   # input untouched
+    np.testing.assert_array_equal(paint_background(rgb, mask.astype(np.uint8), [5, 70000]), out)

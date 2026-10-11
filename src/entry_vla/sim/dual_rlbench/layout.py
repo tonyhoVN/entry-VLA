@@ -156,6 +156,60 @@ class DuoFrankaLayout:
                 "T_flange_tcp": {a: self.T_flange_tcp(a).tolist() for a in ARMS}}
 
 
+# CoppeliaSim vision sensors look along +z with image x left / y up: the OpenCV optical frame
+# rotated pi about z (PyRep's negative-focal intrinsics, see geometry.camera.normalize_negative_focal).
+T_CV_COPPELIA = make_T(rot_z(np.pi))
+
+
+@dataclass
+class WristCameraSpec:
+    """Hand-eye camera: OpenCV optical frame (x right, y down, z forward) in a hand frame.
+
+    ``parent``: ``hand_tcp`` (URDF ``<arm>_fr3_hand_tcp``, flange + hand rotation + 0.1034 m),
+    ``hand`` (``<arm>_fr3_hand``) or ``flange`` (``<arm>_fr3_link8``). Pinhole with square pixels and
+    a centred principal point (all PyRep can render); ``fx`` in pixels at ``resolution`` (W, H).
+    ``parent_yaw_deg`` rotates the parent frame about its z before applying (xyz, rpy): the frame the
+    extrinsics were given in (e.g. an ``ee_link`` yawed relative to ``hand_tcp``).
+    """
+
+    xyz: Sequence[float]
+    rpy: Sequence[float]
+    parent: str = "hand_tcp"
+    parent_yaw_deg: float = 0.0
+    resolution: Sequence[int] = (640, 480)
+    fx: float = 616.67
+    near: float = 0.01
+    far: float = 10.0
+
+    def T_flange_parent(self, layout: DuoFrankaLayout, arm: str) -> np.ndarray:
+        if self.parent == "flange":
+            T = np.eye(4)
+        elif self.parent == "hand":
+            T = layout.joints[f"{arm}_fr3_hand_joint"].T_parent_child
+        elif self.parent == "hand_tcp":
+            T = layout.T_flange_tcp(arm)
+        else:
+            raise ValueError(f"unknown wrist camera parent {self.parent!r}")
+        return T @ make_T(rot_z(np.radians(self.parent_yaw_deg)))
+
+    def T_flange_cam(self, layout: DuoFrankaLayout, arm: str) -> np.ndarray:
+        """OpenCV camera in the flange (link8) frame."""
+        return self.T_flange_parent(layout, arm) @ origin_T(self.xyz, self.rpy)
+
+    def T_tip_sensor(self, layout: DuoFrankaLayout, arm: str, T_flange_tip: np.ndarray) -> np.ndarray:
+        """CoppeliaSim sensor pose relative to RLBench's ``Panda_<side>Arm_tip`` dummy."""
+        from ...geometry.transforms import invert_T
+        return invert_T(T_flange_tip) @ self.T_flange_cam(layout, arm) @ T_CV_COPPELIA
+
+    def perspective_angle_deg(self) -> float:
+        """CoppeliaSim's angle spans the larger image dimension."""
+        return float(np.degrees(2.0 * np.arctan(max(self.resolution) / 2.0 / self.fx)))
+
+    def K(self) -> np.ndarray:
+        W, H = self.resolution
+        return np.array([[self.fx, 0.0, W / 2.0], [0.0, self.fx, H / 2.0], [0.0, 0.0, 1.0]])
+
+
 def base_box_and_rail(layout: DuoFrankaLayout) -> List[dict]:
     """Primitive geometry of ``base_link`` (0.2^3-ish box) and ``rail_link`` (cylinder along y), from base_system.xacro."""
     return [{"name": "duo_base_link", "kind": "cuboid", "size": [0.2, 0.2, 0.15], "T_W": layout.T_W_base(),

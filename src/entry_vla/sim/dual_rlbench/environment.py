@@ -3,7 +3,7 @@ as the ``prismatic_fr3_duo`` robot (one base block on a rail, arms at +-0.1 m
 rolled -+45 deg), FR3 joint limits and a duo home pose.
 
 Runs in the ``peract2`` env (CPython 3.8, CoppeliaSim 4.1). Scene id
-``dual_rlbench_fr3duo_v1``; it is a separately named custom scene, not the stock
+``dual_rlbench_fr3duo_v2``; it is a separately named custom scene, not the stock
 PerAct2 layout, so stock PerAct2 demonstrations do not transfer to it.
 
 What is modelled from the URDF: mount transforms, slider position (static, not
@@ -22,9 +22,9 @@ from typing import Dict, Optional, Sequence
 
 import numpy as np
 
-from .layout import ARMS, DuoFrankaLayout, base_box_and_rail
+from .layout import ARMS, DuoFrankaLayout, WristCameraSpec, base_box_and_rail
 
-SCENE_ID = "dual_rlbench_fr3duo_v1"
+SCENE_ID = "dual_rlbench_fr3duo_v2"  # v2: hand-eye wrist camera + white walls
 DEFAULT_HOME_TCP = {"right": (0.15, -0.25, 1.15), "left": (0.15, 0.25, 1.15)}
 _ARM_NAME = {"right": "Panda_rightArm", "left": "Panda_leftArm"}
 # RLBench's Panda model reads joint 4 offset from the Franka DH angle: q_DH = q_sim + offset.
@@ -106,8 +106,58 @@ def apply_duo_layout(pyrep, arms: Dict[str, object], layout: DuoFrankaLayout,
     return report
 
 
+def apply_wrist_cameras(arms: Dict[str, object], layout: DuoFrankaLayout, spec: WristCameraSpec,
+                        report: Dict[str, object]) -> None:
+    """Re-pose ``cam_wrist_<side>`` (and its mask twin) to the hand-eye extrinsics and set its FOV.
+
+    Resolution is set by RLBench from the camera's ``CameraConfig.image_size`` (pass ``spec.resolution``).
+    """
+    from pyrep.objects.object import Object
+    from pyrep.objects.vision_sensor import VisionSensor
+
+    for side in ARMS:
+        tip = arms[side].get_tip()
+        T_tip_sensor = spec.T_tip_sensor(layout, side, np.asarray(report["arms"][side]["T_flange_rlbench_tip"]))
+        for name in (f"cam_wrist_{side}", f"cam_wrist_{side}_mask"):
+            if not Object.exists(name):
+                continue
+            v = VisionSensor(name)
+            v.set_matrix(T_tip_sensor, relative_to=tip)
+            v.set_perspective_angle(spec.perspective_angle_deg())
+            v.set_near_clipping_plane(spec.near)
+            v.set_far_clipping_plane(spec.far)
+        report["arms"][side]["wrist_camera"] = {
+            "parent": spec.parent, "parent_yaw_deg": spec.parent_yaw_deg, "xyz": list(spec.xyz), "rpy": list(spec.rpy), "resolution": list(spec.resolution),
+            "K": spec.K().tolist(), "perspective_angle_deg": spec.perspective_angle_deg(),
+            "T_flange_cam_opencv": spec.T_flange_cam(layout, side).tolist(), "T_tip_sensor": T_tip_sensor.tolist()}
+
+
+def background_handles(names: Sequence[str]) -> Dict[str, int]:
+    """CoppeliaSim handles of the room shapes (walls/roof) whose pixels are painted white at save time.
+
+    Recolouring the walls in the simulator is not enough: the OpenGL3 sensor render halves diffuse
+    colour (white -> ~129) and ignores emission, and 4.1 has no per-sensor background colour.
+    """
+    from pyrep.objects.object import Object
+
+    return {n: Object.get_object(n).get_handle() for n in names if Object.exists(n)}
+
+
+def paint_background(rgb: np.ndarray, mask_rgb: np.ndarray, handles: Sequence[int],
+                     color=(255, 255, 255)) -> np.ndarray:
+    """Set RGB pixels whose mask id (RLBench RGB-encoded handle, float [0,1] or uint8) is in ``handles``."""
+    m = np.asarray(mask_rgb)
+    m = np.rint(m * 255).astype(np.int64) if m.dtype.kind == "f" else m.astype(np.int64)
+    ids = m[..., 0] + 256 * m[..., 1] + 65536 * m[..., 2]
+    out = np.array(rgb, copy=True)
+    out[np.isin(ids, list(handles))] = color
+    return out
+
+
 def make_environment(action_mode, obs_config, layout: DuoFrankaLayout,
-                     home_tcp: Optional[Dict[str, Sequence[float]]] = None, headless: bool = True, **kwargs):
+                     home_tcp: Optional[Dict[str, Sequence[float]]] = None, headless: bool = True,
+                     wrist_camera: Optional[WristCameraSpec] = None, white_background: Sequence[str] = (),
+                     **kwargs):
     """Build a ``DualRLBenchEnvironment`` (imports RLBench lazily)."""
     from rlbench.backend.const import BIMANUAL_TTT_FILE
     from rlbench.backend.robot import BimanualRobot
@@ -140,6 +190,10 @@ def make_environment(action_mode, obs_config, layout: DuoFrankaLayout,
                                                   self.layout, self.home_tcp)
             logging.info("duo layout axis err (m): %s", {a: round(r["joint_axis_err_m"], 6)
                                             for a, r in self.layout_report["arms"].items()})
+            if wrist_camera is not None:
+                apply_wrist_cameras({"right": right_arm, "left": left_arm}, self.layout, wrist_camera,
+                                    self.layout_report)
+            self.layout_report["white_background"] = background_handles(white_background)
             self._robot = BimanualRobot(right_arm, PandaGripperRight(), left_arm, PandaGripperLeft())
             if self._randomize_every is not None:
                 raise NotImplementedError("domain randomization is not wired for DualRLBench")

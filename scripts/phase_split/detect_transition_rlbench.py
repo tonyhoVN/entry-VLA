@@ -106,8 +106,11 @@ def tile(ep, i, phase, scale, cameras=None):
         d8 = (np.clip((d - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8)
         dc = cv2.applyColorMap(255 - d8, cv2.COLORMAP_VIRIDIS)[..., ::-1]
         h, w = rgb.shape[:2]
-        rgb = cv2.resize(rgb, (w * scale, h * scale), interpolation=cv2.INTER_NEAREST)
-        dc = cv2.resize(dc, (w * scale, h * scale), interpolation=cv2.INTER_NEAREST)
+        if not rgbs:
+            H = h * scale             # tiles share the first camera's (scaled) height, aspect kept
+        size = (max(1, round(w * H / h)), H)
+        rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_NEAREST if h * scale == H else cv2.INTER_AREA)
+        dc = cv2.resize(dc, size, interpolation=cv2.INTER_NEAREST)
         cv2.putText(rgb, cam, (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
         rgbs.append(rgb)
         deps.append(np.ascontiguousarray(dc))
@@ -120,6 +123,9 @@ def tile(ep, i, phase, scale, cameras=None):
 
 
 def write_video(path, frames, fps):
+    h0, w0 = frames[0].shape[:2]
+    if h0 % 2 or w0 % 2:   # libx264 + yuv420p needs even dimensions: pad one black row/column
+        frames = [np.pad(f, ((0, h0 % 2), (0, w0 % 2), (0, 0))) for f in frames]
     h, w = frames[0].shape[:2]
     cmd = [shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", path]

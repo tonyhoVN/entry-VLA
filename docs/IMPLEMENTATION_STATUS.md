@@ -166,3 +166,11 @@ The server checkout still has the old layout until it pulls this commit.
   TCP/touch/joint forces; video uses wrist_<arm>). DualRLBench right_close_microwave seed 0 ep0 ->
   `data/entry_process/dual_rlbench_seed0/right_close_microwave/variation0/episode0/contact`: onset 40, door motion
   41, split 35. Single-arm output unchanged (close_box seed20 curve CSV identical to the previous script).
+- Scene v2 (`dual_rlbench_fr3duo_v2`), 2026-10-11: hand-eye wrist cameras from the user's ee_link->camera_optical
+  extrinsics (xyz 0.0005 0.082615 -0.15276, rpy -0.785398 0 3.141593, OpenCV), ee_link = hand_tcp yawed +90 deg
+  (user-confirmed; yaw 0 puts the camera inside link7, 100% robot pixels). Nominal D435i K (616.67, 640x480).
+  Recorded extrinsics/K match the spec exactly; the view is still ~86% hand with fingertips at the image top.
+  White background: walls/roof RGB pixels painted white by mask id at save (the OpenGL3 sensor render halves
+  diffuse colour and ignores emission; no per-sensor background colour in CoppeliaSim 4.1). Depth/masks unchanged.
+  Episode seed 0: `data/raw/dual_rlbench_v2/...`, success, 75 frames; video `runs/dual_rlbench/right_close_microwave_v2_ep0.mp4`;
+  contact split `data/entry_process/dual_rlbench_v2_seed0/...`: onset 40, split 35 (same as v1).

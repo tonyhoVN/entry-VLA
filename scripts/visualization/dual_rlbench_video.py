@@ -68,7 +68,13 @@ def main():
         tiles = []
         for cam in a.cameras:
             im = np.asarray(Image.open(os.path.join(a.episode, f"{cam}_rgb", f"rgb_{i:04d}.png")).convert("RGB"))
-            im = np.ascontiguousarray(cv2.resize(im, (T, T), interpolation=cv2.INTER_LINEAR))
+            h, w = im.shape[:2]       # fit inside T x T, aspect kept, black letterbox
+            r = T / max(h, w)
+            im = cv2.resize(im, (round(w * r), round(h * r)), interpolation=cv2.INTER_AREA)
+            box = np.zeros((T, T, 3), np.uint8)
+            y0, x0 = (T - im.shape[0]) // 2, (T - im.shape[1]) // 2
+            box[y0:y0 + im.shape[0], x0:x0 + im.shape[1]] = im
+            im = box
             text(im, cam, (8, T - 10))
             tiles.append(im)
         grid = np.concatenate([np.concatenate(tiles[:2], 1), np.concatenate(tiles[2:], 1)], 0)
