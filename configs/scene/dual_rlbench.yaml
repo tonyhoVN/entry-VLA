@@ -14,13 +14,18 @@ image_size: [256, 256]
 cameras: [over_shoulder_left, over_shoulder_right, overhead, wrist_right, wrist_left, front]
 depth_in_meters: false          # saved depth PNGs: RGB-packed linear buffer (DEPTH_SCALE 2**24-1), as the fork does
 # Hand-eye camera on both arms (same mount in each hand frame). Extrinsics: OpenCV optical frame
-# (X right, Y down, Z forward) in the user's ee_link (ee_link -> camera_optical_frame). ee_link = URDF TCP
-# <arm>_fr3_hand_tcp rotated +90 deg about z (user-confirmed 2026-10-11): with yaw 0 the camera lands inside
-# link7 of the Panda/FR3 model. Even so ~86% of the view is the hand, fingertips at the image top.
+# (X right, Y down, Z forward) in the user's ee_link (ee_link -> camera_optical_frame). ee_link (user,
+# 2026-10-11): x = parallel-gripper (finger) direction, y = along flange <-> fingertip, origin at the TCP.
+# Taken literally (y toward the fingertip) the camera looks back at the arm for every origin/sign, so y points
+# fingertip -> flange; x sign = camera on the hand face toward the robot base, looking out (user-chosen).
+# Result: camera 8.3 cm from the TCP toward the flange, 15.3 cm off the hand face, 45 deg toward the fingers.
 # Intrinsics: nominal D435i from dual_manipulation_isaac_sim camera.yaml (fx = fy = 616.67 at 640x480).
 wrist_camera:
   parent: hand_tcp              # hand_tcp | hand | flange
-  parent_yaw_deg: 90.0          # ee_link = parent rotated about z
+  ee_axes_in_parent:            # ee_link axes as hand_tcp vectors
+    x: [0.0, -1.0, 0.0]         # finger direction (opposite of TCP y)
+    y: [0.0, 0.0, -1.0]         # fingertip -> flange
+    z: [1.0, 0.0, 0.0]          # normal of the hand face
   xyz: [0.0005, 0.082615, -0.152760]
   rpy: [-0.785398, 0.0, 3.141593]
   resolution: [640, 480]        # (W, H); overrides image_size for wrist_right / wrist_left

@@ -168,14 +168,14 @@ class WristCameraSpec:
     ``parent``: ``hand_tcp`` (URDF ``<arm>_fr3_hand_tcp``, flange + hand rotation + 0.1034 m),
     ``hand`` (``<arm>_fr3_hand``) or ``flange`` (``<arm>_fr3_link8``). Pinhole with square pixels and
     a centred principal point (all PyRep can render); ``fx`` in pixels at ``resolution`` (W, H).
-    ``parent_yaw_deg`` rotates the parent frame about its z before applying (xyz, rpy): the frame the
-    extrinsics were given in (e.g. an ``ee_link`` yawed relative to ``hand_tcp``).
+    ``ee_axes_in_parent``: the x, y, z axes of the frame the extrinsics were given in (e.g. the user's
+    ``ee_link``), as unit vectors in ``parent``; must form a proper rotation. Default: same as ``parent``.
     """
 
     xyz: Sequence[float]
     rpy: Sequence[float]
     parent: str = "hand_tcp"
-    parent_yaw_deg: float = 0.0
+    ee_axes_in_parent: Optional[Dict[str, Sequence[float]]] = None
     resolution: Sequence[int] = (640, 480)
     fx: float = 616.67
     near: float = 0.01
@@ -190,7 +190,15 @@ class WristCameraSpec:
             T = layout.T_flange_tcp(arm)
         else:
             raise ValueError(f"unknown wrist camera parent {self.parent!r}")
-        return T @ make_T(rot_z(np.radians(self.parent_yaw_deg)))
+        return T @ make_T(self.R_parent_ee())
+
+    def R_parent_ee(self) -> np.ndarray:
+        if self.ee_axes_in_parent is None:
+            return np.eye(3)
+        R = np.stack([np.asarray(self.ee_axes_in_parent[k], dtype=np.float64) for k in "xyz"], axis=1)
+        if not (np.allclose(R.T @ R, np.eye(3), atol=1e-9) and np.linalg.det(R) > 0):
+            raise ValueError(f"ee_axes_in_parent is not a right-handed orthonormal frame: {self.ee_axes_in_parent}")
+        return R
 
     def T_flange_cam(self, layout: DuoFrankaLayout, arm: str) -> np.ndarray:
         """OpenCV camera in the flange (link8) frame."""
