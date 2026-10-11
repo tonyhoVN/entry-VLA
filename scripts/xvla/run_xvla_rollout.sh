@@ -6,7 +6,7 @@
 #      then X-VLA closed loop; video + json.
 # Run from the repo root (server):  bash scripts/xvla/run_xvla_rollout.sh
 # Env overrides: TASK (close_microwave), VAR (0), SEED (random 1000-9999), CKPT, PORT (6010), PRE_FRAMES (10),
-#   GPU (1), EXEC_STEPS (10), MAX_QUERIES (40), ENTRY_CKPT (entry diffusion best.pt; unset = oracle entry),
+#   VIDEO_RES (e.g. 1280x720: high-res video cameras), GPU (1), EXEC_STEPS (10), MAX_QUERIES (40), ENTRY_CKPT (entry diffusion best.pt; unset = oracle entry),
 #   ENTRY_PY (entrytrain env python), OUT_TAG (suffix of the output folder), RAW_ROOT, PROC_ROOT, OUT_ROOT, SIM_PY, PROC_PY, XVLA_PY,
 #   DISPLAY / XAUTHORITY (CoppeliaSim needs an X display), COPPELIASIM_ROOT.
 set -uo pipefail
@@ -59,7 +59,7 @@ grep -q "server ready" "$OUT/server.log" || { echo "server did not start"; tail 
 
 echo "== rollout: planner -> entry, then X-VLA"
 "$SIM_PY" scripts/xvla/rollout_xvla_rlbench.py --task "$TASK" --episode "$EP" --contact "$PROC/contact/contact.json" \
-  "${ENTRY_ARGS[@]}" --port "$PORT" --exec-steps "$EXEC_STEPS" --max-queries "$MAX_QUERIES" --out "$OUT" > "$OUT/rollout.log" 2>&1
+  "${ENTRY_ARGS[@]}" --port "$PORT" --exec-steps "$EXEC_STEPS" --max-queries "$MAX_QUERIES" ${VIDEO_RES:+--video-res "$VIDEO_RES"} --out "$OUT" > "$OUT/rollout.log" 2>&1
 rc=$?
 tail -n 25 "$OUT/rollout.log"
 echo "== video: $OUT/rollout.mp4 (exit $rc)"

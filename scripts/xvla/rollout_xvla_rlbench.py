@@ -107,6 +107,10 @@ def main():
                     help="do not replay the demo's planned joint path when every planning attempt fails")
     ap.add_argument("--image-size", type=int, default=256, help="must match the training images")
     ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--video-res", default=None, metavar="WxH",
+                    help="render the video from separate high-res copies of the cameras (e.g. 1280x720): front as the "
+                         "main view, overhead + wrist as insets; the policy images stay at --image-size. "
+                         "Default: tile the policy images")
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or os.path.expanduser("~/miniconda3/envs/entryproc/bin/ffmpeg"))
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -172,10 +176,41 @@ def main():
                                                                 np.asarray(demo[0].task_low_dim_state).ravel()[:10]).max())}
         state = {"phase": "phase 1: motion planning", "success": False, "step": 0}
 
+        vcams = None
+        if a.video_res:
+            from pyrep.objects.vision_sensor import VisionSensor
+            vw, vh = (int(x) for x in a.video_res.lower().split("x"))
+            inset = vh // 3
+            vcams = {}
+            for v, res in (("front", (vw, vh)), ("overhead", (inset, inset)), ("wrist", (inset, inset))):
+                src = VisionSensor(f"cam_{v}")
+                cam = src.copy()
+                cam.set_parent(src, keep_in_place=True)    # follows the wrist
+                cam.set_resolution(list(res))
+                cam.set_explicit_handling(1)
+                vcams[v] = cam
+            rec["video"] = {"res": [vw, vh], "main": "front", "insets": ["overhead", "wrist"]}
+
+        def render_hd():
+            out = {}
+            for v, cam in vcams.items():
+                cam.handle_explicitly()
+                out[v] = (np.clip(cam.capture_rgb(), 0, 1) * 255).astype(np.uint8)
+            img = out["front"].copy()
+            s_ = out["wrist"].shape[0]
+            for i, v in enumerate(("overhead", "wrist")):
+                y0 = 40 + i * (s_ + 6)
+                img[y0:y0 + s_, img.shape[1] - s_ - 6:img.shape[1] - 6] = out[v]
+                cv2.putText(img, v, (img.shape[1] - s_, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            return img
+
         def frame(obs):
-            tiles = [obs.perception_data[f"{v}_rgb"] for v in VIEWS]
-            img = np.ascontiguousarray(np.hstack(tiles))
-            img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+            if vcams is not None:
+                img = np.ascontiguousarray(render_hd())
+            else:
+                tiles = [obs.perception_data[f"{v}_rgb"] for v in VIEWS]
+                img = np.ascontiguousarray(np.hstack(tiles))
+                img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
             color = (60, 140, 255) if state["phase"].startswith("phase 1") else (255, 140, 40)
             cv2.rectangle(img, (0, 0), (img.shape[1], 34), (20, 20, 20), -1)
             txt = f"{state['phase']} | step {state['step']}" + (" | SUCCESS" if state["success"] else "")
