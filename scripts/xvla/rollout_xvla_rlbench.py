@@ -107,6 +107,9 @@ def main():
                     help="do not replay the demo's planned joint path when every planning attempt fails")
     ap.add_argument("--image-size", type=int, default=256, help="must match the training images")
     ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--no-entry-marker", dest="entry_marker", action="store_false",
+                    help="do not draw the target entry pose (axis triad overlay on --video-res frames) during phase 1; "
+                         "it is always cleared before X-VLA starts")
     ap.add_argument("--video-res", default=None, metavar="WxH",
                     help="render the video from separate high-res copies of the cameras (e.g. 1280x720): front as the "
                          "main view, overhead + wrist as insets; the policy images stay at --image-size. "
@@ -191,11 +194,31 @@ def main():
                 vcams[v] = cam
             rec["video"] = {"res": [vw, vh], "main": "front", "insets": ["overhead", "wrist"]}
 
+        def draw_pose(img, cam, pose, L=0.08):
+            # RLBench convention (pointcloud_from_depth_and_camera_params): pixel = K @ inv(T_WC)[:3] @ p_W
+            P = cam.get_intrinsic_matrix() @ np.linalg.inv(cam.get_matrix())[:3]
+            R = quat_xyzw_to_R(pose[3:7])
+            pts = np.vstack([pose[:3], pose[:3] + L * R.T]).T                    # origin, x, y, z tips
+            uvw = P @ np.vstack([pts, np.ones(4)])
+            if np.any(uvw[2] <= 0):
+                return img
+            uv = (uvw[:2] / uvw[2]).T.round().astype(int)
+            t = max(2, img.shape[0] // 150)
+            for k, col in ((1, (255, 40, 40)), (2, (40, 220, 40)), (3, (40, 120, 255))):
+                cv2.line(img, tuple(uv[0]), tuple(uv[k]), col, t, cv2.LINE_AA)
+            cv2.circle(img, tuple(uv[0]), 2 * t, (255, 210, 0), -1, cv2.LINE_AA)
+            if img.shape[0] > 400:
+                cv2.putText(img, "predicted entry", (int(uv[0][0]) + 12, int(uv[0][1]) - 12),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 210, 0), 2, cv2.LINE_AA)
+            return img
+
         def render_hd():
             out = {}
             for v, cam in vcams.items():
                 cam.handle_explicitly()
                 out[v] = (np.clip(cam.capture_rgb(), 0, 1) * 255).astype(np.uint8)
+                if state.get("marker") is not None:
+                    out[v] = draw_pose(np.ascontiguousarray(out[v]), cam, state["marker"])
             img = out["front"].copy()
             s_ = out["wrist"].shape[0]
             for i, v in enumerate(("overhead", "wrist")):
@@ -276,8 +299,14 @@ def main():
                                 break
                 yield "replay of the demo's planned joint path (RLBench demo planner)", replay
 
+        # target entry pose drawn as a 2D overlay on the video frames only (axis triad: x red, y green,
+        # z = approach blue); nothing is added to the scene, and it is cleared before X-VLA starts
+        def show_marker(pose):
+            state["marker"] = None if (pose is None or not a.entry_marker) else np.asarray(pose, dtype=np.float64)
+
         plan_ok, attempts = False, []
         for ci, cand in enumerate(candidates):
+            show_marker(cand)
             for name, fn in plan_attempts(cand):
                 state["phase"] = f"phase 1: motion planning [cand {ci}, {name.split(' (')[0]}]"
                 try:
@@ -300,6 +329,11 @@ def main():
                          float(np.linalg.norm(entry_pose[:3] - oracle_pose[:3])),
                          "time_s": round(time.time() - t0, 1)}
         print("phase 1", rec["phase1"], flush=True)
+
+        show_marker(entry_pose)
+        for _ in range(a.fps):               # hold the arrival with the target marker for 1 s of video
+            writer.add(frame(scene.get_observation()))
+        show_marker(None)
 
         # ---- phase 2: X-VLA closed loop
         state["phase"] = "phase 2: X-VLA"
