@@ -86,7 +86,7 @@ class DuoFrankaLayout:
     joints: Dict[str, UrdfJoint] = field(default_factory=dict)
 
     @classmethod
-    def from_urdf(cls, urdf_path: str = DEFAULT_URDF, rail_xyz=(-0.40, 0.0, 0.767), rail_yaw: float = 0.0,
+    def from_urdf(cls, urdf_path: str = DEFAULT_URDF, rail_xyz=(-0.20, 0.0, 0.767), rail_yaw: float = 0.0,
                   slider: float = 0.0) -> "DuoFrankaLayout":
         urdf_path = os.path.abspath(os.path.expanduser(urdf_path))
         if not os.path.isfile(urdf_path):

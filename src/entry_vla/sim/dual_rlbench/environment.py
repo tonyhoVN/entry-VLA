@@ -25,7 +25,7 @@ import numpy as np
 from .layout import ARMS, DuoFrankaLayout, base_box_and_rail
 
 SCENE_ID = "dual_rlbench_fr3duo_v1"
-DEFAULT_HOME_TCP = {"right": (-0.05, -0.25, 1.15), "left": (-0.05, 0.25, 1.15)}
+DEFAULT_HOME_TCP = {"right": (0.15, -0.25, 1.15), "left": (0.15, 0.25, 1.15)}
 _ARM_NAME = {"right": "Panda_rightArm", "left": "Panda_leftArm"}
 # RLBench's Panda model reads joint 4 offset from the Franka DH angle: q_DH = q_sim + offset.
 # Least-squares fit of joint axes vs geometry.franka MDH over 6 random configs of the stock

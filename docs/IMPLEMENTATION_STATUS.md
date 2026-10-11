@@ -139,7 +139,7 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 - `src/entry_vla/sim/dual_rlbench/{layout,environment,tasks}.py`, `configs/scene/dual_rlbench.yaml`,
   `configs/robots/prismatic_fr3_duo.urdf` (copy of dual_manipulation_isaac_sim xacro output, sha256 0e008e2d...),
   `scripts/data_gen/dual_rlbench_generate.py`, `tests/test_dual_rlbench_layout.py` (7 offline tests, pass in entryvla + peract2).
-- PerAct2 bimanual scene; both Panda trees re-mounted at the URDF mounts (base on rail at world (-0.40, 0, 0.767),
+- PerAct2 bimanual scene; both Panda trees re-mounted at the URDF mounts (base on rail at world (-0.20, 0, 0.767),
   arms +-0.1 m y rolled -+45 deg), FR3 joint limits, top-down home TCPs solved by IK. Slider static. Base block/rail
   are render-only (link0 sits inside the URDF's visual block). Arm meshes/inertias are still RLBench Panda (same chain).
 - Found: RLBench's Panda model reads joint 4 offset from Franka DH: q_DH = q_sim + 0.0698 (fit 0.0697, stock scene
@@ -149,6 +149,11 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 - `right_close_microwave`: stock ttm/waypoints mapped to the right arm; left arm holds its tip. One local headless
   demo, seed 0: success, 78 frames, 26 infeasible placement checks before a reachable one (right-arm reach is
   marginal at this mount); left tip drift 0.6 mm. Scripted waypoint+planner demo, not teleoperation.
+- Reach fix (slider stays fixed at 0; IK/planning are per-arm 7-DoF, base->arm): waypoint1 (door push) is always at
+  y ~ +0.17..+0.31. Offline IK, 20 placements: rail x -0.40 5%, -0.20 60%, -0.10 70% (block would overlap spawn
+  area); FR3 vs Panda limits not the cause. Default rail x now -0.20 (block just behind table edge -0.075).
+  Sim, seed 0: 3/3 episodes succeeded first attempt (68-75 frames, 7-11 s); 11 feasibility checks, 5 unreachable,
+  2 robot-collision placements.
 - Pending user-run: more episodes, e.g. `scripts/data_gen/dual_rlbench_generate.py --task right_close_microwave
   --out data/raw/dual_rlbench --episodes 20 --seed 0` (peract2 env, COPPELIASIM_ROOT set).
 
