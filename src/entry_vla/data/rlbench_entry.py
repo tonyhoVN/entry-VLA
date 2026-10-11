@@ -1,4 +1,4 @@
-"""Single-arm entry-pose samples from RLBench episodes + contact phase split (scripts/contact_phase_split.py).
+"""Single-arm entry-pose samples from RLBench episodes + contact phase split (scripts/phase_split/contact_phase_split.py).
 
 Label: the entry (manipulation-start) pose is the measured TCP pose at ``split_frame`` of
 ``contact/contact.json`` (``--pre-frames`` before the first end-effector contact). Episodes whose split

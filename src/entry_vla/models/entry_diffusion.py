@@ -3,7 +3,7 @@
 Pose x = [p_C / pos_scale (3), rot6d (6)] with p_C = p_W - c (object-centroid canonical frame, axes
 parallel to world) and R_C = R_W. Condition
     c = Fuse(E_PointNet++(P_C), E_vision(I_crop), E_text(l))
-where E_vision / E_text are frozen VLM features (precomputed, scripts/embed_vlm_features.py), projected
+where E_vision / E_text are frozen VLM features (precomputed, scripts/entry_model/embed_vlm_features.py), projected
 and, for the per-camera crop tokens, attention-pooled with a validity mask. The noise predictor
 eps_theta(x_n, n, c) is an MLP with FiLM residual blocks. Training: DDPM epsilon objective with a cosine
 schedule and condition dropout (classifier-free guidance at sampling). Sampling: deterministic DDIM.

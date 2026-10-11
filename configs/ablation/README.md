@@ -14,4 +14,4 @@ None of these have been executed.
 | `region_source.yaml` | `compare.yaml` | oracle vs injected localisation error (sigma) vs learned perception |
 | `cameras.yaml` | `train/smolvla_4090.yaml` | SmolVLA camera count (1 vs 3) |
 
-Example: `entry-vla compare --config configs/compare.yaml $(python scripts/ablation_args.py configs/ablation/pause.yaml pause_10)`
+Example: `entry-vla compare --config configs/compare.yaml $(python scripts/entry_model/ablation_args.py configs/ablation/pause.yaml pause_10)`

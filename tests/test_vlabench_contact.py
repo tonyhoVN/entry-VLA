@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts", "phase_split"))
 from contact_phase_split_vlabench import interior, static_cameras  # noqa: E402
 
 

@@ -11,7 +11,7 @@ Last updated: 2026-10-05. Consult this file before exploring the repo again.
 | M2 | `data/{segmentation,overlays}.py`, `sim/preparation.py`, `policies/{base,cartesian_chunk,smolvla_adapter,train_smolvla,service}.py`, `evaluation/{selectors,trials,metrics,failures,factory}.py`, `cli/policy_cmds.py` | mock-only: annotation, preparation, trials, policy service round trip, SmolVLA frame and chunk consistency (numpy) | policy-dataset, train-smolvla, serve-policy, canonical rollouts |
 | M3 | `models/{entry_proposal,text,train_entry}.py`, `data/entry_dataset.py`, `cli/model_cmds.py` | tiny random-weight CPU forward pass (torch 2.5.1, `xvla` env); loss and decoding unit tests | tiny-overfit and full training; eval-entry |
 | M4 | `evaluation/{probes,compare}.py`, `models/{scorer,train_scorer}.py`, `cli/eval_cmds.py` | mock-only probe records, scorer arrays, matched comparison | collect-probes, train-scorer, compare on simulators |
-| M5 | `sim/{custom_scene,moveit_planner}.py`, `configs/scene/`, `configs/ablation/`, `scripts/ablation_args.py` | tilted-mount geometry/gravity tests; sequential arrival order on mock; every ablation condition applies as overrides | building the custom RCS scene, MoveIt runs, the ablations |
+| M5 | `sim/{custom_scene,moveit_planner}.py`, `configs/scene/`, `configs/ablation/`, `scripts/entry_model/ablation_args.py` | tilted-mount geometry/gravity tests; sequential arrival order on mock; every ablation condition applies as overrides | building the custom RCS scene, MoveIt runs, the ablations |
 
 No experimental milestone has been validated, and no benchmark results exist.
 
@@ -92,29 +92,29 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 - Env `vlabench` (py3.10): mujoco 3.2.2, dm_control 1.0.22, gym 0.26.2, gymnasium 0.29.1, open3d 0.18.0,
   numpy 1.25.0, h5py 3.11.0, scipy 1.14.0, mediapy 1.2.0, openai (import only); lerobot/tensorflow skipped.
   `pip install -e ext/VLABench --no-deps`. `entryvla` env got h5py for the split.
-- `scripts/vlabench_generator.py`: one expert demo per process -> `data/raw/vlabench/<task>/seed<S>/episodes/episode<N>/data.hdf5`
+- `scripts/data_gen/vlabench_generator.py`: one expert demo per process -> `data/raw/vlabench/<task>/seed<S>/episodes/episode<N>/data.hdf5`
   (RGB, metric depth, geom-id segmentation, K, T_WC OpenCV, TCP T_W, MuJoCo finger/robot contacts, skill ends).
   4 cameras at 480 px: right, left, forward (static) + Franka wrist cam (moving, excluded from the split).
-- `scripts/contact_phase_split_vlabench.py`, `scripts/run_vlabench_contact.sh` (timeout + retries per demo).
+- `scripts/phase_split/contact_phase_split_vlabench.py`, `scripts/phase_split/run_vlabench_contact.sh` (timeout + retries per demo).
 - Short (2-skill) tasks: select_fruit, select_chemistry_tube, select_poker, select_book, select_mahjong.
   Ran 1 seed-42 episode each (all succeeded first try); splits in `data/entry_process/vlabench_short5_seed42`.
   Geometric onset vs MuJoCo first robot contact: 0 to -3 frames.
 - Known: depth/segmentation renders disagree on silhouette edges -> edge pixels dropped (3x3 single-id window).
 
 ## Single-arm entry-pose model (RLBench contact split), 2026-10-10
-- `src/entry_vla/data/rlbench_entry.py`, `scripts/build_rlbench_entry_cache.py`: samples = free-phase frames
+- `src/entry_vla/data/rlbench_entry.py`, `scripts/entry_model/build_rlbench_entry_cache.py`: samples = free-phase frames
   (stride 5, <=12/episode) -> TCP pose at contact split (contact onset - 10). Exo-camera fused cloud (no masks),
   instruction (hashing encoder), TCP pose + gripper + joints. Split by seed: 15-17 val, 18-20 test.
-- `src/entry_vla/models/single_entry.py`, `scripts/train_single_entry.py`: PointNet-lite K=4 relaxed WTA;
+- `src/entry_vla/models/single_entry.py`, `scripts/entry_model/train_single_entry.py`: PointNet-lite K=4 relaxed WTA;
   rotation error symmetric under pi about TCP z (parallel gripper).
 - Run v1 (local data, 5 tasks, 92 eps; 5 skipped with undefined split; 10k steps, best val step 3250, 108 s on 4090):
   val top-1 0.084 m / 0.20 rad (task-mean baseline 0.171 m / 0.32 rad); test 0.063 m / 0.16 rad (baseline 0.144 / 0.38).
   Offline agreement with demo entry poses only; no downstream policy success measured.
 
 ## Conditional entry-pose diffusion (RLBench), 2026-10-10
-- Cache `scripts/build_entry_diffusion_cache.py` (oracle contact object = nearest non-structure mask id at frame 0
-  to TCP at contact onset; skipped if > 0.15 m), `scripts/embed_vlm_features.py` (frozen Qwen3-VL-4B, last
-  hidden state mean: bare instruction tokens / crop image tokens), `scripts/train_entry_diffusion.py`.
+- Cache `scripts/entry_model/build_entry_diffusion_cache.py` (oracle contact object = nearest non-structure mask id at frame 0
+  to TCP at contact onset; skipped if > 0.15 m), `scripts/entry_model/embed_vlm_features.py` (frozen Qwen3-VL-4B, last
+  hidden state mean: bare instruction tokens / crop image tokens), `scripts/entry_model/train_entry_diffusion.py`.
 - Model `src/entry_vla/models/entry_diffusion.py` (+ `pointnet2.py`): pose [p_C/0.2, rot6d], cosine DDPM 100
   steps, FiLM MLP, CFG dropout 0.1, DDIM 25 steps, 16 samples, medoid selection. Centroid c also conditioned.
 - Local data: 63/14/10 episodes (10 skipped). 20k steps, ~10 min each on the 4090. Medoid val / test errors:
@@ -124,7 +124,7 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 
 ## X-VLA fine-tune on RLBench manipulation phase (server smoke test), 2026-10-10
 - Code: `scripts/xvla/{export_xvla_manip,xvla_rlbench,finetune_xvla_rlbench,eval_xvla_offline}.py`,
-  `scripts/setup_xvla_server.sh`. X-VLA @ 6bc2513 unmodified (domain registered at runtime, id 11).
+  `scripts/setup/setup_xvla_server.sh`. X-VLA @ 6bc2513 unmodified (domain registered at runtime, id 11).
   Server env `xvla`: torch 2.7.1+cu128 (Blackwell), transformers 4.51.3. Base `2toINF/X-VLA-Pt`.
 - close_microwave: frames split_frame..end, views front/overhead/wrist, 17 train / 3 val episodes (seeds 18-20).
   3000 iters, batch 16, freeze 500, lr 1e-4 (VLM/soft prompts x0.1), bf16, GPU 1, ~23 min, ~50 GB.
@@ -138,7 +138,7 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 ## DualRLBench (duo-Franka RLBench), 2026-10-11
 - `src/entry_vla/sim/dual_rlbench/{layout,environment,tasks}.py`, `configs/scene/dual_rlbench.yaml`,
   `configs/robots/prismatic_fr3_duo.urdf` (copy of dual_manipulation_isaac_sim xacro output, sha256 0e008e2d...),
-  `scripts/dual_rlbench_generate.py`, `tests/test_dual_rlbench_layout.py` (7 offline tests, pass in entryvla + peract2).
+  `scripts/data_gen/dual_rlbench_generate.py`, `tests/test_dual_rlbench_layout.py` (7 offline tests, pass in entryvla + peract2).
 - PerAct2 bimanual scene; both Panda trees re-mounted at the URDF mounts (base on rail at world (-0.40, 0, 0.767),
   arms +-0.1 m y rolled -+45 deg), FR3 joint limits, top-down home TCPs solved by IK. Slider static. Base block/rail
   are render-only (link0 sits inside the URDF's visual block). Arm meshes/inertias are still RLBench Panda (same chain).
@@ -149,5 +149,11 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 - `right_close_microwave`: stock ttm/waypoints mapped to the right arm; left arm holds its tip. One local headless
   demo, seed 0: success, 78 frames, 26 infeasible placement checks before a reachable one (right-arm reach is
   marginal at this mount); left tip drift 0.6 mm. Scripted waypoint+planner demo, not teleoperation.
-- Pending user-run: more episodes, e.g. `scripts/dual_rlbench_generate.py --task right_close_microwave
+- Pending user-run: more episodes, e.g. `scripts/data_gen/dual_rlbench_generate.py --task right_close_microwave
   --out data/raw/dual_rlbench --episodes 20 --seed 0` (peract2 env, COPPELIASIM_ROOT set).
+
+## Scripts reorganised (2026-10-11)
+`scripts/` is grouped by stage: `setup/`, `data_gen/`, `phase_split/`, `entry_model/`, `visualization/`, `xvla/`
+(index: `scripts/README.md`). Paths in docs/tests were rewritten. `src` path inserts now go two levels up.
+Verified: `--help` of 16 moved Python scripts, `bash -n` of all shell scripts, pytest 127 passed / 8 skipped.
+The server checkout still has the old layout until it pulls this commit.

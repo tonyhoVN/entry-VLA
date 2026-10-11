@@ -7,7 +7,7 @@ resolved by importing the module. *Example instruction* is the first string `ini
 `<…>` where the variation fills in a value.
 
 How to generate demos:
-- single-arm: `python scripts/rlbench_single_generator.py --task <name> --variation <v> --episodes N --seed S ...`
+- single-arm: `python scripts/data_gen/rlbench_single_generator.py --task <name> --variation <v> --episodes N --seed S ...`
   (peract2 env);
 - bimanual: `python ext/RLBench/tools/dataset_generator_bimanual.py --tasks <name> ...`.
 

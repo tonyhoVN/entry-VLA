@@ -33,17 +33,17 @@ echo "== $TASK variation $VAR seed $SEED (training seeds were 1-17; val 18-20) c
 
 if [ ! -f "$EP/low_dim_obs.pkl" ]; then
   echo "== record scripted demo (scene + entry label)"
-  "$SIM_PY" scripts/rlbench_single_generator.py --task "$TASK" --variation "$VAR" --episodes 1 --seed "$SEED" \
+  "$SIM_PY" scripts/data_gen/rlbench_single_generator.py --task "$TASK" --variation "$VAR" --episodes 1 --seed "$SEED" \
     --image_size 256 256 --save_path "$RAW_ROOT" > "$OUT/generate.log" 2>&1 || { echo "generate failed"; exit 1; }
 fi
 echo "== contact split (pre-frames $PRE_FRAMES)"
-"$PROC_PY" scripts/contact_phase_split.py --episode "$EP" --out "$PROC" --pre-frames "$PRE_FRAMES" --no-video \
+"$PROC_PY" scripts/phase_split/contact_phase_split.py --episode "$EP" --out "$PROC" --pre-frames "$PRE_FRAMES" --no-video \
   > "$OUT/contact.log" 2>&1 || { echo "contact split failed"; exit 1; }
 
 ENTRY_ARGS=()
 if [ -n "$ENTRY_CKPT" ]; then
   echo "== predict entry from frame 0 ($ENTRY_CKPT)"
-  CUDA_VISIBLE_DEVICES=$GPU "$ENTRY_PY" scripts/predict_entry_diffusion.py --ckpt "$ENTRY_CKPT" --episode "$EP" \
+  CUDA_VISIBLE_DEVICES=$GPU "$ENTRY_PY" scripts/entry_model/predict_entry_diffusion.py --ckpt "$ENTRY_CKPT" --episode "$EP" \
     --out "$OUT/entry_prediction.json" > "$OUT/predict.log" 2>&1 || { echo "entry prediction failed"; tail "$OUT/predict.log"; exit 1; }
   tail -n 2 "$OUT/predict.log"
   ENTRY_ARGS=(--entry-json "$OUT/entry_prediction.json")

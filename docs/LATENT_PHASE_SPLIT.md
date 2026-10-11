@@ -8,8 +8,8 @@ reference.
 | Piece | File |
 |---|---|
 | Encoder + change-point maths | `src/entry_vla/perception/latent_split.py` |
-| Batch runner (embed, split, compare, phase videos) | `scripts/latent_phase_split.py` |
-| t-SNE plots | `scripts/plot_latent_tsne.py` |
+| Batch runner (embed, split, compare, phase videos) | `scripts/phase_split/latent_phase_split.py` |
+| t-SNE plots | `scripts/phase_split/plot_latent_tsne.py` |
 | Unit tests (synthetic trajectories) | `tests/test_latent_split.py` |
 
 Environments:
@@ -20,8 +20,8 @@ Environments:
 ## Step 0: Generate demonstrations (peract2 env)
 
 ```bash
-source scripts/RLBench_env.sh
-python scripts/rlbench_single_generator.py --task push_button --variation 4 --episodes 20 \
+source scripts/setup/RLBench_env.sh
+python scripts/data_gen/rlbench_single_generator.py --task push_button --variation 4 --episodes 20 \
   --seed 42 --image_size 256 256 --save_path data/raw/rlbench_single
 ```
 
@@ -37,7 +37,7 @@ The split is unsupervised. To judge it, compute reference frames from the record
 ```bash
 conda activate entryvla
 for ep in data/raw/rlbench_single/push_button/variation4/seed42/episodes/episode*; do
-  python scripts/detect_transition_rlbench.py --episode $ep \
+  python scripts/phase_split/detect_transition_rlbench.py --episode $ep \
     --out data/entry_process/push_button_seed42/variation4/$(basename $ep) --no-video
 done
 ```
@@ -46,7 +46,7 @@ This writes `transition.json` for each episode:
 - `entry_frame`: the arm stopped above the target, a PerAct-style keyframe;
 - `contact_frame`: the object first moves or a touch force appears.
 
-`perception/comparison.json` is used too when it exists; it comes from `scripts/perception_phase_split.py`.
+`perception/comparison.json` is used too when it exists; it comes from `scripts/phase_split/perception_phase_split.py`.
 
 These are heuristic references, **not human phase labels**. RLBench stores no phase labels.
 
@@ -225,7 +225,7 @@ a qualitative sign that the boundary separates genuinely different views.
 ## Step 5: Run it (background)
 
 ```bash
-nohup python scripts/latent_phase_split.py \
+nohup python scripts/phase_split/latent_phase_split.py \
   --episodes-root data/raw/rlbench_single/push_button/variation4/seed42/episodes \
   --out data/entry_process/push_button_seed42/variation4 \
   > data/entry_process/push_button_seed42/variation4/latent_run.log 2>&1 &
@@ -246,7 +246,7 @@ Outputs:
 ## Step 6: Visualise clusters with t-SNE (background)
 
 ```bash
-nohup python scripts/plot_latent_tsne.py --out data/entry_process/push_button_seed42/variation4 \
+nohup python scripts/phase_split/plot_latent_tsne.py --out data/entry_process/push_button_seed42/variation4 \
   --view wrist --method k2 > data/entry_process/push_button_seed42/variation4/tsne_run.log 2>&1 &
 ```
 

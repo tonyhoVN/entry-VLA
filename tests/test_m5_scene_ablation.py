@@ -64,7 +64,7 @@ def test_ablation_conditions_apply(path):
     spec = yaml.safe_load(open(path))
     base = os.path.join(REPO, spec["base"])
     for name in spec["conditions"]:
-        out = subprocess.run([sys.executable, os.path.join(REPO, "scripts/ablation_args.py"), path, name],
+        out = subprocess.run([sys.executable, os.path.join(REPO, "scripts/entry_model/ablation_args.py"), path, name],
                              capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
         ov = out.stdout.split()

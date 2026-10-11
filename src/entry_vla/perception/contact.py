@@ -1,6 +1,6 @@
 """Contact-event phase splitting (end-effector vs environment).
 
-Per frame, a contact score is computed from point clouds (see scripts/contact_phase_split.py):
+Per frame, a contact score is computed from point clouds (see scripts/phase_split/contact_phase_split.py):
 ``n_close(t)`` = number of environment points within ``eps`` of any end-effector point, and
 ``d_min(t)`` = their minimum distance. A frame is in contact when ``n_close >= k``. Contact frames
 are grouped into intervals (gaps <= ``merge_gap`` filled, intervals shorter than ``min_len`` dropped),

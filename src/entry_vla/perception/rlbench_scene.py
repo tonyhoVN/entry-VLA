@@ -1,4 +1,4 @@
-"""Scene geometry helpers for single-arm RLBench episodes saved by scripts/rlbench_single_generator.py:
+"""Scene geometry helpers for single-arm RLBench episodes saved by scripts/data_gen/rlbench_single_generator.py:
 per-camera RGB-D + simulator mask ids, robot-link ids, end-effector (hand) points and environment points.
 
 Mask images encode CoppeliaSim object handles as RGB; they are privileged simulator data, so anything

@@ -55,7 +55,7 @@ Install the core in any env with `pip install -e .`, or run with `PYTHONPATH=src
 | Entry model | `entry-vla check-models`; tiny overfit: `entry-vla train-entry --config configs/train/entry_4090.yaml train.tiny_overfit=true train.steps=300`; full: drop the overrides; eval: `entry-vla eval-entry --checkpoint <pt> --split val` |
 | Probes / scorer | `entry-vla collect-probes --config configs/probes.yaml backend=duobench policy.type=smolvla ... --max-scenes 10`; `entry-vla train-scorer --config configs/train/scorer_4090.yaml data.probe_files=[<run>/probes.jsonl]` |
 | Matched comparison | `entry-vla compare --config configs/compare.yaml --max-trials 20` |
-| Ablations | `entry-vla compare --config configs/compare.yaml $(python scripts/ablation_args.py configs/ablation/pause.yaml pause_10)` |
+| Ablations | `entry-vla compare --config configs/compare.yaml $(python scripts/entry_model/ablation_args.py configs/ablation/pause.yaml pause_10)` |
 | Fixtures (mock) | `entry-vla make-fixtures --out data/episodes/mock --n 4` |
 
 The mock backend (`backend=mock`) exists only to test pipeline plumbing. Its results are never

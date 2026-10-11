@@ -95,7 +95,7 @@ def main():
     ap.add_argument("--episode", required=True, help="recorded demo dir (low_dim_obs.pkl, variation_*.pkl)")
     ap.add_argument("--contact", default=None, help="contact.json of that demo: split_frame = oracle entry "
                     "(used as the entry unless --entry-json; otherwise only for the error report)")
-    ap.add_argument("--entry-json", default=None, help="predicted entry candidates (scripts/predict_entry_diffusion.py)")
+    ap.add_argument("--entry-json", default=None, help="predicted entry candidates (scripts/entry_model/predict_entry_diffusion.py)")
     ap.add_argument("--max-candidates", type=int, default=5, help="predicted candidates tried by the planner")
     ap.add_argument("--port", type=int, default=6010)
     ap.add_argument("--authkey", default="entry-vla-xvla")
@@ -132,7 +132,7 @@ def main():
     from rlbench.environment import Environment
     from rlbench.observation_config import CameraConfig
     import sys
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data_gen"))
     from chunk_blend import ChunkBlender
     from rlbench_single_generator import JointVelocityCompat, _patch_unimanual_release  # noqa: F401
 
