@@ -194,22 +194,45 @@ def main():
                 vcams[v] = cam
             rec["video"] = {"res": [vw, vh], "main": "front", "insets": ["overhead", "wrist"]}
 
-        def draw_pose(img, cam, pose, L=0.08):
+        def put_text(img, txt, org, scale):
+            # white text with a black border, sized relative to the frame height
+            scale *= img.shape[0] / 720
+            t = max(1, round(2 * img.shape[0] / 720))
+            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), t + 4, cv2.LINE_AA)
+            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), t, cv2.LINE_AA)
+
+        def project_px(cam, pts):
             # RLBench convention (pointcloud_from_depth_and_camera_params): pixel = K @ inv(T_WC)[:3] @ p_W
             P = cam.get_intrinsic_matrix() @ np.linalg.inv(cam.get_matrix())[:3]
-            R = quat_xyzw_to_R(pose[3:7])
-            pts = np.vstack([pose[:3], pose[:3] + L * R.T]).T                    # origin, x, y, z tips
-            uvw = P @ np.vstack([pts, np.ones(4)])
-            if np.any(uvw[2] <= 0):
+            uvw = P @ np.vstack([np.asarray(pts, dtype=np.float64).T, np.ones(len(pts))])
+            return (uvw[:2] / np.maximum(uvw[2], 1e-6)).T, uvw[2]
+
+        def draw_path(img, cam, pts):
+            uv, z = project_px(cam, pts)
+            uv = uv[z > 0].round().astype(np.int32)
+            if len(uv) < 2:
                 return img
-            uv = (uvw[:2] / uvw[2]).T.round().astype(int)
+            t = max(2, img.shape[0] // 180)
+            cv2.polylines(img, [uv.reshape(-1, 1, 2)], False, (0, 0, 0), t + 3, cv2.LINE_AA)
+            cv2.polylines(img, [uv.reshape(-1, 1, 2)], False, (40, 230, 60), t, cv2.LINE_AA)
+            for p in uv[::5]:
+                cv2.circle(img, tuple(p), t + 1, (40, 230, 60), -1, cv2.LINE_AA)
+            cv2.circle(img, tuple(uv[-1]), 2 * t, (40, 230, 60), -1, cv2.LINE_AA)
+            put_text(img, "predicted path", (int(uv[-1][0]) + 12, int(uv[-1][1]) + 30), 0.9)
+            return img
+
+        def draw_pose(img, cam, pose, L=0.08):
+            R = quat_xyzw_to_R(pose[3:7])
+            uv, z = project_px(cam, np.vstack([pose[:3], pose[:3] + L * R.T]))   # origin, x, y, z tips
+            if np.any(z <= 0):
+                return img
+            uv = uv.round().astype(int)
             t = max(2, img.shape[0] // 150)
             for k, col in ((1, (255, 40, 40)), (2, (40, 220, 40)), (3, (40, 120, 255))):
                 cv2.line(img, tuple(uv[0]), tuple(uv[k]), col, t, cv2.LINE_AA)
             cv2.circle(img, tuple(uv[0]), 2 * t, (255, 210, 0), -1, cv2.LINE_AA)
             if img.shape[0] > 400:
-                cv2.putText(img, "predicted entry", (int(uv[0][0]) + 12, int(uv[0][1]) - 12),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 210, 0), 2, cv2.LINE_AA)
+                put_text(img, "predicted entry", (int(uv[0][0]) + 14, int(uv[0][1]) - 14), 1.0)
             return img
 
         def render_hd():
@@ -219,12 +242,14 @@ def main():
                 out[v] = (np.clip(cam.capture_rgb(), 0, 1) * 255).astype(np.uint8)
                 if state.get("marker") is not None:
                     out[v] = draw_pose(np.ascontiguousarray(out[v]), cam, state["marker"])
+                if v == "front" and state.get("path") is not None:
+                    out[v] = draw_path(np.ascontiguousarray(out[v]), cam, state["path"])
             img = out["front"].copy()
             s_ = out["wrist"].shape[0]
             for i, v in enumerate(("overhead", "wrist")):
                 y0 = 40 + i * (s_ + 6)
                 img[y0:y0 + s_, img.shape[1] - s_ - 6:img.shape[1] - 6] = out[v]
-                cv2.putText(img, v, (img.shape[1] - s_, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+                put_text(img, v, (img.shape[1] - s_, y0 + 30), 0.9)
             return img
 
         def frame(obs):
@@ -234,11 +259,9 @@ def main():
                 tiles = [obs.perception_data[f"{v}_rgb"] for v in VIEWS]
                 img = np.ascontiguousarray(np.hstack(tiles))
                 img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
-            color = (60, 140, 255) if state["phase"].startswith("phase 1") else (255, 140, 40)
-            cv2.rectangle(img, (0, 0), (img.shape[1], 34), (20, 20, 20), -1)
             txt = f"{state['phase']} | step {state['step']}" + (" | SUCCESS" if state["success"] else "")
-            cv2.putText(img, txt, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
-            cv2.putText(img, instruction, (10, img.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            put_text(img, txt, (12, 36), 1.1)
+            put_text(img, instruction, (12, img.shape[0] - 18), 1.1)
             return img
 
         def on_step():
@@ -349,6 +372,7 @@ def main():
                            "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
                            "instruction": instruction})
                 rep = conn.recv()
+                state["path"] = np.asarray(rep["actions"])[:, :3]     # whole predicted chunk (TCP positions)
                 lat.append(rep["latency_s"])
                 queries += 1
                 for act in rep["actions"][:a.exec_steps]:
