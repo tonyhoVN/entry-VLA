@@ -17,15 +17,15 @@ depth_in_meters: false          # saved depth PNGs: RGB-packed linear buffer (DE
 # (X right, Y down, Z forward) in the user's ee_link (ee_link -> camera_optical_frame). ee_link (user,
 # 2026-10-11): x = parallel-gripper (finger) direction, y = along flange <-> fingertip, origin at the TCP.
 # Taken literally (y toward the fingertip) the camera looks back at the arm for every origin/sign, so y points
-# fingertip -> flange; x sign = camera on the hand face toward the robot base, looking out (user-chosen).
+# fingertip -> flange; x sign = camera on the hand face away from the robot base, looking back toward the robot (user).
 # Result: camera 8.3 cm from the TCP toward the flange, 15.3 cm off the hand face, 45 deg toward the fingers.
 # Intrinsics: nominal D435i from dual_manipulation_isaac_sim camera.yaml (fx = fy = 616.67 at 640x480).
 wrist_camera:
   parent: hand_tcp              # hand_tcp | hand | flange
   ee_axes_in_parent:            # ee_link axes as hand_tcp vectors
-    x: [0.0, -1.0, 0.0]         # finger direction (opposite of TCP y)
+    x: [0.0, 1.0, 0.0]          # finger direction (TCP y)
     y: [0.0, 0.0, -1.0]         # fingertip -> flange
-    z: [1.0, 0.0, 0.0]          # normal of the hand face
+    z: [-1.0, 0.0, 0.0]         # normal of the hand face
   xyz: [0.0005, 0.082615, -0.152760]
   rpy: [-0.785398, 0.0, 3.141593]
   resolution: [640, 480]        # (W, H); overrides image_size for wrist_right / wrist_left

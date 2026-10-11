@@ -169,9 +169,9 @@ The server checkout still has the old layout until it pulls this commit.
 - Scene v2 (`dual_rlbench_fr3duo_v2`), 2026-10-11: hand-eye wrist cameras from the user's ee_link->camera_optical
   extrinsics (xyz 0.0005 0.082615 -0.15276, rpy -0.785398 0 3.141593, OpenCV). ee_link (user): x = finger
   direction, y = flange<->fingertip, origin TCP. Literal y (toward fingertip) looks back at the arm for every
-  origin/sign; adopted y = fingertip->flange, x = -TCP y (camera on the hand face toward the robot base, user
-  choice) -> camera 8.3 cm from TCP toward the flange, 15.3 cm off the hand face; ~5% robot pixels, fingertips at
-  the image top. Nominal D435i K (616.67, 640x480). Recorded extrinsics/K match the spec exactly.
+  origin/sign; adopted y = fingertip->flange, x = +TCP y (camera on the hand face away from the robot base,
+  looking back toward the robot; user correction) -> camera 8.3 cm from TCP toward the flange, 15.3 cm off the
+  hand face, fingertips at the image top. Nominal D435i K (616.67, 640x480). Recorded extrinsics/K match the spec exactly.
   White background: walls/roof RGB pixels painted white by mask id at save (the OpenGL3 sensor render halves
   diffuse colour and ignores emission; no per-sensor background colour in CoppeliaSim 4.1). Depth/masks unchanged.
   Episode seed 0: `data/raw/dual_rlbench_v2/...`, success, 75 frames; video `runs/dual_rlbench/right_close_microwave_v2_ep0.mp4`;

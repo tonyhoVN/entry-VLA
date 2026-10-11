@@ -88,11 +88,11 @@ def test_wrist_camera_extrinsics(layout):
         np.testing.assert_allclose(s.T_flange_cam(layout, "right"), T @ T_tcp_cam)
     with pytest.raises(ValueError):
         WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, parent="elbow").T_flange_cam(layout, "right")
-    axes = {"x": [0, -1, 0], "y": [0, 0, -1], "z": [1, 0, 0]}
+    axes = {"x": [0, 1, 0], "y": [0, 0, -1], "z": [-1, 0, 0]}
     ee = WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, ee_axes_in_parent=axes)
     off = invert_T(layout.T_flange_tcp("right")) @ ee.T_flange_cam(layout, "right")   # camera in TCP frame
-    np.testing.assert_allclose(off[:3, 3], [-0.152760, -0.0005, -0.082615], atol=1e-9)  # 8.3 cm toward flange
-    np.testing.assert_allclose(off[:3, 2], [0.707107, 0, 0.707107], atol=1e-6)          # looks toward fingertips
+    np.testing.assert_allclose(off[:3, 3], [0.152760, 0.0005, -0.082615], atol=1e-9)  # 8.3 cm toward flange
+    np.testing.assert_allclose(off[:3, 2], [-0.707107, 0, 0.707107], atol=1e-6)          # looks toward fingertips
     with pytest.raises(ValueError):
         WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy,
                         ee_axes_in_parent={"x": [0, 1, 0], "y": [1, 0, 0], "z": [0, 0, 1]}).R_parent_ee()
