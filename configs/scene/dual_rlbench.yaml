@@ -26,6 +26,7 @@ wrist_camera:
     x: [0.0, 1.0, 0.0]          # finger direction (TCP y)
     y: [0.0, 0.0, -1.0]         # fingertip -> flange
     z: [-1.0, 0.0, 0.0]         # normal of the hand face
+  optical_roll_deg: 90.0        # camera turned +90 deg about its optical z after (xyz, rpy) (user, 2026-10-11)
   xyz: [0.0005, 0.082615, -0.152760]
   rpy: [-0.785398, 0.0, 3.141593]
   resolution: [640, 480]        # (W, H); overrides image_size for wrist_right / wrist_left

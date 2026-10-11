@@ -127,7 +127,7 @@ def apply_wrist_cameras(arms: Dict[str, object], layout: DuoFrankaLayout, spec: 
             v.set_near_clipping_plane(spec.near)
             v.set_far_clipping_plane(spec.far)
         report["arms"][side]["wrist_camera"] = {
-            "parent": spec.parent, "ee_axes_in_parent": spec.R_parent_ee().T.tolist(), "xyz": list(spec.xyz), "rpy": list(spec.rpy), "resolution": list(spec.resolution),
+            "parent": spec.parent, "ee_axes_in_parent": spec.R_parent_ee().T.tolist(), "optical_roll_deg": spec.optical_roll_deg, "xyz": list(spec.xyz), "rpy": list(spec.rpy), "resolution": list(spec.resolution),
             "K": spec.K().tolist(), "perspective_angle_deg": spec.perspective_angle_deg(),
             "T_flange_cam_opencv": spec.T_flange_cam(layout, side).tolist(), "T_tip_sensor": T_tip_sensor.tolist()}
 

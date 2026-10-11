@@ -96,6 +96,11 @@ def test_wrist_camera_extrinsics(layout):
     with pytest.raises(ValueError):
         WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy,
                         ee_axes_in_parent={"x": [0, 1, 0], "y": [1, 0, 0], "z": [0, 0, 1]}).R_parent_ee()
+    rolled = WristCameraSpec(xyz=spec.xyz, rpy=spec.rpy, ee_axes_in_parent=axes, optical_roll_deg=90.0)
+    Ta, Tb = ee.T_flange_cam(layout, "right"), rolled.T_flange_cam(layout, "right")
+    np.testing.assert_allclose(Tb[:3, 3], Ta[:3, 3])                 # same optical centre
+    np.testing.assert_allclose(Tb[:3, 2], Ta[:3, 2], atol=1e-12)     # same viewing direction
+    np.testing.assert_allclose(Tb[:3, 0], Ta[:3, 1], atol=1e-12)     # image x <- old image y
 
 
 def test_wrist_camera_intrinsics():

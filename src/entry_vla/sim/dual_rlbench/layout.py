@@ -176,6 +176,7 @@ class WristCameraSpec:
     rpy: Sequence[float]
     parent: str = "hand_tcp"
     ee_axes_in_parent: Optional[Dict[str, Sequence[float]]] = None
+    optical_roll_deg: float = 0.0   # extra rotation about the camera's own optical (z) axis; turns the image
     resolution: Sequence[int] = (640, 480)
     fx: float = 616.67
     near: float = 0.01
@@ -202,7 +203,8 @@ class WristCameraSpec:
 
     def T_flange_cam(self, layout: DuoFrankaLayout, arm: str) -> np.ndarray:
         """OpenCV camera in the flange (link8) frame."""
-        return self.T_flange_parent(layout, arm) @ origin_T(self.xyz, self.rpy)
+        return (self.T_flange_parent(layout, arm) @ origin_T(self.xyz, self.rpy)
+                @ make_T(rot_z(np.radians(self.optical_roll_deg))))
 
     def T_tip_sensor(self, layout: DuoFrankaLayout, arm: str, T_flange_tip: np.ndarray) -> np.ndarray:
         """CoppeliaSim sensor pose relative to RLBench's ``Panda_<side>Arm_tip`` dummy."""
