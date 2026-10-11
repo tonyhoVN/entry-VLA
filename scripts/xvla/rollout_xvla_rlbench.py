@@ -101,6 +101,9 @@ def main():
     ap.add_argument("--authkey", default="entry-vla-xvla")
     ap.add_argument("--exec-steps", type=int, default=10, help="targets executed per X-VLA chunk")
     ap.add_argument("--max-queries", type=int, default=40)
+    ap.add_argument("--blend-n", type=int, default=0, metavar="N",
+                    help="asynchronous blended execution: use N waypoints per chunk, query every N/2 while the robot "
+                         "keeps moving, crossfade overlaps (docs/XVLA_CHUNK_BLENDING.md). 0 = synchronous --exec-steps")
     ap.add_argument("--max-ik-steps", type=int, default=20, help="sim steps per target before moving on")
     ap.add_argument("--pre-entry-offset", type=float, default=0.08, help="via point back along the approach axis (m)")
     ap.add_argument("--no-demo-path-fallback", dest="demo_path_fallback", action="store_false",
@@ -130,6 +133,7 @@ def main():
     from rlbench.observation_config import CameraConfig
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from chunk_blend import ChunkBlender
     from rlbench_single_generator import JointVelocityCompat, _patch_unimanual_release  # noqa: F401
 
     if a.entry_json is None and a.contact is None:
@@ -194,12 +198,12 @@ def main():
                 vcams[v] = cam
             rec["video"] = {"res": [vw, vh], "main": "front", "insets": ["overhead", "wrist"]}
 
-        def put_text(img, txt, org, scale):
+        def put_text(img, txt, org, scale, color=(255, 255, 255)):
             # white text with a black border, sized relative to the frame height
             scale *= img.shape[0] / 720
             t = max(1, round(2 * img.shape[0] / 720))
             cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), t + 4, cv2.LINE_AA)
-            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), t, cv2.LINE_AA)
+            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, t, cv2.LINE_AA)
 
         def project_px(cam, pts):
             # RLBench convention (pointcloud_from_depth_and_camera_params): pixel = K @ inv(T_WC)[:3] @ p_W
@@ -218,7 +222,8 @@ def main():
             for p in uv[::5]:
                 cv2.circle(img, tuple(p), t + 1, (40, 230, 60), -1, cv2.LINE_AA)
             cv2.circle(img, tuple(uv[-1]), 2 * t, (40, 230, 60), -1, cv2.LINE_AA)
-            put_text(img, "predicted path", (int(uv[-1][0]) + 12, int(uv[-1][1]) + 30), 0.9)
+            if state.get("path_label"):
+                put_text(img, "predicted path", (int(uv[-1][0]) + 12, int(uv[-1][1]) + 30), 0.9)
             return img
 
         def draw_pose(img, cam, pose, L=0.08):
@@ -260,7 +265,8 @@ def main():
                 img = np.ascontiguousarray(np.hstack(tiles))
                 img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
             txt = f"{state['phase']} | step {state['step']}" + (" | SUCCESS" if state["success"] else "")
-            put_text(img, txt, (12, 36), 1.1)
+            put_text(img, txt, (12, 36), 1.1,
+                     (60, 140, 255) if state["phase"].startswith("phase 1") else (255, 210, 0))   # blue / yellow
             put_text(img, instruction, (12, img.shape[0] - 18), 1.1)
             return img
 
@@ -363,38 +369,78 @@ def main():
         p1_steps = state["step"]
         conn = Client(("localhost", a.port), authkey=a.authkey.encode())
         lat, ik_fail, queries = [], 0, 0
-        try:
-            while queries < a.max_queries and not state["success"]:
-                obs = scene.get_observation()
-                gp = np.asarray(obs.gripper_pose, dtype=np.float64)
-                left = np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [1.0 - float(obs.gripper_open)]])
-                conn.send({"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
-                           "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
-                           "instruction": instruction})
-                rep = conn.recv()
-                state["path"] = np.asarray(rep["actions"])[:, :3]     # whole predicted chunk (TCP positions)
-                lat.append(rep["latency_s"])
-                queries += 1
-                for act in rep["actions"][:a.exec_steps]:
-                    pos, quat = act[:3].astype(np.float64), R_to_quat_xyzw(rot6d_xvla_to_R(act[3:9].astype(np.float64)))
-                    try:
-                        q = robot.arm.solve_ik_via_jacobian(pos, quaternion=quat)
-                        robot.arm.set_joint_target_positions(q)
-                        prev = None
-                        for _ in range(a.max_ik_steps):
-                            scene.step()
-                            cur = np.asarray(robot.arm.get_joint_positions())
-                            if np.allclose(cur, q, atol=0.01) or (prev is not None and np.allclose(cur, prev, atol=0.001)):
-                                break
-                            prev = cur
-                    except IKError:
-                        ik_fail += 1
-                    set_gripper(0.0 if act[9] > 0.5 else 1.0)
-                    if state["success"]:
+
+        def send_query():
+            obs = scene.get_observation()
+            gp = np.asarray(obs.gripper_pose, dtype=np.float64)
+            left = np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [1.0 - float(obs.gripper_open)]])
+            conn.send({"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
+                       "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
+                       "instruction": instruction})
+
+        def recv_chunk():
+            rep = conn.recv()
+            lat.append(rep["latency_s"])
+            return [{"pos": act[:3].astype(np.float64), "R": rot6d_xvla_to_R(act[3:9].astype(np.float64)),
+                     "grip": float(act[9])} for act in np.asarray(rep["actions"])]
+
+        def execute(wp):
+            nonlocal ik_fail
+            try:
+                q = robot.arm.solve_ik_via_jacobian(wp["pos"], quaternion=R_to_quat_xyzw(wp["R"]))
+                robot.arm.set_joint_target_positions(q)
+                prev = None
+                for _ in range(a.max_ik_steps):
+                    scene.step()
+                    cur = np.asarray(robot.arm.get_joint_positions())
+                    if np.allclose(cur, q, atol=0.01) or (prev is not None and np.allclose(cur, prev, atol=0.001)):
                         break
+                    prev = cur
+            except IKError:
+                ik_fail += 1
+            set_gripper(0.0 if wp["grip"] > 0.5 else 1.0)
+
+        blend_log = []
+        try:
+            if not a.blend_n:
+                # synchronous: query, execute the first --exec-steps waypoints, repeat
+                while queries < a.max_queries and not state["success"]:
+                    send_query()
+                    chunk = recv_chunk()
+                    queries += 1
+                    state["path"] = np.stack([w["pos"] for w in chunk])     # whole predicted chunk
+                    state["path_label"] = queries == 1
+                    for wp in chunk[:a.exec_steps]:
+                        execute(wp)
+                        if state["success"]:
+                            break
+            else:
+                # asynchronous + blended (scripts/xvla/chunk_blend.py, docs/XVLA_CHUNK_BLENDING.md): query every
+                # N/2 steps, keep following the current plan while the model runs, crossfade the reply in
+                blender = ChunkBlender(a.blend_n)
+                send_query()
+                blender.add(recv_chunk(), 0)
+                queries, next_q, pending = 1, blender.query_every, None
+                while not state["success"]:
+                    if pending is None and blender.t >= next_q and queries < a.max_queries:
+                        send_query()
+                        pending, next_q, queries = blender.t, next_q + blender.query_every, queries + 1
+                    if pending is not None and (conn.poll() or blender.remaining() == 0):
+                        blend_log.append(blender.add(recv_chunk(), pending, blender.t))
+                        pending = None
+                    keys = sorted(k for k in blender.plan if k >= blender.t)
+                    state["path"] = np.stack([blender.plan[k]["pos"] for k in keys]) if keys else None
+                    state["path_label"] = queries == 1
+                    wp = blender.pop()
+                    if wp is None:
+                        break
+                    execute(wp)
         finally:
             conn.close()
-        rec["phase2"] = {"policy": "X-VLA (server)", "queries": queries, "exec_steps_per_chunk": a.exec_steps,
+        state["path"] = None
+        rec["phase2"] = {"policy": "X-VLA (server)", "queries": queries, "exec_steps_per_chunk": a.exec_steps if not a.blend_n else None,
+                         "blend": None if not a.blend_n else {"N": a.blend_n, "query_every": a.blend_n // 2,
+                                                               "merges": blend_log},
                          "sim_steps": state["step"] - p1_steps, "ik_failures": ik_fail,
                          "latency_s_mean": float(np.mean(lat)) if lat else None}
         rec["success"] = state["success"]
