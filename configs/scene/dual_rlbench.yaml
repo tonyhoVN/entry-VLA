@@ -1,0 +1,12 @@
+# DualRLBench: PerAct2 bimanual RLBench scene with the two Pandas re-mounted as prismatic_fr3_duo.
+# Separately named custom scene (scene_id dual_rlbench_fr3duo_v1); stock PerAct2 demos do not transfer.
+urdf: configs/robots/prismatic_fr3_duo.urdf   # copy of dual_manipulation_isaac_sim/env/urdf (xacro output)
+rail_xyz: [-0.40, 0.0, 0.767]   # rail_link in world: behind the table edge, on the table top (0.752 + rail radius)
+rail_yaw: 0.0                   # arms reach along world +x
+slider: 0.0                     # base_slider_joint (m), static; URDF limits [-0.5, 0.5]
+home_tcp:                       # top-down TCP home positions (world, m), solved by IK within FR3 limits
+  right: [-0.05, -0.25, 1.15]
+  left: [-0.05, 0.25, 1.15]
+image_size: [256, 256]
+cameras: [over_shoulder_left, over_shoulder_right, overhead, wrist_right, wrist_left, front]
+depth_in_meters: false          # saved depth PNGs: RGB-packed linear buffer (DEPTH_SCALE 2**24-1), as the fork does

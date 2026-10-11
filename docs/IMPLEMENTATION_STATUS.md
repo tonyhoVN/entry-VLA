@@ -134,3 +134,20 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 - Two-phase rollout (`scripts/xvla/run_xvla_rollout.sh`): close_microwave seed 3625 (not in training), scene
   restored from its demo, PyRep planner to the oracle entry (contact split frame; 0.8 mm reach error), then
   X-VLA ckpt-3000: success after 5 queries / 62 sim steps, 0 IK failures, ~0.14 s per query. One episode only.
+
+## DualRLBench (duo-Franka RLBench), 2026-10-11
+- `src/entry_vla/sim/dual_rlbench/{layout,environment,tasks}.py`, `configs/scene/dual_rlbench.yaml`,
+  `configs/robots/prismatic_fr3_duo.urdf` (copy of dual_manipulation_isaac_sim xacro output, sha256 0e008e2d...),
+  `scripts/dual_rlbench_generate.py`, `tests/test_dual_rlbench_layout.py` (7 offline tests, pass in entryvla + peract2).
+- PerAct2 bimanual scene; both Panda trees re-mounted at the URDF mounts (base on rail at world (-0.40, 0, 0.767),
+  arms +-0.1 m y rolled -+45 deg), FR3 joint limits, top-down home TCPs solved by IK. Slider static. Base block/rail
+  are render-only (link0 sits inside the URDF's visual block). Arm meshes/inertias are still RLBench Panda (same chain).
+- Found: RLBench's Panda model reads joint 4 offset from Franka DH: q_DH = q_sim + 0.0698 (fit 0.0697, stock scene
+  too; residual 0.13 mm). Limits/home are converted; joint_positions saved by RLBench stay in sim convention.
+  After the fix sim joint axes match the URDF chain to 0.6 mm / 3e-4 rad. RLBench tip = flange +0.110 m, yaw 180 deg
+  vs URDF TCP (+0.1034 m).
+- `right_close_microwave`: stock ttm/waypoints mapped to the right arm; left arm holds its tip. One local headless
+  demo, seed 0: success, 78 frames, 26 infeasible placement checks before a reachable one (right-arm reach is
+  marginal at this mount); left tip drift 0.6 mm. Scripted waypoint+planner demo, not teleoperation.
+- Pending user-run: more episodes, e.g. `scripts/dual_rlbench_generate.py --task right_close_microwave
+  --out data/raw/dual_rlbench --episodes 20 --seed 0` (peract2 env, COPPELIASIM_ROOT set).
