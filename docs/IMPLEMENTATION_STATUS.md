@@ -162,3 +162,7 @@ source, configs and docs only; `data/`, `runs/`, `.codegraph/` and the envs are 
 (index: `scripts/README.md`). Paths in docs/tests were rewritten. `src` path inserts now go two levels up.
 Verified: `--help` of 16 moved Python scripts, `bash -n` of all shell scripts, pytest 127 passed / 8 skipped.
 The server checkout still has the old layout until it pulls this commit.
+- Contact split for bimanual episodes: `scripts/phase_split/contact_phase_split.py --arm right|left` (acting arm's
+  TCP/touch/joint forces; video uses wrist_<arm>). DualRLBench right_close_microwave seed 0 ep0 ->
+  `data/entry_process/dual_rlbench_seed0/right_close_microwave/variation0/episode0/contact`: onset 40, door motion
+  41, split 35. Single-arm output unchanged (close_box seed20 curve CSV identical to the previous script).

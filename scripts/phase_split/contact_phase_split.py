@@ -17,6 +17,9 @@ contact onset (default 5). Saved for comparison, NOT used for the split: object 
 Outputs in <out>/contact/: contact.json, contact_curve.csv, contact_curve.png, phase<i>_<a>-<b>.mp4.
 Robot ids come from privileged mask images, so this is an annotation/oracle tool.
 
+Bimanual episodes (PerAct2 / DualRLBench, ``obs.right`` / ``obs.left``): ``--arm`` picks the acting arm whose
+TCP, touch forces and joint forces are used; robot ids are still the links that move before the object.
+
   python scripts/phase_split/contact_phase_split.py \
       --episode data/raw/rlbench_single/close_fridge/variation0/seed42/episodes/episode0 \
       --out data/entry_process/rlbench_single_seed42/close_fridge/variation0/episode0
@@ -42,6 +45,16 @@ from entry_vla.perception.rlbench_scene import hand_and_env_points, robot_ids  #
 def task_state(o):
     s = o.task_low_dim_state
     return np.asarray(s[0] if isinstance(s, tuple) else s, dtype=np.float64).reshape(-1)
+
+
+class ArmView:
+    """Single-arm view of a bimanual observation: arm fields from ``obs.<arm>``, scene fields shared."""
+
+    def __init__(self, obs, arm):
+        self._arm, self.misc, self.task_low_dim_state = getattr(obs, arm), obs.misc, obs.task_low_dim_state
+
+    def __getattr__(self, name):
+        return getattr(self._arm, name)
 
 
 def first_true(x):
@@ -103,12 +116,19 @@ def main():
     ap.add_argument("--subdir", default="contact", help="output subdir of --out")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--video-fps", type=int, default=20)
+    ap.add_argument("--arm", choices=["right", "left"], help="acting arm of a bimanual episode (required there)")
     a = ap.parse_args()
     out = os.path.join(a.out, a.subdir)
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
 
     obs = demo_observations(load_pickle(os.path.join(a.episode, "low_dim_obs.pkl")))
+    cams = None
+    if hasattr(obs[0], "right"):
+        if a.arm is None:
+            ap.error("bimanual episode: pass --arm right|left")
+        obs = [ArmView(o, a.arm) for o in obs]
+        cams = ["front", "over_shoulder_left", "over_shoulder_right", "overhead", f"wrist_{a.arm}"]
     T = len(obs)
     s0 = task_state(obs[0])
     dstate = np.array([np.abs(task_state(o) - s0).max() for o in obs])
@@ -143,7 +163,7 @@ def main():
     summary = {"format": "entry_vla.contact_phase_split/1", "episode": os.path.abspath(a.episode),
                "instruction": load_pickle(os.path.join(a.episode, "variation_descriptions.pkl"))[0],
                "num_frames": T, "params": {k: getattr(a, k) for k in ("eps", "k", "min_len", "merge_gap", "mode", "pre_frames",
-                                                     "force_eps", "no_gripper_touch")},
+                                                     "force_eps", "no_gripper_touch", "arm")},
                "robot_ids": sorted(rid), "robot_id_frames": frames,
                "contact_intervals": [list(map(int, i)) for i in intervals], "first_contact_onset": onset,
                "split_frame": phases[1]["start"] if len(phases) > 1 else None,
@@ -161,7 +181,7 @@ def main():
             os.remove(os.path.join(out, old))
         for i, p in enumerate(phases, 1):
             write_video(os.path.join(out, f"phase{i}_{p['phase']}_{p['start']:03d}-{p['end']:03d}.mp4"),
-                        [tile(a.episode, t, f"{i}/{len(phases)} {p['phase']} (contact split)", 1)
+                        [tile(a.episode, t, f"{i}/{len(phases)} {p['phase']} (contact split)", 1, cams)
                          for t in range(p["start"], p["end"] + 1)], a.video_fps)
     print(json.dumps({k: summary[k] for k in ("contact_intervals", "first_contact_onset", "split_frame", "phases", "references",
                                               "onset_minus_object_motion")}, indent=1))

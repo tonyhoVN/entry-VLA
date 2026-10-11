@@ -95,11 +95,11 @@ def decode_depth(png_rgb):
     return ((a[..., 0] << 16) | (a[..., 1] << 8) | a[..., 2]).astype(np.float32) / DEPTH_SCALE
 
 
-def tile(ep, i, phase, scale):
+def tile(ep, i, phase, scale, cameras=None):
     import cv2
     from PIL import Image
     rgbs, deps = [], []
-    for cam in CAMERAS:
+    for cam in cameras or CAMERAS:
         rgb = np.asarray(Image.open(os.path.join(ep, f"{cam}_rgb", f"rgb_{i:04d}.png")).convert("RGB"))
         d = decode_depth(np.asarray(Image.open(os.path.join(ep, f"{cam}_depth", f"depth_{i:04d}.png")).convert("RGB")))
         lo, hi = np.percentile(d, 1), np.percentile(d, 99)
