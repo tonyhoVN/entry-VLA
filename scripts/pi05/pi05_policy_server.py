@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Serve a fine-tuned pi0.5 checkpoint with the same protocol as scripts/xvla/xvla_policy_server.py, so
+scripts/xvla/rollout_xvla_rlbench.py drives it unchanged (planner -> entry, then the policy).
+
+Request {"images": [front, overhead, wrist] (H, W, 3) uint8 RGB, "proprio": (20,) X-VLA layout, of which
+[:10] = TCP [xyz, rot6d, gripper 1=closed] (no joint state), "instruction": str}
+  -> {"actions": (30, 20) float32 absolute TCP targets in the same layout ([:10] used), "latency_s"}.
+Images get the export's JPEG (q95) round trip and resize to the training size (256).
+
+  CUDA_VISIBLE_DEVICES=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/pi05_policy_server.py \\
+      --ckpt runs/pi05/checkpoints/pi05_rlbench_manip/rlbench_manip_all/19999 --port 6012
+"""
+
+import argparse
+import os
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, HERE)
+import pi05_rlbench  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--ckpt", required=True, help="openpi checkpoint step dir (contains params/ and assets/)")
+    ap.add_argument("--port", type=int, default=6012)
+    ap.add_argument("--authkey", default="entry-vla-xvla")
+    ap.add_argument("--action-horizon", type=int, default=30)
+    ap.add_argument("--image-size", type=int, default=256)
+    ap.add_argument("--jpeg-quality", type=int, default=95)
+    a = ap.parse_args()
+    pi05_rlbench.env_defaults(REPO)
+    import cv2
+    from multiprocessing.connection import Listener
+    from openpi.policies import policy_config
+
+    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon))
+    policy = policy_config.create_trained_policy(cfg, a.ckpt)
+
+    def prep(rgb):
+        ok, buf = cv2.imencode(".jpg", np.ascontiguousarray(rgb), [cv2.IMWRITE_JPEG_QUALITY, a.jpeg_quality])
+        im = cv2.imdecode(buf, cv2.IMREAD_COLOR)                       # RGB order kept (as in the export)
+        if im.shape[0] != a.image_size:
+            im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_AREA)
+        return im
+
+    listener = Listener(("localhost", a.port), authkey=a.authkey.encode())
+    print(f"pi0.5 server ready on localhost:{a.port} ({a.ckpt})", flush=True)
+    while True:
+        conn = listener.accept()
+        try:
+            while True:
+                try:
+                    req = conn.recv()
+                except EOFError:
+                    break
+                if req.get("cmd") == "close":
+                    conn.close()
+                    listener.close()
+                    return
+                t0 = time.time()
+                front, overhead, wrist = (prep(im) for im in req["images"])
+                out = policy.infer({"front": front, "overhead": overhead, "wrist": wrist,
+                                    "state": np.asarray(req["proprio"], np.float32)[:10],
+                                    "prompt": req["instruction"]})
+                act = np.asarray(out["actions"], np.float32)[:, :10]
+                act = np.concatenate([act, np.zeros_like(act)], -1)      # X-VLA reply layout (left arm used)
+                conn.send({"actions": act, "latency_s": time.time() - t0})
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -10,6 +10,7 @@ script from the repo root, for example `python scripts/phase_split/contact_phase
 | `phase_split/` | Transition / manipulation split | `contact_phase_split.py` (RLBench), `contact_phase_split_vlabench.py`, `run_contact_split_all.sh`, `run_vlabench_contact.sh`; alternative splitters `perception_phase_split.py`, `latent_phase_split.py`, `cosmos_phase_split.py`, `detect_transition_rlbench.py`; `plot_latent_tsne.py` |
 | `entry_model/` | Entry-pose prediction | `build_entry_diffusion_cache.py`, `embed_vlm_features.py`, `train_entry_diffusion.py`, `predict_entry_diffusion.py`, `plot_diffusion_ablation.py`, `ablation_args.py`; regression baseline `build_rlbench_entry_cache.py`, `train_single_entry.py` |
 | `visualization/` | Inspection videos and figures | `visualize_detection.py`, `visualize_entry_pose.py`, `episode_rgbd_video.py` |
+| `pi05/` | pi0.5 (openpi) manipulation policy | `export_pi05_lerobot.py`, `train_pi05.py`, `eval_pi05_offline.py`, `pi05_policy_server.py`, `run_pi05_rollouts.sh`, `pi05_rlbench.py` (config + transforms) |
 | `xvla/` | X-VLA manipulation policy | `export_xvla_manip.py`, `finetune_xvla_rlbench.py`, `eval_xvla_offline.py`, `xvla_policy_server.py`, `rollout_xvla_rlbench.py`, `run_xvla_rollout.sh`, `chunk_blend.py` |
 
 Cross-folder imports are explicit `sys.path` entries:

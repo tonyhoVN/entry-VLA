@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Fine-tune openpi pi0.5 (pi05_base, JAX, full fine-tune) on the RLBench manipulation phase.
+
+Steps: (1) normalization stats of state/actions over the train dataset (skipped if present),
+(2) openpi's own training loop (scripts/train.py of the openpi checkout) with the config from
+pi05_rlbench.make_train_config. Checkpoints: <ckpt-dir>/pi05_rlbench_manip/<exp>/<step>/.
+openpi has no validation loop: select / early-stop with eval_pi05_offline.py on meta_val per checkpoint.
+
+Run from the entry-VLA repo root in the openpi venv, one GPU:
+  CUDA_VISIBLE_DEVICES=1 XLA_PYTHON_CLIENT_MEM_FRACTION=0.92 ~/ws_tony/openpi/.venv/bin/python \\
+      scripts/pi05/train_pi05.py --openpi-root ../openpi --steps 20000 --batch-size 32
+  ... --dry-run          # build + print the config, check the dataset exists; no weights, no training
+"""
+
+import argparse
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, HERE)
+import pi05_rlbench  # noqa: E402
+
+
+def load_script(openpi_root, name):
+    spec = importlib.util.spec_from_file_location(f"openpi_scripts_{name}", os.path.join(openpi_root, "scripts", f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--openpi-root", default=os.path.join(REPO, "..", "openpi"))
+    ap.add_argument("--repo-id", default="local/rlbench_manip_all_train")
+    ap.add_argument("--exp-name", default="rlbench_manip_all")
+    ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=5e-5)
+    ap.add_argument("--save-interval", type=int, default=2000)
+    ap.add_argument("--action-horizon", type=int, default=30)
+    ap.add_argument("--out", default=os.path.join(REPO, "runs", "pi05"))
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--norm-stats-only", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if not 1 <= a.steps <= 200_000:
+        raise SystemExit("--steps must be in [1, 200000]")
+    pi05_rlbench.env_defaults(REPO)            # before any lerobot import
+    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
+        repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
+        save_interval=a.save_interval, action_horizon=a.action_horizon,
+        checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
+    if a.resume:
+        import dataclasses
+        cfg = pi05_rlbench.register(dataclasses.replace(cfg, resume=True))
+    ds_dir = os.path.join(os.environ["HF_LEROBOT_HOME"], a.repo_id)
+    print(f"config {cfg.name}/{cfg.exp_name}: steps {cfg.num_train_steps}, batch {cfg.batch_size}, "
+          f"horizon {cfg.model.action_horizon}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
+    if a.dry_run:
+        return
+    stats = os.path.join(str(cfg.assets_dirs), a.repo_id, "norm_stats.json")
+    if not os.path.exists(stats):
+        print("computing norm stats ->", stats, flush=True)
+        load_script(a.openpi_root, "compute_norm_stats").main(cfg.name)
+    if a.norm_stats_only:
+        return
+    load_script(a.openpi_root, "train").main(cfg)
+
+
+if __name__ == "__main__":
+    main()
