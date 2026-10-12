@@ -1,0 +1,248 @@
+# Entry-pose diffusion model
+
+This model predicts where the gripper should be when the planner hands over to the VLA, from the first
+camera frame only. The motion planner drives the arm to that pose (phase 1), and the manipulation policy
+(X-VLA / pi0.5) takes over from there (phase 2).
+
+| | Path |
+|---|---|
+| Model | `src/entry_vla/models/entry_diffusion.py` (`EntryDiffusion`, `EntryDiffusionConfig`) |
+| Point encoder | `src/entry_vla/models/pointnet2.py` (pure-torch PointNet++) |
+| Frozen VLM features | `src/entry_vla/models/vlm_features.py` (Qwen3-VL-4B) |
+| Detection + object cloud | `src/entry_vla/data/entry_diffusion_data.py` (`detect_object_frame0`), `src/entry_vla/perception/grounding.py` |
+| Cache / features / training / inference | `scripts/entry_model/build_entry_diffusion_cache.py`, `embed_vlm_features.py`, `train_entry_diffusion.py`, `predict_entry_diffusion.py` |
+| Tests | `tests/test_entry_diffusion.py` |
+
+## 1. What is predicted
+
+**Label.** The entry pose is the measured TCP pose at the contact split frame: `--pre-frames` (10) frames
+before the first gripper/environment contact found by `scripts/phase_split/contact_phase_split.py`.
+
+**Canonical frame.** The pose is expressed relative to the detected object. With object-cloud centroid
+$c$ (world frame), the target is
+
+$$
+p_C = p_W - c, \qquad R_C = R_W ,
+$$
+
+so the frame is translated to the object but keeps the world axes (no object orientation is estimated).
+
+**Pose vector.** The diffusion state is 9-D:
+
+$$
+x = \big[\, p_C / s_p,\ \ r_6(R) \,\big], \qquad s_p = 0.2\ \text{m}, \qquad r_6(R) = [R_{:,0},\, R_{:,1}]
+$$
+
+- $r_6$ is the continuous 6D rotation: the first two columns of $R$.
+- Dividing by $s_p$ (`pos_scale`) puts positions on roughly unit scale.
+- Decoding uses Gram–Schmidt on the two halves (`rot6d_to_matrix_robust`). If the two vectors are nearly
+  parallel, it falls back to a fixed orthogonal axis, so every sample decodes to a valid rotation.
+
+**Gripper state.** The gripper open/closed state is not predicted. Inference uses the majority entry state
+of the training set.
+
+## 2. Inputs (all from frame 0)
+
+1. **Object detection.**
+   - Qwen3-VL-4B gets the instruction and returns a 2D box of the target object.
+   - SAM 2.1 turns the box into a mask.
+   - This runs in the wrist and front cameras.
+2. **Object point cloud $P_C$.**
+   - The masked depth pixels of wrist + front are back-projected to world points and merged.
+   - They go through a voxel-grid filter (5 mm) and nothing else. No clustering or outlier removal, so no
+     object geometry is thrown away.
+   - $c$ is the centroid of the merged cloud, and $P_C = P_W - c$.
+   - The cache stores 2048 points; training samples 1024 of them.
+3. **Crop image.** The front-camera RGB inside the detection box, resized to 224×224.
+4. **Instruction text.** The bare RLBench variation description, with no chat template (the template
+   dominated the features).
+
+The VLM features are frozen and precomputed (`embed_vlm_features.py`):
+
+| Feature | Shape | Definition |
+|---|---|---|
+| `text_feat` | (D,) | Qwen3-VL last decoder layer, mean over the instruction tokens |
+| `crop_feat` | (V, D) | Each crop alone in a one-image prompt, mean of the last layer over its image tokens |
+
+- $D = 2560$.
+- Both features are standardised with train-set mean and std, which are stored in the checkpoint and
+  reused at inference.
+
+## 3. Network
+
+**Condition encoder** (`ConditionEncoder`):
+
+$$
+c = \mathrm{Fuse}\Big(E_{\text{PN++}}(P_C),\ \ \mathrm{AttnPool}\big(W_v\,\mathrm{LN}(\text{crop\_feat})\big),\ \ W_t\,\mathrm{LN}(\text{text\_feat}),\ \ W_c\, c_W\Big)
+$$
+
+| Part | Details |
+|---|---|
+| $E_{\text{PN++}}$ | PointNet++ single-scale grouping: two local set-abstraction layers (farthest-point sampling → ball query → shared MLP → max-pool) and one global layer. Output: a 256-D vector |
+| Vision | Projected to 256-D. Camera tokens are attention-pooled with a learned query; invalid crop views are masked out |
+| Text | Projected to 256-D |
+| Centroid term $W_c c_W$ | Optional (`use_centroid`, on by default). Gives the network the object's absolute position, which matters for reachability because $P_C$ is centred |
+| Fuse | 2-layer MLP to a 256-D condition $c$ |
+| `null` | A learned 256-D vector: the unconditional condition for classifier-free guidance |
+
+**Noise predictor** $\epsilon_\theta(x_n, n, c)$:
+- Linear input (9 → 512).
+- 4 FiLM residual blocks. Each block reads $k = c + \mathrm{MLP}(\text{sinusoidal}(n))$; the time embedding
+  is added to the condition.
+- LayerNorm, then a linear output (512 → 9).
+- The output layer is zero-initialised, so training starts from predicting zero noise.
+
+## 4. Diffusion process and cost function
+
+**Forward process** (DDPM, $N = 100$ steps, cosine schedule):
+
+$$
+\bar\alpha_n = \frac{f(n)}{f(0)}, \quad f(n) = \cos^2\!\Big(\frac{n/N + s}{1+s}\cdot\frac{\pi}{2}\Big),\ s = 0.008,
+\qquad
+x_n = \sqrt{\bar\alpha_n}\, x_0 + \sqrt{1-\bar\alpha_n}\,\epsilon,\ \ \epsilon \sim \mathcal N(0, I)
+$$
+
+**Training loss.** The standard ε-prediction objective, with a uniformly random step per sample:
+
+$$
+\mathcal L(\theta) = \mathbb E_{x_0,\, c,\, n \sim \mathcal U\{1..N\},\, \epsilon}\ \big\lVert \epsilon - \epsilon_\theta(x_n, n, \tilde c) \big\rVert_2^2
+$$
+
+- $\tilde c$ is replaced by the `null` embedding with probability 0.1 (`--cond-dropout`). This trains the
+  conditional and unconditional model jointly, for classifier-free guidance.
+- This is the only loss. There is no pose-regression or collision term.
+- Positions and the 6D rotation are weighted equally in $x$-space. The relative weight between them is set
+  by $s_p$: 1 unit of position is 0.2 m.
+
+**Rotation target canonicalisation.** A parallel-jaw gripper looks the same after a π rotation about its
+z axis, so a target $R$ and $R\,R_z(\pi)$ are equally correct. Training on both would average two modes.
+Before training, each target is replaced by whichever of $\{R,\ R R_z(\pi)\}$ is closer to the train
+chordal mean $\bar R$:
+
+$$
+\bar R = \Pi_{SO(3)}\Big(\textstyle\sum_i R_i\Big)
+$$
+
+$\Pi_{SO(3)}$ is the SVD projection onto rotations; $\bar R$ is recomputed once after the first flip.
+All rotation errors are reported as symmetric geodesic angles:
+
+$$
+d_R(R_a, R_b) = \min\big(\angle(R_a, R_b),\ \angle(R_a, R_b R_z(\pi))\big)
+$$
+
+**Optimiser.**
+- AdamW, lr 3e-4, weight decay 1e-4, cosine LR decay over `--steps`.
+- Gradient-norm clip 1.0, bf16 autocast, batch 64.
+
+**Augmentation.**
+- Random 1024-point subset of the stored cloud.
+- 2 mm Gaussian jitter on the points.
+- Random dropout of crop views (p = 0.3), never dropping all of them.
+
+## 5. Sampling and candidate selection
+
+**Sampling.** Deterministic DDIM with 25 steps from $n = N$ to $1$:
+
+$$
+\hat x_0 = \frac{x_n - \sqrt{1-\bar\alpha_n}\,\hat\epsilon}{\sqrt{\bar\alpha_n}}, \qquad
+x_{n'} = \sqrt{\bar\alpha_{n'}}\,\hat x_0 + \sqrt{1-\bar\alpha_{n'}}\,\hat\epsilon
+$$
+
+- $\hat x_0$ is clamped to ±5 for position and ±1.5 for the 6D part.
+- Classifier-free guidance (`--guidance` w; default 1 = off):
+  $\hat\epsilon = \epsilon_\theta(x, n, \varnothing) + w\,(\epsilon_\theta(x, n, c) - \epsilon_\theta(x, n, \varnothing))$.
+
+**Selection.** S samples are drawn (16 in evaluation, 32 at deployment) and ranked by medoid score, using
+the pose distance $d = \lVert \Delta p \rVert + 0.1\, d_R$ (0.1 m per rad). The medoid is the sample with
+the smallest summed distance to all other samples. It picks the dominant mode without any oracle.
+
+**Output.** `predict_entry_diffusion.py` writes the top-k candidates (default 8) in the world frame
+($p_W = p_C + c$, quaternion xyzw) to `entry_prediction.json` (format `entry_vla.entry_prediction/1`). The
+rollout planner tries them in order until one is reachable.
+
+## 6. Metrics and model selection
+
+Evaluated every `--eval-every` steps on the val split (S = 16 samples per episode, fixed seed):
+
+| Metric | Meaning |
+|---|---|
+| `medoid_pos_m`, `medoid_rot_rad` | Error of the medoid sample, i.e. what deployment uses |
+| `sample1_*` | Error of one random sample |
+| `best_of_S_*` | Oracle minimum over samples: shows whether the right mode is in the distribution |
+| `sample_spread_m` | Mean distance of samples to their mean |
+| `task_mean_*` | Baseline: mean train entry pose of the same task, relative to the object centroid |
+
+- **Checkpoint selection:** `best.pt` minimises `medoid_pos_m + 0.1 * medoid_rot_rad` on val.
+- **Early stopping:** `--patience K` stops after K evaluations without improvement.
+- **Test split:** evaluated once at the end with `best.pt`.
+- **Report:** `report.json` (per task as well).
+- These are offline agreement with demo entry poses, not task success. Downstream success comes from the
+  rollouts (`scripts/xvla/run_xvla_rollout.sh` with `ENTRY_CKPT`).
+
+## 7. How to train
+
+**Environment.** The server env `entrytrain` (torch 2.11 + transformers 5.5.4, Qwen3-VL, SAM 2.1;
+`scripts/setup/setup_entrytrain_server.sh`). The Qwen3-VL-4B and SAM 2.1 weights must already be in the
+Hugging Face cache; the scripts use `local_files_only`.
+
+**Prerequisite.** Raw RLBench episodes and the contact split:
+`scripts/data_gen/run_rlbench_select_single.sh` → `data/entry_process/rlbench_select_single/<task>/.../contact/contact.json`.
+
+```bash
+PY=~/miniconda3/envs/entrytrain/bin/python
+C=data/entry_train/diffusion_all_voxel
+export CUDA_VISIBLE_DEVICES=1
+
+# 1) cache: frame-0 detection (Qwen3-VL + SAM 2.1), wrist+front object cloud (voxel only), front crop, entry label
+$PY scripts/entry_model/build_entry_diffusion_cache.py --detector qwen_sam \
+    --out-root data/entry_process/rlbench_select_single --raw-root data/raw/rlbench_single \
+    --cloud-cams wrist front --crop-cams front --cloud-filter voxel --voxel-m 0.005 \
+    --val-seeds 18 19 20 --test-seeds --cache $C          # add --tasks close_microwave for a single task
+
+# 2) frozen Qwen3-VL text + crop features into every cache npz
+$PY scripts/entry_model/embed_vlm_features.py --cache $C
+
+# 3) train (val every 1000 steps, early stop after 5 evaluations without improvement)
+$PY scripts/entry_model/train_entry_diffusion.py --cache $C --out runs/entry_diffusion_all_voxel \
+    --steps 15000 --eval-every 1000 --patience 5
+
+#    check the configuration / cache without training
+$PY scripts/entry_model/train_entry_diffusion.py --cache $C --dry-run
+
+# 4) inference on a new episode (frame 0 only) -> ranked world-frame candidates for the planner
+$PY scripts/entry_model/predict_entry_diffusion.py --ckpt runs/entry_diffusion_all_voxel/best.pt \
+    --episode data/raw/rlbench_single/<task>/variation0/seed<S>/episodes/episode0 --out entry_prediction.json
+```
+
+**Splits.**
+- They are by seed, so all frames of one episode stay together.
+- The multi-task run used seeds 1–17 for train and 18–20 for val, with no test split.
+- Defaults are val 15–17 and test 18–20.
+
+**Ablation flags:**
+- `--no-vision`, `--no-text`, `--no-centroid`.
+- `--cond-dropout`, `--view-dropout`, `--guidance`.
+- `--samples`, `--ddim-steps`.
+- `scripts/entry_model/plot_diffusion_ablation.py` plots runs against each other.
+
+**Outputs** (`runs/<name>/`):
+- `best.pt`: weights, config, args (including the cache path), feature standardisation stats and the
+  canonical rotation reference. `predict_entry_diffusion.py` also reads that training cache, for the
+  detector settings and the majority entry gripper state, so the cache must stay available at inference.
+- `train_log.jsonl`: one line per evaluation.
+- `report.json`: val/test metrics, overall and per task.
+
+## 8. Results so far (multi-task, `runs/entry_diffusion_all_voxel`)
+
+**Data:** 15 tasks, 253 train and 43 val episodes. The best checkpoint was at step 9000.
+
+| | Position (m) | Rotation (rad) |
+|---|---|---|
+| Medoid (val) | 0.115 | 0.45 |
+| Task-mean baseline | 0.142 | 0.52 |
+
+- **Good tasks** (medoid ≤ 4 cm): open_box, close_box, open_microwave, push_button, pick_up_cup (position
+  only).
+- **Poor tasks:** open_drawer, wipe_desk, insert_onto_square_peg, close_fridge.
+- **Downstream:** over the 75-seed multi-task rollouts, predicted entries within 5 cm of the demo entry
+  were reached in 36 of 73 runs.

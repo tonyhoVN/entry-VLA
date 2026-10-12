@@ -2,7 +2,8 @@
 """Predict entry poses for a new RLBench episode with the trained entry diffusion model, from frame 0 only.
 
 Pipeline (deployable, no simulator masks, no future frames): Qwen3-VL box + SAM 2.1 mask of the
-instruction's target object in front/overhead/wrist -> fused front+overhead object cloud (canonical frame,
+instruction's target object -> merged, voxel-filtered object cloud from the cache's cloud cameras
+(default wrist + front; canonical frame,
 centroid c) + crops -> frozen Qwen3-VL text/crop features (standardised with the training statistics
 stored in the checkpoint) -> S DDIM samples of [p_C, R]. Candidates are ranked by medoid score (summed
 distance to the other samples, 0.1 m per rad) and returned in the world frame (p_W = p_C + c,
