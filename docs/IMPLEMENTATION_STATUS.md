@@ -171,7 +171,7 @@ The server checkout still has the old layout until it pulls this commit.
   direction, y = flange<->fingertip, origin TCP. Literal y (toward fingertip) looks back at the arm for every
   origin/sign; adopted y = fingertip->flange, x = +TCP y (camera on the hand face away from the robot base,
   looking back toward the robot; user correction) -> camera 8.3 cm from TCP toward the flange, 15.3 cm off the
-  hand face; then optical_roll_deg +90 (user): fingertips on the image's left edge. Nominal D435i K (616.67, 640x480). Recorded extrinsics/K match the spec exactly.
+  hand face; then optical_roll_deg 180 (user): image upside down, fingertips at the bottom. Nominal D435i K (616.67, 640x480). Recorded extrinsics/K match the spec exactly.
   White background: walls/roof RGB pixels painted white by mask id at save (the OpenGL3 sensor render halves
   diffuse colour and ignores emission; no per-sensor background colour in CoppeliaSim 4.1). Depth/masks unchanged.
   Episode seed 0: `data/raw/dual_rlbench_v2/...`, success, 75 frames; video `runs/dual_rlbench/right_close_microwave_v2_ep0.mp4`;
