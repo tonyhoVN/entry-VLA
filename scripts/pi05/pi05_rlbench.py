@@ -60,31 +60,39 @@ def slerp(Ra, Rb, w):
 
 
 # ---------------------------------------------------------------- openpi config
-def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
-                      batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
-                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False):
+# openpi is imported at module level so the transform classes are picklable for the data-loader workers
+# (spawn). HF_LEROBOT_HOME must be set before lerobot is imported: default <repo>/data/pi05, offline.
+_REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+os.environ.setdefault("HF_LEROBOT_HOME", os.path.join(_REPO, "data", "pi05"))
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+try:
     from openpi import transforms as _t
     from openpi.models import model as _model
     from openpi.models import pi0_config
     from openpi.training import config as _cfg
     from openpi.training import optimizer as _opt
     from openpi.training import weight_loaders
+    HAVE_OPENPI = True
+except ImportError:          # numpy helpers above still usable without openpi
+    HAVE_OPENPI = False
+
+if HAVE_OPENPI:
+    def _img(x):
+        x = np.asarray(x)
+        if np.issubdtype(x.dtype, np.floating):
+            x = (255 * x).astype(np.uint8)
+        if x.shape[0] == 3:
+            x = np.transpose(x, (1, 2, 0))
+        return x
 
     @dataclasses.dataclass(frozen=True)
     class RLBenchInputs(_t.DataTransformFn):
         model_type: _model.ModelType
 
         def __call__(self, data: dict) -> dict:
-            def img(x):
-                x = np.asarray(x)
-                if np.issubdtype(x.dtype, np.floating):
-                    x = (255 * x).astype(np.uint8)
-                if x.shape[0] == 3:
-                    x = np.transpose(x, (1, 2, 0))
-                return x
             out = {"state": np.asarray(data["state"], np.float32),
-                   "image": {"base_0_rgb": img(data["front"]), "left_wrist_0_rgb": img(data["wrist"]),
-                             "right_wrist_0_rgb": img(data["overhead"])},
+                   "image": {"base_0_rgb": _img(data["front"]), "left_wrist_0_rgb": _img(data["wrist"]),
+                             "right_wrist_0_rgb": _img(data["overhead"])},
                    "image_mask": {"base_0_rgb": np.True_, "left_wrist_0_rgb": np.True_, "right_wrist_0_rgb": np.True_}}
             if "actions" in data:
                 out["actions"] = np.asarray(data["actions"], np.float32)
@@ -108,6 +116,12 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
                                        data_transforms=data_tf,
                                        model_transforms=_cfg.ModelTransformFactory()(model_config))
 
+
+def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
+                      batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
+                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False):
+    if not HAVE_OPENPI:
+        raise ImportError("openpi is not importable: run in the openpi venv")
     kw = {}
     if checkpoint_base_dir:
         kw["checkpoint_base_dir"] = checkpoint_base_dir

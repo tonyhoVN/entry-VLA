@@ -176,3 +176,10 @@ The server checkout still has the old layout until it pulls this commit.
   diffuse colour and ignores emission; no per-sensor background colour in CoppeliaSim 4.1). Depth/masks unchanged.
   Episode seed 0: `data/raw/dual_rlbench_v2/...`, success, 75 frames; video `runs/dual_rlbench/right_close_microwave_v2_ep0.mp4`;
   contact split `data/entry_process/dual_rlbench_v2_seed0/...`: onset 40, split 35 (same as v1).
+
+## pi0.5 vs X-VLA, multi-task (2026-10-13)
+pi0.5 (openpi pi05_base, full fine-tune, 20k steps, bs 32, 3 views + 10-D TCP state, no joint state;
+`scripts/pi05/`). Offline val (seeds 18-20): best = last step, 3.0 cm / 0.073 rad / grip 98.1%
+(hold-pose 6.3 cm / 0.18 rad). Rollouts paired with X-VLA (same 73 seeds, scenes, predicted entries, sync exec 10,
+max 60 queries): pi0.5 16/73 vs X-VLA 8/73 (both 2, X-VLA only 6, pi0.5 only 14). push_button 5/5 vs 0/5;
+open_microwave 0/5 vs 2/5. Results: server runs/pi05_rollouts/comparison.txt.

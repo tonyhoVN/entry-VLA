@@ -13,7 +13,7 @@ Run from the entry-VLA repo root in the openpi venv, one GPU:
 """
 
 import argparse
-import importlib.util
+import importlib
 import os
 import sys
 
@@ -24,10 +24,12 @@ import pi05_rlbench  # noqa: E402
 
 
 def load_script(openpi_root, name):
-    spec = importlib.util.spec_from_file_location(f"openpi_scripts_{name}", os.path.join(openpi_root, "scripts", f"{name}.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    # a real importable module (top-level name from openpi/scripts on sys.path) so classes defined in it
+    # can be pickled into the spawned data-loader workers
+    d = os.path.abspath(os.path.join(openpi_root, "scripts"))
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    return importlib.import_module(name)
 
 
 def main():
