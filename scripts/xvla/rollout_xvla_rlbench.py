@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--authkey", default="entry-vla-xvla")
     ap.add_argument("--exec-steps", type=int, default=10, help="targets executed per X-VLA chunk")
     ap.add_argument("--max-queries", type=int, default=40)
+    ap.add_argument("--policy-name", default="X-VLA (server)", help="label stored in rollout.json")
     ap.add_argument("--blend-n", type=int, default=0, metavar="N",
                     help="asynchronous blended execution: use N waypoints per chunk, query every N/2 while the robot "
                          "keeps moving, crossfade overlaps (docs/XVLA_CHUNK_BLENDING.md). 0 = synchronous --exec-steps")
@@ -369,6 +370,7 @@ def main():
         p1_steps = state["step"]
         conn = Client(("localhost", a.port), authkey=a.authkey.encode())
         lat, ik_fail, queries = [], 0, 0
+        n_wp, t_p2 = 0, time.time()
 
         def send_query():
             obs = scene.get_observation()
@@ -385,7 +387,8 @@ def main():
                      "grip": float(act[9])} for act in np.asarray(rep["actions"])]
 
         def execute(wp):
-            nonlocal ik_fail
+            nonlocal ik_fail, n_wp
+            n_wp += 1
             try:
                 q = robot.arm.solve_ik_via_jacobian(wp["pos"], quaternion=R_to_quat_xyzw(wp["R"]))
                 robot.arm.set_joint_target_positions(q)
@@ -438,11 +441,14 @@ def main():
         finally:
             conn.close()
         state["path"] = None
-        rec["phase2"] = {"policy": "X-VLA (server)", "queries": queries, "exec_steps_per_chunk": a.exec_steps if not a.blend_n else None,
+        rec["phase2"] = {"policy": a.policy_name, "queries": queries, "exec_steps_per_chunk": a.exec_steps if not a.blend_n else None,
                          "blend": None if not a.blend_n else {"N": a.blend_n, "query_every": a.blend_n // 2,
                                                                "merges": blend_log},
                          "sim_steps": state["step"] - p1_steps, "ik_failures": ik_fail,
-                         "latency_s_mean": float(np.mean(lat)) if lat else None}
+                         "waypoints_executed": n_wp, "time_s": round(time.time() - t_p2, 2),
+                         "latency_s_mean": float(np.mean(lat)) if lat else None,
+                         "latency_s_median": float(np.median(lat)) if lat else None,
+                         "latency_s": [round(float(x), 4) for x in lat]}
         rec["success"] = state["success"]
         # hold the last frame for a second
         last = frame(scene.get_observation())
