@@ -30,7 +30,7 @@ from entry_vla.data.rlbench_entry import list_contact_episodes, seed_split  # no
 DATASET_NAME = "rlbench_manip"
 
 
-def export_episode(raw, contact_json, out_path, cams, quality):
+def export_episode(raw, contact_json, out_path, cams, quality, full=False):
     import cv2
     import h5py
     from PIL import Image
@@ -39,7 +39,7 @@ def export_episode(raw, contact_json, out_path, cams, quality):
     if s is None:
         return None
     obs = demo_observations(load_pickle(os.path.join(raw, "low_dim_obs.pkl")))
-    frames = list(range(s, len(obs)))
+    frames = list(range(0 if full else s, len(obs)))     # --full-trajectory: whole demo (no phase split)
     gp = np.array([np.asarray(obs[t].gripper_pose, dtype=np.float64) for t in frames])
     instr = load_pickle(os.path.join(raw, "variation_descriptions.pkl"))[0]
     tmp = out_path + ".tmp"
@@ -75,6 +75,9 @@ def main():
     ap.add_argument("--val-seeds", type=int, nargs="*", default=[18, 19, 20])
     ap.add_argument("--jpeg-quality", type=int, default=95)
     ap.add_argument("--qdur", type=float, default=1.0, help="seconds covered by one action chunk")
+    ap.add_argument("--full-trajectory", action="store_true",
+                    help="export frames [0, T-1] (whole demo, no phase split) instead of [split_frame, T-1]; "
+                         "the same episodes as the split export (those with a contact split)")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     rows = [r for r in list_contact_episodes(a.out_root, a.raw_root) if not a.tasks or r["task"] in a.tasks]
@@ -87,7 +90,7 @@ def main():
         path = os.path.abspath(os.path.join(a.out, r["task"], f"{r['variation']}_{r['seed']}_{r['episode']}.hdf5"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if a.force or not os.path.exists(path):
-            res = export_episode(r["raw"], r["contact_json"], path, a.cams, a.jpeg_quality)
+            res = export_episode(r["raw"], r["contact_json"], path, a.cams, a.jpeg_quality, a.full_trajectory)
             if res is None:
                 skipped.append(r["contact_json"])
                 print("skip (no split)", path, flush=True)

@@ -119,9 +119,15 @@ if HAVE_OPENPI:
 
 def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
-                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False):
+                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
+    # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
+    # frozen, only the LoRA adapters train; the SigLIP vision encoder and projections are NOT in openpi's
+    # freeze filter and stay trainable.
+    model = pi0_config.Pi0Config(pi05=True, action_horizon=action_horizon, discrete_state_input=True,
+                                 **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"}
+                                    if lora else {}))
     kw = {}
     if checkpoint_base_dir:
         kw["checkpoint_base_dir"] = checkpoint_base_dir
@@ -130,7 +136,8 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     return _cfg.TrainConfig(
         name=CONFIG_NAME,
         exp_name=exp_name,
-        model=pi0_config.Pi0Config(pi05=True, action_horizon=action_horizon, discrete_state_input=True),
+        model=model,
+        freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
         data=RLBenchDataConfig(repo_id=repo_id, base_config=_cfg.DataConfig(prompt_from_task=True)),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         lr_schedule=_opt.CosineDecaySchedule(warmup_steps=min(1000, steps // 10), peak_lr=peak_lr,

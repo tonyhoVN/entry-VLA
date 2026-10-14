@@ -101,6 +101,8 @@ def main():
     ap.add_argument("--authkey", default="entry-vla-xvla")
     ap.add_argument("--exec-steps", type=int, default=10, help="targets executed per X-VLA chunk")
     ap.add_argument("--max-queries", type=int, default=40)
+    ap.add_argument("--skip-phase1", action="store_true",
+                    help="no planner: the policy runs from the initial state (full-episode VLA baseline)")
     ap.add_argument("--policy-name", default="X-VLA (server)", help="label stored in rollout.json")
     ap.add_argument("--blend-n", type=int, default=0, metavar="N",
                     help="asynchronous blended execution: use N waypoints per chunk, query every N/2 while the robot "
@@ -334,36 +336,40 @@ def main():
         def show_marker(pose):
             state["marker"] = None if (pose is None or not a.entry_marker) else np.asarray(pose, dtype=np.float64)
 
-        plan_ok, attempts = False, []
-        for ci, cand in enumerate(candidates):
-            show_marker(cand)
-            for name, fn in plan_attempts(cand):
-                state["phase"] = f"phase 1: motion planning [cand {ci}, {name.split(' (')[0]}]"
-                try:
-                    fn()
-                    plan_ok = True
-                    attempts.append({"candidate": ci, "method": name, "ok": True})
+        if a.skip_phase1:
+            rec["phase1"] = {"skipped": True, "ok": True, "sim_steps": 0, "time_s": 0.0,
+                             "note": "no planner: the policy starts from the initial state"}
+        else:
+            plan_ok, attempts = False, []
+            for ci, cand in enumerate(candidates):
+                show_marker(cand)
+                for name, fn in plan_attempts(cand):
+                    state["phase"] = f"phase 1: motion planning [cand {ci}, {name.split(' (')[0]}]"
+                    try:
+                        fn()
+                        plan_ok = True
+                        attempts.append({"candidate": ci, "method": name, "ok": True})
+                        break
+                    except ConfigurationPathError as e:
+                        attempts.append({"candidate": ci, "method": name, "ok": False, "error": str(e)})
+                if plan_ok:
+                    entry_pose = cand
                     break
-                except ConfigurationPathError as e:
-                    attempts.append({"candidate": ci, "method": name, "ok": False, "error": str(e)})
-            if plan_ok:
-                entry_pose = cand
-                break
-        rec["plan_attempts"] = attempts
-        set_gripper(entry_grip)
-        reached = np.asarray(scene.get_observation().gripper_pose)
-        rec["phase1"] = {"planner": attempts[-1]["method"] if attempts else None, "ok": plan_ok, "sim_steps": state["step"],
-                         "candidate_used": attempts[-1].get("candidate") if plan_ok else None,
-                         "entry_pos_error_m": float(np.linalg.norm(reached[:3] - entry_pose[:3])),
-                         "target_vs_oracle_entry_m": None if oracle_pose is None else
-                         float(np.linalg.norm(entry_pose[:3] - oracle_pose[:3])),
-                         "time_s": round(time.time() - t0, 1)}
-        print("phase 1", rec["phase1"], flush=True)
+            rec["plan_attempts"] = attempts
+            set_gripper(entry_grip)
+            reached = np.asarray(scene.get_observation().gripper_pose)
+            rec["phase1"] = {"planner": attempts[-1]["method"] if attempts else None, "ok": plan_ok, "sim_steps": state["step"],
+                             "candidate_used": attempts[-1].get("candidate") if plan_ok else None,
+                             "entry_pos_error_m": float(np.linalg.norm(reached[:3] - entry_pose[:3])),
+                             "target_vs_oracle_entry_m": None if oracle_pose is None else
+                             float(np.linalg.norm(entry_pose[:3] - oracle_pose[:3])),
+                             "time_s": round(time.time() - t0, 1)}
+            print("phase 1", rec["phase1"], flush=True)
 
-        show_marker(entry_pose)
-        for _ in range(a.fps):               # hold the arrival with the target marker for 1 s of video
-            writer.add(frame(scene.get_observation()))
-        show_marker(None)
+            show_marker(entry_pose)
+            for _ in range(a.fps):               # hold the arrival with the target marker for 1 s of video
+                writer.add(frame(scene.get_observation()))
+            show_marker(None)
 
         # ---- phase 2: X-VLA closed loop
         state["phase"] = "phase 2: X-VLA"

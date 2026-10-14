@@ -38,6 +38,10 @@ def main():
     ap.add_argument("--repo-id", default="local/rlbench_manip_all_train")
     ap.add_argument("--exp-name", default="rlbench_manip_all")
     ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--epochs", type=float, default=0,
+                    help="if > 0, steps = ceil(epochs * dataset frames / batch size) (overrides --steps)")
+    ap.add_argument("--lora", action="store_true", help="LoRA on the Gemma VLM and the action expert")
+    ap.add_argument("--no-wandb", action="store_true", help="disable the offline wandb log (loss curves)")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=5e-5)
     ap.add_argument("--save-interval", type=int, default=2000)
@@ -47,12 +51,23 @@ def main():
     ap.add_argument("--norm-stats-only", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    pi05_rlbench.env_defaults(REPO)
+    if a.epochs > 0:
+        import json
+        import math
+        info = json.load(open(os.path.join(os.environ["HF_LEROBOT_HOME"], a.repo_id, "meta", "info.json")))
+        a.steps = math.ceil(a.epochs * info["total_frames"] / a.batch_size)
+        print(f"{a.epochs} epochs x {info['total_frames']} frames / batch {a.batch_size} -> {a.steps} steps", flush=True)
+    if not a.no_wandb:
+        os.environ.setdefault("WANDB_MODE", "offline")          # local loss curves, no network
+        os.environ.setdefault("WANDB_DIR", os.path.join(a.out, "wandb"))
+        os.makedirs(os.environ["WANDB_DIR"], exist_ok=True)
     if not 1 <= a.steps <= 200_000:
         raise SystemExit("--steps must be in [1, 200000]")
     pi05_rlbench.env_defaults(REPO)            # before any lerobot import
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
-        save_interval=a.save_interval, action_horizon=a.action_horizon,
+        save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, wandb=not a.no_wandb,
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
         import dataclasses
