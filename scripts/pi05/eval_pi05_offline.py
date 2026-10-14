@@ -63,13 +63,15 @@ def main():
     ap.add_argument("--meta", default=os.path.join(REPO, "data/xvla/rlbench_manip_all/meta_val.json"))
     ap.add_argument("--stride", type=int, default=10, help="evaluate every N-th 30 Hz frame")
     ap.add_argument("--action-horizon", type=int, default=30)
+    ap.add_argument("--repo-id", default="local/rlbench_manip_all_train",
+                    help="training dataset id: selects the norm stats stored in the checkpoint assets")
     ap.add_argument("--lora", action="store_true", help="checkpoints come from a --lora training run")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
     from openpi.policies import policy_config
     steps = sorted(int(s) for s in (a.steps.split(",") if a.steps else os.listdir(a.ckpt_root)) if str(s).isdigit())
-    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora))
+    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, repo_id=a.repo_id))
     data = list(samples(a.meta, a.stride, a.action_horizon))
     G = np.stack([d[4] for d in data])
     Pc = np.stack([d[2] for d in data])

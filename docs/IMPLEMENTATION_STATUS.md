@@ -183,3 +183,10 @@ pi0.5 (openpi pi05_base, full fine-tune, 20k steps, bs 32, 3 views + 10-D TCP st
 (hold-pose 6.3 cm / 0.18 rad). Rollouts paired with X-VLA (same 73 seeds, scenes, predicted entries, sync exec 10,
 max 60 queries): pi0.5 16/73 vs X-VLA 8/73 (both 2, X-VLA only 6, pi0.5 only 14). push_button 5/5 vs 0/5;
 open_microwave 0/5 vs 2/5. Results: server runs/pi05_rollouts/comparison.txt.
+
+## Phase-split vs full-trajectory training (pi0.5 LoRA, ~10k steps, 2026-10-14)
+Split model (10 epochs = 10,053 steps, manipulation phase only) behind the planner vs full-trajectory model
+(step 10,000 of a 10-epoch / 19,080-step run) as a VLA-only policy from frame 0; same 72 paired seeds.
+Success: split + exact entry 35/72 (49%), split + predicted entry 13/72 (18%), full trajectory 12/72 (17%).
+Paired: exact vs full 25 split-only / 2 full-only (exact McNemar p ~ 1e-5); predicted vs full 10 / 9 (no difference).
+Server: runs/pi05_lora_split_vs_full10k/comparison.{md,json}.

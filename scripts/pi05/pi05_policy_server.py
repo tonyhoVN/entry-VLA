@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--action-horizon", type=int, default=30)
     ap.add_argument("--image-size", type=int, default=256)
     ap.add_argument("--jpeg-quality", type=int, default=95)
+    ap.add_argument("--repo-id", default="local/rlbench_manip_all_train",
+                    help="training dataset id: selects the norm stats stored in the checkpoint assets")
     ap.add_argument("--lora", action="store_true", help="checkpoint from a --lora training run")
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
@@ -39,7 +41,7 @@ def main():
     from multiprocessing.connection import Listener
     from openpi.policies import policy_config
 
-    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora))
+    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, repo_id=a.repo_id))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
 
     def prep(rgb):
