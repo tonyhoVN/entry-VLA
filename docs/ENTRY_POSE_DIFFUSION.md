@@ -152,13 +152,37 @@ $$
 - Classifier-free guidance (`--guidance` w; default 1 = off):
   $\hat\epsilon = \epsilon_\theta(x, n, \varnothing) + w\,(\epsilon_\theta(x, n, c) - \epsilon_\theta(x, n, \varnothing))$.
 
-**Selection.** S samples are drawn (16 in evaluation, 32 at deployment) and ranked by medoid score, using
-the pose distance $d = \lVert \Delta p \rVert + 0.1\, d_R$ (0.1 m per rad). The medoid is the sample with
-the smallest summed distance to all other samples. It picks the dominant mode without any oracle.
+**Candidate selection at deployment.** The process is in
+`scripts/entry_model/predict_entry_diffusion.py` and the rollout planner:
 
-**Output.** `predict_entry_diffusion.py` writes the top-k candidates (default 8) in the world frame
-($p_W = p_C + c$, quaternion xyzw) to `entry_prediction.json` (format `entry_vla.entry_prediction/1`). The
-rollout planner tries them in order until one is reachable.
+1. **Sample.** Draw K = 32 Gaussian noise vectors (`--samples 32`, fixed seed). Each is a 9-D pose:
+   position plus 6D rotation.
+2. **Denoise.** Run each one through 25 DDIM steps under the same condition (object cloud, crop, text,
+   centroid). This gives 32 clean pose samples $\{(p_i, R_i)\}$.
+3. **Score.** Score each sample by its total distance to all the others:
+   $$\text{score}_i = \sum_j \lVert p_i - p_j \rVert + 0.1\, d_R(R_i, R_j)$$
+   - The weight is 0.1 m per radian.
+   - $d_R$ is the gripper-symmetric geodesic angle: the smaller of the angles to $R_j$ and to
+     $R_j R_z(\pi)$.
+4. **Rank.** The sample with the lowest score is the **medoid**, the most central real sample. The top 8
+   by score (`--top 8`) are written to `entry_prediction.json`:
+   - Coordinates are in the world frame ($p_W = p_C + c$, quaternion xyzw).
+   - The file format is `entry_vla.entry_prediction/1`.
+5. **Plan.** The motion planner tries the candidates in rank order, at most 5 (`--max-candidates 5` in
+   `scripts/xvla/rollout_xvla_rlbench.py`). It uses the first one it can reach.
+
+**Why the samples are not averaged.** The entry distribution can have several modes: approaching a
+handle from the left or the right, or the gripper flipped by π about its axis.
+- The mean of two valid modes lies between them and is usually invalid, for example inside the object or
+  with a meaningless orientation.
+- Rotations cannot be averaged component-wise.
+
+The medoid is always one of the generated samples, taken from the densest mode. The lower-ranked
+candidates are fallbacks for reachability, usually nearby samples from the same mode, not a better
+estimate.
+
+**Training evaluation uses the same rule** (S = 16). `medoid_*` measures exactly what deployment uses,
+and `best_of_S_*` shows how much better a perfect choice among the samples could be (§6).
 
 ## 6. Metrics and model selection
 
