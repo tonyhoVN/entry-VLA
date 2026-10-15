@@ -193,3 +193,10 @@ Server: runs/pi05_lora_split_vs_full10k/comparison.{md,json}.
 Full-trajectory checkpoint 16,000 (VLA only): 23/72 (32%). Paired vs split+exact 17 split-only / 5 full-only
 (McNemar p = 0.017); vs split+predicted 7 / 17 (p = 0.064, full-trajectory ahead). Latency of the 16k batch
 (69 ms) is not comparable: it ran after training ended, the other batches while GPU 1 was training.
+
+## Cross-embodiment: single-arm pi0.5 on the DualRLBench right arm (2026-10-15)
+`scripts/xvla/rollout_dual_rlbench.py`: single-arm split-phase pi0.5 (full FT, step 19999) drives the right arm of the
+FR3 duo (±45° roll mounts) on 10 new right_close_microwave scenes; exact entry from the dual demo's contact split;
+policy sees front/overhead/wrist_right RGB + right TCP pose only (no joints), IK on the duo arm.
+Results: stock wrist camera 10/10, D435i hand-eye wrist camera 8/10, hold-at-entry control (`hold_policy_server.py`) 0/10.
+Only one task is registered in DualRLBench; server: runs/dual_pi05/.
