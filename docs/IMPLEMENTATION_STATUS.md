@@ -200,3 +200,9 @@ FR3 duo (±45° roll mounts) on 10 new right_close_microwave scenes; exact entry
 policy sees front/overhead/wrist_right RGB + right TCP pose only (no joints), IK on the duo arm.
 Results: stock wrist camera 10/10, D435i hand-eye wrist camera 8/10, hold-at-entry control (`hold_policy_server.py`) 0/10.
 Only one task is registered in DualRLBench; server: runs/dual_pi05/.
+
+## Training-seed check (seeds 1-5 per task, 75 episodes, pi0.5 LoRA ~10k, 2026-10-15)
+split + exact 43/75 (57%), split + predicted 35/75 (47%), full trajectory (VLA only) 9/75 (12%).
+Predicted-entry error: median 0.6 cm on training seeds (74/75 within 5 cm) vs 4.9 cm on unseen seeds (36/72):
+the entry predictor fits training scenes but does not generalise; the split VLA itself generalises (57% -> 49%).
+Server: runs/trainseed_comparison_10k/.
