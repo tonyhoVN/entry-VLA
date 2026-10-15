@@ -8,6 +8,7 @@ and repeats an arm's last waypoint while the other arm is still moving.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import List, Tuple
 
@@ -54,6 +55,17 @@ def _make_single_arm_task(stock_module: str, stock_class: str, acting: str):
             hold.set_orientation([0.0, 0.0, 0.0], relative_to=tip)
             return descriptions
 
+        def get_waypoints(self):
+            # Stock single-arm gripper commands ("close_gripper()", "open_gripper(0.5)") carry no arm name; the
+            # bimanual executor reads the arm from the text before the first "_" (Scene._handle_extensions_strings).
+            # Prefix them with the acting arm on the cached waypoint objects (PyRep cannot write extension strings).
+            wps = super().get_waypoints()
+            for w in wps:
+                if not getattr(w, "_duo_ext_fixed", False):
+                    w._ext = re.sub(r"(?<![A-Za-z_])((?:open|close)_gripper\()", acting + r"_\1", w._ext)
+                    w._duo_ext_fixed = True
+            return wps
+
         def variation_count(self) -> int:
             return stock.variation_count(self)
 
@@ -72,7 +84,18 @@ def right_close_microwave():
     return _make_single_arm_task("rlbench.tasks.close_microwave", "CloseMicrowave", "right")
 
 
+# Further single-arm RLBench tasks on the right duo arm (stock module, class). Selected by the single-arm
+# split-phase pi0.5 success with exact entry; reachability by the right arm is not guaranteed for every
+# placement (the generator retries --max-attempts).
+_RIGHT_STOCK = {
+    "push_button": "PushButton", "pick_up_cup": "PickUpCup", "close_box": "CloseBox",
+    "close_fridge": "CloseFridge", "basketball_in_hoop": "BasketballInHoop", "open_box": "OpenBox",
+    "press_switch": "PressSwitch", "open_microwave": "OpenMicrowave", "open_drawer": "OpenDrawer",
+}
+
 TASKS = {"right_close_microwave": right_close_microwave}
+for _name, _cls in _RIGHT_STOCK.items():
+    TASKS[f"right_{_name}"] = (lambda n=_name, c=_cls: _make_single_arm_task(f"rlbench.tasks.{n}", c, "right"))
 
 
 def get_task_class(name: str):

@@ -103,6 +103,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--seed", type=int, default=0, help="numpy global seed (RLBench samples placements with it)")
+    p.add_argument("--variation", type=int, default=None, help="fixed task variation (default: random per episode)")
     p.add_argument("--max-attempts", type=int, default=10, help="placement/planning retries per episode")
     p.add_argument("--no-headless", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="validate config/layout only; no simulator")
@@ -153,11 +154,11 @@ def main():
                 t0 = time.time()
                 try:
                     task_env = env.get_task(task_cls)
-                    variation = int(np.random.randint(task_env.variation_count()))
+                    variation = args.variation if args.variation is not None else int(np.random.randint(task_env.variation_count()))
                     task_env.set_variation(variation)
                     descriptions, _ = task_env.reset()
                     demo, = task_env.get_demos(amount=1, live_demos=True)
-                except (BoundaryError, WaypointError, InvalidActionError, TaskEnvironmentError, DemoError) as e:
+                except (BoundaryError, WaypointError, InvalidActionError, TaskEnvironmentError, DemoError, RuntimeError) as e:
                     logging.warning("episode %d attempt %d failed: %s", ep, attempt, e)
                     summary["episodes"].append({"episode": ep, "attempt": attempt, "ok": False, "error": str(e)})
                     continue
