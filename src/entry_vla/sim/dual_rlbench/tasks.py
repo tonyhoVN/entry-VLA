@@ -33,6 +33,11 @@ def _make_single_arm_task(stock_module: str, stock_class: str, acting: str):
         def __init__(self, pyrep, robot, name: str = None):
             # name selects the stock .ttm (task_ttms/<name>.ttm)
             super().__init__(pyrep, robot, name or stock_module.rsplit(".", 1)[-1])
+            # stock success conditions use the single-arm `robot.gripper` / `robot.arm`: alias the acting arm
+            if not hasattr(robot, "gripper"):
+                robot.gripper = getattr(robot, f"{acting}_gripper")
+            if not hasattr(robot, "arm"):
+                robot.arm = getattr(robot, f"{acting}_arm")
 
         def init_task(self) -> None:
             stock.init_task(self)
@@ -91,6 +96,7 @@ _RIGHT_STOCK = {
     "push_button": "PushButton", "pick_up_cup": "PickUpCup", "close_box": "CloseBox",
     "close_fridge": "CloseFridge", "basketball_in_hoop": "BasketballInHoop", "open_box": "OpenBox",
     "press_switch": "PressSwitch", "open_microwave": "OpenMicrowave", "open_drawer": "OpenDrawer",
+    "put_plate_in_colored_dish_rack": "PutPlateInColoredDishRack",
 }
 
 TASKS = {"right_close_microwave": right_close_microwave}

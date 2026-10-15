@@ -206,3 +206,7 @@ split + exact 43/75 (57%), split + predicted 35/75 (47%), full trajectory (VLA o
 Predicted-entry error: median 0.6 cm on training seeds (74/75 within 5 cm) vs 4.9 cm on unseen seeds (36/72):
 the entry predictor fits training scenes but does not generalise; the split VLA itself generalises (57% -> 49%).
 Server: runs/trainseed_comparison_10k/.
+10 tasks on the DualRLBench right arm (10 new scenes each, exact entry, single-arm split-phase pi0.5 full FT):
+stock wrist 54/100, D435i wrist 46/100, hold control 0/100. Per task (stock/d435i): microwave 10/8, push_button 10/9,
+pick_up_cup 9/9, close_box 7/6, close_fridge 7/7, basketball 4/2, open_box 4/1, press_switch 3/3, open_microwave 0/1,
+put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced by put_plate). Server: runs/dual_pi05_tasks/.
