@@ -210,3 +210,12 @@ Server: runs/trainseed_comparison_10k/.
 stock wrist 54/100, D435i wrist 46/100, hold control 0/100. Per task (stock/d435i): microwave 10/8, push_button 10/9,
 pick_up_cup 9/9, close_box 7/6, close_fridge 7/7, basketball 4/2, open_box 4/1, press_switch 3/3, open_microwave 0/1,
 put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced by put_plate). Server: runs/dual_pi05_tasks/.
+
+## 1000-sim-step budget comparison (pi0.5 LoRA 10k, 2026-10-15)
+- Termination: success latch or 1000 sim steps incl. planner (MAX_QUERIES=1000). Split ckpt lora_split/10000 (not 10053), full lora_full/10000. 147 paired scenes (75 seen seeds 1-5, 72 unseen 1001-1005).
+- Success: split+exact 86/147 (59%, CI 50-66); split+predicted 53/147 (36%, 29-44); full trajectory 23/147 (16%, 11-22). Seen/unseen: exact 45/75, 41/72; predicted 37/75, 16/72; full 11/75, 12/72.
+- Successful episodes, mean total sim steps (planner+policy): exact 210, predicted 235, full 341; mean policy queries 14.9 / 13.0 / 25.4.
+- "query_budget" endings (18/27/31) are IK lockups: >9000 IK failures, no sim steps, 1000 queries used; failures either way.
+
+## Cross-embodiment table, single-arm column at 10 rollouts/task
+- runs/rollouts_pi05_oracle (seeds 1001-1005) + runs/rollouts_pi05_oracle_extra (seeds 1006-1013; scenes with no contact split_frame replaced). pi0.5 full FT 19999, exact entry, 60 queries: 72/100 (CI 63-80) vs duo stock 54/100, D435i 46/100.
