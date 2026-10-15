@@ -9,7 +9,7 @@
 # Executor settings match the reference batch: synchronous, EXEC_STEPS waypoints per chunk, MAX_QUERIES.
 # Run from the repo root (server):  POLICY=pi05 ENTRY=oracle CKPT=... bash scripts/xvla/run_policy_rollouts.sh
 # Env: CKPT (default per policy), SRC (runs/multitask_rollouts), OUT (runs/rollouts_<policy>_<entry>), PORT,
-#   GPU (1), EXEC_STEPS (10), MAX_QUERIES (60), BLEND_N (0 = synchronous), VIDEO_RES, PI05_LORA (1 = LoRA ckpt), PI05_REPO (training dataset id for the norm stats).
+#   CONTACT_ROOT (data/entry_process/xvla_rollout), GPU (1), EXEC_STEPS (10), MAX_QUERIES (60), BLEND_N (0 = synchronous), VIDEO_RES, MAX_SIM_STEPS (episode sim-step budget incl. planner), PI05_LORA (1 = LoRA ckpt), PI05_REPO (training dataset id for the norm stats).
 set -uo pipefail
 POLICY=${POLICY:?xvla or pi05}; ENTRY=${ENTRY:?oracle, predicted or none}
 SRC=${SRC:-runs/multitask_rollouts}; OUT=${OUT:-runs/rollouts_${POLICY}_${ENTRY}}
@@ -39,7 +39,7 @@ for d in "$SRC"/*/seed*_predicted_entry; do
   TASK=$(basename "$(dirname "$d")"); SEED=$(basename "$d" | sed 's/^seed\([0-9]*\)_.*/\1/')
   EP=$(python3 -c "import json;print(json.load(open('$d/rollout.json'))['episode'])") || continue
   VAR=$(basename "$(dirname "$(dirname "$(dirname "$EP")")")")
-  CONTACT=data/entry_process/xvla_rollout/$TASK/$VAR/seed$SEED/episode0/contact/contact.json
+  CONTACT=${CONTACT_ROOT:-data/entry_process/xvla_rollout}/$TASK/$VAR/seed$SEED/episode0/contact/contact.json
   O=$OUT/$TASK/seed${SEED}_${ENTRY}_entry; mkdir -p "$O"
   ENTRY_ARGS=()
   if [ "$ENTRY" = predicted ]; then
@@ -49,7 +49,7 @@ for d in "$SRC"/*/seed*_predicted_entry; do
   [ "$ENTRY" = none ] && ENTRY_ARGS=(--skip-phase1)
   BLEND_ARGS=(); [ "$BLEND_N" != 0 ] && BLEND_ARGS=(--blend-n "$BLEND_N")
   "$SIM_PY" scripts/xvla/rollout_xvla_rlbench.py --task "$TASK" --episode "$EP" --contact "$CONTACT" "${ENTRY_ARGS[@]}" \
-    --port "$PORT" --exec-steps "$EXEC_STEPS" --max-queries "$MAX_QUERIES" "${BLEND_ARGS[@]}" --policy-name "$NAME" \
+    --port "$PORT" --exec-steps "$EXEC_STEPS" --max-queries "$MAX_QUERIES" ${MAX_SIM_STEPS:+--max-sim-steps "$MAX_SIM_STEPS"} "${BLEND_ARGS[@]}" --policy-name "$NAME" \
     ${VIDEO_RES:+--video-res "$VIDEO_RES"} --out "$O" > "$O/rollout.log" 2>&1
   echo "$TASK $SEED $(grep -o '"success": [a-z]*' "$O/rollout.json" 2>/dev/null | tail -1)" >> "$LOG"
 done

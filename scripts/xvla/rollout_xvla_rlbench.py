@@ -101,6 +101,9 @@ def main():
     ap.add_argument("--authkey", default="entry-vla-xvla")
     ap.add_argument("--exec-steps", type=int, default=10, help="targets executed per X-VLA chunk")
     ap.add_argument("--max-queries", type=int, default=40)
+    ap.add_argument("--max-sim-steps", type=int, default=0,
+                    help="episode budget in simulation steps, phase 1 (planner) included; 0 = no step limit "
+                         "(then --max-queries ends the episode)")
     ap.add_argument("--skip-phase1", action="store_true",
                     help="no planner: the policy runs from the initial state (full-episode VLA baseline)")
     ap.add_argument("--policy-name", default="X-VLA (server)", help="label stored in rollout.json")
@@ -185,6 +188,9 @@ def main():
                                 "task_state_diff": float(np.abs(np.asarray(obs0.task_low_dim_state).ravel()[:10] -
                                                                 np.asarray(demo[0].task_low_dim_state).ravel()[:10]).max())}
         state = {"phase": "phase 1: motion planning", "success": False, "step": 0}
+
+        def budget_left():
+            return a.max_sim_steps <= 0 or state["step"] < a.max_sim_steps
 
         vcams = None
         if a.video_res:
@@ -400,6 +406,8 @@ def main():
                 robot.arm.set_joint_target_positions(q)
                 prev = None
                 for _ in range(a.max_ik_steps):
+                    if not budget_left():
+                        break
                     scene.step()
                     cur = np.asarray(robot.arm.get_joint_positions())
                     if np.allclose(cur, q, atol=0.01) or (prev is not None and np.allclose(cur, prev, atol=0.001)):
@@ -413,7 +421,7 @@ def main():
         try:
             if not a.blend_n:
                 # synchronous: query, execute the first --exec-steps waypoints, repeat
-                while queries < a.max_queries and not state["success"]:
+                while queries < a.max_queries and not state["success"] and budget_left():
                     send_query()
                     chunk = recv_chunk()
                     queries += 1
@@ -421,7 +429,7 @@ def main():
                     state["path_label"] = queries == 1
                     for wp in chunk[:a.exec_steps]:
                         execute(wp)
-                        if state["success"]:
+                        if state["success"] or not budget_left():
                             break
             else:
                 # asynchronous + blended (scripts/xvla/chunk_blend.py, docs/XVLA_CHUNK_BLENDING.md): query every
@@ -430,7 +438,7 @@ def main():
                 send_query()
                 blender.add(recv_chunk(), 0)
                 queries, next_q, pending = 1, blender.query_every, None
-                while not state["success"]:
+                while not state["success"] and budget_left():
                     if pending is None and blender.t >= next_q and queries < a.max_queries:
                         send_query()
                         pending, next_q, queries = blender.t, next_q + blender.query_every, queries + 1
@@ -451,7 +459,8 @@ def main():
                          "blend": None if not a.blend_n else {"N": a.blend_n, "query_every": a.blend_n // 2,
                                                                "merges": blend_log},
                          "sim_steps": state["step"] - p1_steps, "ik_failures": ik_fail,
-                         "waypoints_executed": n_wp, "time_s": round(time.time() - t_p2, 2),
+                         "waypoints_executed": n_wp, "max_sim_steps": a.max_sim_steps or None,
+                         "ended_by": "success" if state["success"] else ("step_budget" if not budget_left() else "query_budget"), "time_s": round(time.time() - t_p2, 2),
                          "latency_s_mean": float(np.mean(lat)) if lat else None,
                          "latency_s_median": float(np.median(lat)) if lat else None,
                          "latency_s": [round(float(x), 4) for x in lat]}

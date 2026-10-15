@@ -62,6 +62,10 @@ def main():
     ap.add_argument("--max-ik-steps", type=int, default=20)
     ap.add_argument("--image-size", type=int, default=256)
     ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--video-res", default=None, metavar="WxH",
+                    help="render the video from high-res copies of the cameras (e.g. 1920x1080): front main view, "
+                         "overhead + wrist insets, entry marker (phase 1) and predicted path (phase 2); policy images "
+                         "stay at --image-size")
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or os.path.expanduser("~/miniconda3/envs/entryproc/bin/ffmpeg"))
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -105,9 +109,86 @@ def main():
         scene = task_env._scene
         arm, grip = scene.robot.right_arm, scene.robot.right_gripper
         arm.set_control_loop_enabled(True)
-        state = {"success": False, "step": 0, "phase": "phase 1: motion planning"}
+        state = {"success": False, "step": 0, "phase": "phase 1: motion planning", "marker": entry, "path": None}
+        vcams = None
+        if a.video_res:
+            from pyrep.objects.vision_sensor import VisionSensor
+            vw, vh = (int(x) for x in a.video_res.lower().split("x"))
+            vcams = {}
+            for v, res in (("front", (vw, vh)), ("overhead", (vh // 3, vh // 3)), ("wrist_right", (vh // 3, vh // 3))):
+                src = VisionSensor(f"cam_{v}")
+                cam = src.copy()
+                cam.set_parent(src, keep_in_place=True)
+                cam.set_resolution(list(res))
+                cam.set_explicit_handling(1)
+                vcams[v] = cam
+            rec["video"] = {"res": [vw, vh], "main": "front", "insets": ["overhead", "wrist_right"]}
+
+        def put_text(img, txt, org, scale, color=(255, 255, 255)):
+            scale *= img.shape[0] / 720
+            t = max(1, round(2 * img.shape[0] / 720))
+            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), t + 4, cv2.LINE_AA)
+            cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, t, cv2.LINE_AA)
+
+        def project_px(cam, pts):
+            P = cam.get_intrinsic_matrix() @ np.linalg.inv(cam.get_matrix())[:3]
+            uvw = P @ np.vstack([np.asarray(pts, np.float64).T, np.ones(len(pts))])
+            return (uvw[:2] / np.maximum(uvw[2], 1e-6)).T, uvw[2]
+
+        def draw_pose(img, cam, pose, label, L=0.08):
+            R = quat_xyzw_to_R(pose[3:7])
+            uv, z = project_px(cam, np.vstack([pose[:3], pose[:3] + L * R.T]))
+            if np.any(z <= 0):
+                return
+            uv = uv.round().astype(int)
+            t = max(2, img.shape[0] // 150)
+            for k, col in ((1, (255, 40, 40)), (2, (40, 220, 40)), (3, (40, 120, 255))):
+                cv2.line(img, tuple(uv[0]), tuple(uv[k]), col, t, cv2.LINE_AA)
+            cv2.circle(img, tuple(uv[0]), 2 * t, (255, 210, 0), -1, cv2.LINE_AA)
+            if label:
+                put_text(img, label, (int(uv[0][0]) + 14, int(uv[0][1]) - 14), 1.0)
+
+        def draw_path(img, cam, pts, label):
+            uv, z = project_px(cam, pts)
+            uv = uv[z > 0].round().astype(np.int32)
+            if len(uv) < 2:
+                return
+            t = max(2, img.shape[0] // 180)
+            cv2.polylines(img, [uv.reshape(-1, 1, 2)], False, (0, 0, 0), t + 3, cv2.LINE_AA)
+            cv2.polylines(img, [uv.reshape(-1, 1, 2)], False, (40, 230, 60), t, cv2.LINE_AA)
+            for q in uv[::5]:
+                cv2.circle(img, tuple(q), t + 1, (40, 230, 60), -1, cv2.LINE_AA)
+            cv2.circle(img, tuple(uv[-1]), 2 * t, (40, 230, 60), -1, cv2.LINE_AA)
+            if label:
+                put_text(img, "predicted path", (int(uv[-1][0]) + 12, int(uv[-1][1]) + 30), 0.9)
+
+        def render_hd():
+            out = {}
+            for v, cam in vcams.items():
+                cam.handle_explicitly()
+                im = np.ascontiguousarray((np.clip(cam.capture_rgb(), 0, 1) * 255).astype(np.uint8))
+                if state["marker"] is not None:
+                    draw_pose(im, cam, state["marker"], "entry" if v == "front" else None)
+                if v == "front" and state["path"] is not None:
+                    draw_path(im, cam, state["path"], state.get("path_label"))
+                out[v] = im
+            img = out["front"]
+            s_ = out["wrist_right"].shape[0]
+            for i, v in enumerate(("overhead", "wrist_right")):
+                y0 = int(img.shape[0] * 0.06) + i * (s_ + 8)
+                img[y0:y0 + s_, img.shape[1] - s_ - 8:img.shape[1] - 8] = out[v]
+                put_text(img, v.replace("_right", ""), (img.shape[1] - s_, y0 + 36), 0.9)
+            return img
 
         def frame(obs):
+            if vcams is not None:
+                img = render_hd()
+                put_text(img, f"{state['phase']} | step {state['step']}" + (" | SUCCESS" if state["success"] else ""),
+                         (16, int(img.shape[0] * 0.045)), 1.1,
+                         (60, 140, 255) if "1" in state["phase"] else (255, 210, 0))
+                put_text(img, instruction + " (dual-arm FR3, right arm; single-arm policy)",
+                         (16, img.shape[0] - 24), 1.1)
+                return img
             tiles = [square(obs.perception_data[f"{v}_rgb"], a.image_size) for v in VIEWS]
             img = np.ascontiguousarray(np.hstack(tiles))
             img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
@@ -173,6 +254,9 @@ def main():
                          "entry_pos_error_m": float(np.linalg.norm(reached[:3] - entry[:3]))}
         print("phase 1", rec["phase1"], flush=True)
 
+        for _ in range(a.fps):                 # hold the arrival with the entry marker for 1 s of video
+            write(frame(scene.get_observation()))
+        state["marker"] = None
         # ---- phase 2: policy closed loop on the right arm
         state["phase"] = "phase 2: pi0.5 (single-arm policy)"
         p1, t2 = state["step"], time.time()
@@ -186,6 +270,8 @@ def main():
                 conn.send({"images": [square(obs.perception_data[f"{v}_rgb"], a.image_size) for v in VIEWS],
                            "proprio": np.concatenate([prop, np.zeros(10)]).astype(np.float32), "instruction": instruction})
                 rep = conn.recv()
+                state["path"] = np.asarray(rep["actions"])[:, :3]
+                state["path_label"] = queries == 0
                 lat.append(rep["latency_s"])
                 queries += 1
                 for act in np.asarray(rep["actions"])[:a.exec_steps]:
@@ -212,6 +298,7 @@ def main():
                          "ik_failures": ik_fail, "time_s": round(time.time() - t2, 2),
                          "latency_s_median": float(np.median(lat[1:] or lat)) if lat else None}
         rec["success"] = state["success"]
+        state["path"] = None
         last = frame(scene.get_observation())
         for _ in range(a.fps):
             write(last)
