@@ -219,3 +219,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 
 ## Cross-embodiment table, single-arm column at 10 rollouts/task
 - runs/rollouts_pi05_oracle (seeds 1001-1005) + runs/rollouts_pi05_oracle_extra (seeds 1006-1013; scenes with no contact split_frame replaced). pi0.5 full FT 19999, exact entry, 60 queries: 72/100 (CI 63-80) vs duo stock 54/100, D435i 46/100.
+
+## 16k LoRA comparison (unseen seeds 1001-1005, 60-query cap, 72 paired)
+- split lora_split/15999 exact 40/72 (56%, CI 44-66); predicted 13/72 (18%, 11-28); full lora_full/16000 23/72 (32%, 22-43).
+- vs 10k: exact 35->40, predicted 13->13, full 12->23. Successful episodes, mean sim steps: 139 / 235 / 288. Output: runs/pi05_lora_split_vs_full_16k.
