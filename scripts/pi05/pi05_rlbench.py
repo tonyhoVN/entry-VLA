@@ -5,6 +5,9 @@ Observation (no joint state):
   state   (10,) TCP [xyz, rot6d (X-VLA layout R[:, :2] row-major), gripper (1 = closed)], world frame
           (pi0.5 discretises it into the language prompt: discrete_state_input=True, the pi0.5 default)
   prompt  RLBench variation description
+Optional wrist depth (--depth, scripts/pi05/pi0_depth.py): the wrist camera's metric depth clipped to
+[0.05, 0.5] m and scaled to [0, 1] (wrist_depth_u8), fed as a 4th image "left_wrist_0_depth" whose tokens
+attend only to the wrist RGB tokens (and themselves); the action expert reads them.
 Actions: absolute TCP chunk, same 10-D layout, 30 steps over 1 s (resampled to 30 Hz by
 export_pi05_lerobot.py), i.e. the same targets X-VLA is trained on.
 
@@ -20,6 +23,21 @@ import numpy as np
 CAMERAS = ("front", "overhead", "wrist")
 FPS = 30
 CONFIG_NAME = "pi05_rlbench_manip"
+DEPTH_KEY = "left_wrist_0_depth"          # pi0.5 image slot of the wrist depth (model input name)
+DEPTH_NEAR, DEPTH_FAR = 0.05, 0.5         # metres; clip range of the wrist depth
+
+
+def wrist_depth_unit(depth_m, near=DEPTH_NEAR, far=DEPTH_FAR):
+    """Metric depth (H, W) -> clip to [near, far] -> [0, 1] float32 (0 = near, 1 = far or beyond)."""
+    d = np.clip(np.asarray(depth_m, np.float32), near, far)
+    return (d - near) / (far - near)
+
+
+def wrist_depth_u8(depth_m, near=DEPTH_NEAR, far=DEPTH_FAR):
+    """Model image of the wrist depth: [0, 1] -> uint8 0..255 replicated to 3 channels (H, W, 3), the form
+    stored in the LeRobot dataset and sent by the policy server (SigLIP takes 3-channel images)."""
+    u = np.round(255.0 * wrist_depth_unit(depth_m, near, far)).astype(np.uint8)
+    return np.repeat(u[..., None], 3, axis=-1)
 
 
 # ---------------------------------------------------------------- geometry (numpy only)
@@ -88,12 +106,16 @@ if HAVE_OPENPI:
     @dataclasses.dataclass(frozen=True)
     class RLBenchInputs(_t.DataTransformFn):
         model_type: _model.ModelType
+        depth: bool = False
 
         def __call__(self, data: dict) -> dict:
             out = {"state": np.asarray(data["state"], np.float32),
                    "image": {"base_0_rgb": _img(data["front"]), "left_wrist_0_rgb": _img(data["wrist"]),
                              "right_wrist_0_rgb": _img(data["overhead"])},
                    "image_mask": {"base_0_rgb": np.True_, "left_wrist_0_rgb": np.True_, "right_wrist_0_rgb": np.True_}}
+            if self.depth:
+                out["image"][DEPTH_KEY] = _img(data["wrist_depth"])
+                out["image_mask"][DEPTH_KEY] = np.True_
             if "actions" in data:
                 out["actions"] = np.asarray(data["actions"], np.float32)
             if "prompt" in data:
@@ -107,11 +129,16 @@ if HAVE_OPENPI:
 
     @dataclasses.dataclass(frozen=True)
     class RLBenchDataConfig(_cfg.DataConfigFactory):
+        depth: bool = False
+
         def create(self, assets_dirs, model_config):
-            repack = _t.Group(inputs=[_t.RepackTransform(
-                {"front": "front", "overhead": "overhead", "wrist": "wrist", "state": "state",
-                 "actions": "actions", "prompt": "prompt"})])
-            data_tf = _t.Group(inputs=[RLBenchInputs(model_type=model_config.model_type)], outputs=[RLBenchOutputs()])
+            keys = {"front": "front", "overhead": "overhead", "wrist": "wrist", "state": "state",
+                    "actions": "actions", "prompt": "prompt"}
+            if self.depth:
+                keys["wrist_depth"] = "wrist_depth"
+            repack = _t.Group(inputs=[_t.RepackTransform(keys)])
+            data_tf = _t.Group(inputs=[RLBenchInputs(model_type=model_config.model_type, depth=self.depth)],
+                               outputs=[RLBenchOutputs()])
             return dataclasses.replace(self.create_base_config(assets_dirs, model_config), repack_transforms=repack,
                                        data_transforms=data_tf,
                                        model_transforms=_cfg.ModelTransformFactory()(model_config))
@@ -119,15 +146,20 @@ if HAVE_OPENPI:
 
 def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
-                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False):
+                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
     # frozen, only the LoRA adapters train; the SigLIP vision encoder and projections are NOT in openpi's
     # freeze filter and stay trainable.
-    model = pi0_config.Pi0Config(pi05=True, action_horizon=action_horizon, discrete_state_input=True,
-                                 **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"}
-                                    if lora else {}))
+    # depth: same weights (pi05_base), plus the wrist depth image through the shared SigLIP and a prefix
+    # attention mask: depth tokens attend to the wrist RGB tokens (pi0_depth.Pi0DepthConfig; no new parameters)
+    cls = pi0_config.Pi0Config
+    if depth:
+        from pi0_depth import Pi0DepthConfig
+        cls = Pi0DepthConfig
+    model = cls(pi05=True, action_horizon=action_horizon, discrete_state_input=True,
+                **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"} if lora else {}))
     kw = {}
     if checkpoint_base_dir:
         kw["checkpoint_base_dir"] = checkpoint_base_dir
@@ -138,7 +170,7 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
         exp_name=exp_name,
         model=model,
         freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
-        data=RLBenchDataConfig(repo_id=repo_id, base_config=_cfg.DataConfig(prompt_from_task=True)),
+        data=RLBenchDataConfig(repo_id=repo_id, depth=depth, base_config=_cfg.DataConfig(prompt_from_task=True)),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         lr_schedule=_opt.CosineDecaySchedule(warmup_steps=min(1000, steps // 10), peak_lr=peak_lr,
                                              decay_steps=steps, decay_lr=peak_lr / 10),

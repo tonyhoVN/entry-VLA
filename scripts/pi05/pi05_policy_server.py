@@ -6,6 +6,8 @@ Request {"images": [front, overhead, wrist] (H, W, 3) uint8 RGB, "proprio": (20,
 [:10] = TCP [xyz, rot6d, gripper 1=closed] (no joint state), "instruction": str}
   -> {"actions": (30, 20) float32 absolute TCP targets in the same layout ([:10] used), "latency_s"}.
 Images get the export's JPEG (q95) round trip and resize to the training size (256).
+--depth (pi0_depth checkpoint): the request must also carry "wrist_depth" (H, W) metric metres of the wrist
+camera; it is converted exactly as in training (pi05_rlbench.wrist_depth_u8, no JPEG, nearest resize).
 
   CUDA_VISIBLE_DEVICES=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/pi05_policy_server.py \\
       --ckpt runs/pi05/checkpoints/pi05_rlbench_manip/rlbench_manip_all/19999 --port 6012
@@ -35,13 +37,15 @@ def main():
     ap.add_argument("--repo-id", default="local/rlbench_manip_all_train",
                     help="training dataset id: selects the norm stats stored in the checkpoint assets")
     ap.add_argument("--lora", action="store_true", help="checkpoint from a --lora training run")
+    ap.add_argument("--depth", action="store_true", help="checkpoint from a --depth training run (wrist depth input)")
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
     import cv2
     from multiprocessing.connection import Listener
     from openpi.policies import policy_config
 
-    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, repo_id=a.repo_id))
+    cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
+                                                                   repo_id=a.repo_id))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
 
     def prep(rgb):
@@ -49,6 +53,12 @@ def main():
         im = cv2.imdecode(buf, cv2.IMREAD_COLOR)                       # RGB order kept (as in the export)
         if im.shape[0] != a.image_size:
             im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_AREA)
+        return im
+
+    def prep_depth(depth_m):
+        im = pi05_rlbench.wrist_depth_u8(depth_m)
+        if im.shape[0] != a.image_size:
+            im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_NEAREST)
         return im
 
     listener = Listener(("localhost", a.port), authkey=a.authkey.encode())
@@ -67,9 +77,13 @@ def main():
                     return
                 t0 = time.time()
                 front, overhead, wrist = (prep(im) for im in req["images"])
-                out = policy.infer({"front": front, "overhead": overhead, "wrist": wrist,
-                                    "state": np.asarray(req["proprio"], np.float32)[:10],
-                                    "prompt": req["instruction"]})
+                inp = {"front": front, "overhead": overhead, "wrist": wrist,
+                       "state": np.asarray(req["proprio"], np.float32)[:10], "prompt": req["instruction"]}
+                if a.depth:
+                    if req.get("wrist_depth") is None:
+                        raise RuntimeError("--depth server needs 'wrist_depth' in the request (rollout --send-wrist-depth)")
+                    inp["wrist_depth"] = prep_depth(req["wrist_depth"])
+                out = policy.infer(inp)
                 act = np.asarray(out["actions"], np.float32)[:, :10]
                 act = np.concatenate([act, np.zeros_like(act)], -1)      # X-VLA reply layout (left arm used)
                 conn.send({"actions": act, "latency_s": time.time() - t0})

@@ -41,6 +41,8 @@ def main():
     ap.add_argument("--epochs", type=float, default=0,
                     help="if > 0, steps = ceil(epochs * dataset frames / batch size) (overrides --steps)")
     ap.add_argument("--lora", action="store_true", help="LoRA on the Gemma VLM and the action expert")
+    ap.add_argument("--depth", action="store_true",
+                    help="pi0_depth.Pi0Depth: + wrist depth image paired with the wrist RGB (dataset from --wrist-depth export)")
     ap.add_argument("--no-wandb", action="store_true", help="disable the offline wandb log (loss curves)")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=5e-5)
@@ -67,14 +69,14 @@ def main():
     pi05_rlbench.env_defaults(REPO)            # before any lerobot import
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
-        save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, wandb=not a.no_wandb,
+        save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, wandb=not a.no_wandb,
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
         import dataclasses
         cfg = pi05_rlbench.register(dataclasses.replace(cfg, resume=True))
     ds_dir = os.path.join(os.environ["HF_LEROBOT_HOME"], a.repo_id)
     print(f"config {cfg.name}/{cfg.exp_name}: steps {cfg.num_train_steps}, batch {cfg.batch_size}, "
-          f"horizon {cfg.model.action_horizon}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
+          f"horizon {cfg.model.action_horizon}, model {type(cfg.model).__name__}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
     if a.dry_run:
         return
     stats = os.path.join(str(cfg.assets_dirs), a.repo_id, "norm_stats.json")

@@ -10,6 +10,8 @@ to 30 Hz so that a pi0.5 chunk of 30 actions spans 1 s, exactly like X-VLA's 30 
   front / overhead / wrist  RGB of the latest 20 Hz frame at or before t_k (no future images)
 Position: linear interpolation; rotation: slerp; gripper: interpolated then binarised (>= 0.5 closed).
 No joint state is stored.
+--wrist-depth adds "wrist_depth": the cached wrist depth (scripts/pi05/cache_wrist_depth.py sidecar,
+clip [0.05, 0.5] m -> uint8) of the same source frame, replicated to 3 channels (for pi0_depth.Pi0Depth).
 
 Run in the openpi venv (has lerobot):
   HF_LEROBOT_HOME=data/pi05 HF_HUB_OFFLINE=1 ~/ws_tony/openpi/.venv/bin/python \\
@@ -57,6 +59,7 @@ def main():
     ap.add_argument("--repo-id", required=True, help="local LeRobot repo id, stored under $HF_LEROBOT_HOME/<repo-id>")
     ap.add_argument("--image-size", type=int, default=256)
     ap.add_argument("--max-episodes", type=int, default=0, help="0 = all (small values for a smoke test)")
+    ap.add_argument("--wrist-depth", action="store_true", help="add the wrist depth image (needs the depth sidecars)")
     ap.add_argument("--dry-run", action="store_true", help="list episodes and resampled lengths only")
     a = ap.parse_args()
     import cv2
@@ -66,6 +69,11 @@ def main():
     if a.max_episodes:
         files = files[:a.max_episodes]
     print(f"{len(files)} episodes from {a.meta}")
+    if a.wrist_depth:
+        from cache_wrist_depth import sidecar
+        missing = [p for p in files if not os.path.exists(sidecar(p))]
+        if missing:
+            raise SystemExit(f"{len(missing)} wrist depth sidecars missing (run cache_wrist_depth.py), e.g. {missing[0]}")
     if a.dry_run:
         for p in files[:5]:
             with h5py.File(p, "r") as f:
@@ -78,7 +86,8 @@ def main():
     if out.exists():
         shutil.rmtree(out)
     S = a.image_size
-    feats = {c: {"dtype": "image", "shape": (S, S, 3), "names": ["height", "width", "channel"]} for c in CAMERAS}
+    cams = CAMERAS + (("wrist_depth",) if a.wrist_depth else ())
+    feats = {c: {"dtype": "image", "shape": (S, S, 3), "names": ["height", "width", "channel"]} for c in cams}
     feats["state"] = {"dtype": "float32", "shape": (10,), "names": ["state"]}
     feats["actions"] = {"dtype": "float32", "shape": (10,), "names": ["actions"]}
     ds = LeRobotDataset.create(repo_id=a.repo_id, robot_type="panda", fps=FPS, features=feats,
@@ -92,10 +101,15 @@ def main():
             instr = instr.decode() if isinstance(instr, bytes) else str(instr)
             imgs = {c: [cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR) for b in f["images"][c]]
                     for c in CAMERAS}          # export keeps RGB order through the JPEG round trip
+        if a.wrist_depth:
+            dep = np.load(sidecar(p))["depth_u8"]
+            if len(dep) != len(pos):
+                raise SystemExit(f"{p}: depth sidecar has {len(dep)} frames, hdf5 {len(pos)}")
+            imgs["wrist_depth"] = [np.repeat(d[..., None], 3, axis=-1) for d in dep]
         poses, src = resample(pos, quat, grip_closed)
         for i in range(len(poses)):
-            frame = {c: cv2.resize(imgs[c][src[i]], (S, S), interpolation=cv2.INTER_AREA) if imgs[c][src[i]].shape[0] != S
-                     else imgs[c][src[i]] for c in CAMERAS}
+            frame = {c: cv2.resize(imgs[c][src[i]], (S, S), interpolation=cv2.INTER_NEAREST if c == "wrist_depth"
+                                   else cv2.INTER_AREA) if imgs[c][src[i]].shape[0] != S else imgs[c][src[i]] for c in cams}
             frame["state"] = poses[i]
             frame["actions"] = poses[min(i + 1, len(poses) - 1)]
             frame["task"] = instr

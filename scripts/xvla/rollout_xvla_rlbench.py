@@ -115,6 +115,8 @@ def main():
     ap.add_argument("--no-demo-path-fallback", dest="demo_path_fallback", action="store_false",
                     help="do not replay the demo's planned joint path when every planning attempt fails")
     ap.add_argument("--image-size", type=int, default=256, help="must match the training images")
+    ap.add_argument("--send-wrist-depth", action="store_true",
+                    help="also send the wrist camera's metric depth (m) as 'wrist_depth' (pi0.5 --depth server)")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--no-entry-marker", dest="entry_marker", action="store_false",
                     help="do not draw the target entry pose (axis triad overlay on --video-res frames) during phase 1; "
@@ -166,8 +168,8 @@ def main():
     _patch_unimanual_release()
     oc = ObservationConfig()
     oc.set_all_low_dim(True)
-    oc.camera_configs = {c: CameraConfig(image_size=(a.image_size, a.image_size), depth=False, point_cloud=False,
-                                         mask=False, rgb=True) for c in VIEWS}
+    oc.camera_configs = {c: CameraConfig(image_size=(a.image_size, a.image_size), point_cloud=False, mask=False, rgb=True,
+                                         depth=a.send_wrist_depth and c == "wrist", depth_in_meters=True) for c in VIEWS}
     env = Environment(action_mode=MoveArmThenGripper(JointVelocityCompat(), Discrete()), obs_config=oc,
                       robot_setup="panda", headless=True)
     env.launch()
@@ -388,9 +390,12 @@ def main():
             obs = scene.get_observation()
             gp = np.asarray(obs.gripper_pose, dtype=np.float64)
             left = np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [1.0 - float(obs.gripper_open)]])
-            conn.send({"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
-                       "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
-                       "instruction": instruction})
+            req = {"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
+                   "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
+                   "instruction": instruction}
+            if a.send_wrist_depth:
+                req["wrist_depth"] = np.asarray(obs.perception_data["wrist_depth"], np.float32)
+            conn.send(req)
 
         def recv_chunk():
             rep = conn.recv()
