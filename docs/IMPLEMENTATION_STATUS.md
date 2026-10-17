@@ -223,3 +223,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 ## 16k LoRA comparison (unseen seeds 1001-1005, 60-query cap, 72 paired)
 - split lora_split/15999 exact 40/72 (56%, CI 44-66); predicted 13/72 (18%, 11-28); full lora_full/16000 23/72 (32%, 22-43).
 - vs 10k: exact 35->40, predicted 13->13, full 12->23. Successful episodes, mean sim steps: 139 / 235 / 288. Output: runs/pi05_lora_split_vs_full_16k.
+
+## pi0.5 + wrist depth (pi0_depth.Pi0Depth), LoRA 10k vs RGB-only LoRA 10k (2026-10-17)
+- lora_split_depth/10000 (dataset local/rlbench_manip_all_depth_train, same episodes, 10 epochs, batch 32) vs lora_split/10000; exact entry, 1000 sim-step budget, same 147 scenes.
+- Success: depth 76/147 (52%) vs RGB 86/147 (59%); seen 41/75 vs 45/75, unseen 35/72 vs 41/72. Paired: 3 depth-only, 13 RGB-only successes (exact McNemar p ~ 0.02). Losses mainly press_switch (3/10 vs 8/10) and push_button (7/10 vs 10/10).
+- Training loss tracked the RGB run (0.088 -> 0.005 by step 2k). Output: runs/depth_vs_rgb_10k_{seen,unseen}.
