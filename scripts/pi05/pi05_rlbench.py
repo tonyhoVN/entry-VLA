@@ -123,6 +123,34 @@ if HAVE_OPENPI:
             return out
 
     @dataclasses.dataclass(frozen=True)
+    class WarmStartWeightLoader(weight_loaders.CheckpointWeightLoader):
+        """A trained checkpoint (e.g. an RGB LoRA run) as the init; LoRA and depth-adapter weights it lacks keep
+        their fresh init."""
+        def load(self, params):
+            from openpi.shared import download
+            loaded = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
+            return weight_loaders._merge_params(loaded, params, missing_regex=".*lora.*|.*depth_adapter.*")
+
+    @dataclasses.dataclass(frozen=True)
+    class OffsetCosineSchedule(_opt.LRScheduleConfig):
+        """openpi's warmup-cosine schedule read at (step + offset): continue an earlier run's LR curve from a
+        warm start, with a short linear re-warm (fresh Adam state, new adapter)."""
+        warmup_steps: int = 1000
+        peak_lr: float = 5e-5
+        decay_steps: int = 16000
+        decay_lr: float = 5e-6
+        offset: int = 0
+        rewarm_steps: int = 200
+
+        def create(self):
+            import optax
+            base = optax.warmup_cosine_decay_schedule(init_value=self.peak_lr / (self.warmup_steps + 1),
+                                                      peak_value=self.peak_lr, warmup_steps=self.warmup_steps,
+                                                      decay_steps=self.decay_steps, end_value=self.decay_lr)
+            import jax.numpy as jnp
+            return lambda t: base(t + self.offset) * jnp.minimum(1.0, (t + 1) / self.rewarm_steps)
+
+    @dataclasses.dataclass(frozen=True)
     class RLBenchOutputs(_t.DataTransformFn):
         def __call__(self, data: dict) -> dict:
             return {"actions": np.asarray(data["actions"][..., :10])}
@@ -146,7 +174,8 @@ if HAVE_OPENPI:
 
 def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
-                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False):
+                      assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False, depth_adapter=False,
+                      depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
@@ -154,12 +183,18 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # freeze filter and stay trainable.
     # depth: same weights (pi05_base), plus the wrist depth image through the shared SigLIP and a prefix
     # attention mask: depth tokens attend to the wrist RGB tokens (pi0_depth.Pi0DepthConfig; no new parameters)
-    cls = pi0_config.Pi0Config
-    if depth:
+    # depth_adapter: own depth encoder as a zero-gated residual on the wrist RGB tokens (pi0_depth.Pi0DepthAdapter)
+    # init_ckpt: warm start from a trained checkpoint dir (<step>/), LR curve continued at step lr_offset
+    cls, extra = pi0_config.Pi0Config, {}
+    if depth_adapter:
+        from pi0_depth import Pi0DepthAdapterConfig
+        cls, extra = Pi0DepthAdapterConfig, {"depth_off": depth_off}
+    elif depth:
         from pi0_depth import Pi0DepthConfig
         cls = Pi0DepthConfig
-    model = cls(pi05=True, action_horizon=action_horizon, discrete_state_input=True,
+    model = cls(pi05=True, action_horizon=action_horizon, discrete_state_input=True, **extra,
                 **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"} if lora else {}))
+    depth = depth or depth_adapter
     kw = {}
     if checkpoint_base_dir:
         kw["checkpoint_base_dir"] = checkpoint_base_dir
@@ -171,9 +206,13 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
         model=model,
         freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
         data=RLBenchDataConfig(repo_id=repo_id, depth=depth, base_config=_cfg.DataConfig(prompt_from_task=True)),
-        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
-        lr_schedule=_opt.CosineDecaySchedule(warmup_steps=min(1000, steps // 10), peak_lr=peak_lr,
-                                             decay_steps=steps, decay_lr=peak_lr / 10),
+        weight_loader=(WarmStartWeightLoader(os.path.join(os.path.abspath(init_ckpt), "params")) if init_ckpt else
+                       weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params")),
+        lr_schedule=(OffsetCosineSchedule(warmup_steps=min(1000, (lr_decay_steps or steps) // 10), peak_lr=peak_lr,
+                                          decay_steps=lr_decay_steps or lr_offset + steps, decay_lr=peak_lr / 10,
+                                          offset=lr_offset) if init_ckpt else
+                     _opt.CosineDecaySchedule(warmup_steps=min(1000, steps // 10), peak_lr=peak_lr,
+                                              decay_steps=steps, decay_lr=peak_lr / 10)),
         optimizer=_opt.AdamW(clip_gradient_norm=1.0),
         ema_decay=ema_decay,
         batch_size=batch_size,

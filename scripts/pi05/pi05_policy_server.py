@@ -38,6 +38,8 @@ def main():
                     help="training dataset id: selects the norm stats stored in the checkpoint assets")
     ap.add_argument("--lora", action="store_true", help="checkpoint from a --lora training run")
     ap.add_argument("--depth", action="store_true", help="checkpoint from a --depth training run (wrist depth input)")
+    ap.add_argument("--depth-adapter", action="store_true", help="checkpoint from a --depth-adapter run (wrist depth input)")
+    ap.add_argument("--depth-off", action="store_true", help="--depth-adapter ablation: ignore the depth input")
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
     import cv2
@@ -45,6 +47,7 @@ def main():
     from openpi.policies import policy_config
 
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
+                                                                   depth_adapter=a.depth_adapter, depth_off=a.depth_off,
                                                                    repo_id=a.repo_id))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
 
@@ -61,6 +64,7 @@ def main():
             im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_NEAREST)
         return im
 
+    a.depth = a.depth or a.depth_adapter
     listener = Listener(("localhost", a.port), authkey=a.authkey.encode())
     print(f"pi0.5 server ready on localhost:{a.port} ({a.ckpt})", flush=True)
     while True:

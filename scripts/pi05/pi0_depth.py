@@ -63,7 +63,7 @@ class Pi0Depth(Pi0):
         return dataclasses.replace(rgb, images={**rgb.images, DEPTH_KEY: dep.images[DEPTH_KEY]},
                                    image_masks={**rgb.image_masks, DEPTH_KEY: dep.image_masks[DEPTH_KEY]})
 
-    def _embed_prefix_seg(self, obs):
+    def _embed_prefix_seg(self, obs, rng=None, train=False):
         """Pi0.embed_prefix + the segment id of every prefix token (follows the dict order JAX gives)."""
         tokens, input_mask, ar_mask, seg = [], [], [], []
         for name in obs.images:
@@ -86,14 +86,14 @@ class Pi0Depth(Pi0):
         return self._embed_prefix_seg(obs)[:3]
 
     def compute_loss(self, rng, observation, actions, *, train=False):
-        preprocess_rng, noise_rng, time_rng = jax.random.split(rng, 3)
+        preprocess_rng, noise_rng, time_rng, prefix_rng = jax.random.split(rng, 4)
         observation = self._preprocess(preprocess_rng, observation, train)
         batch_shape = actions.shape[:-2]
         noise = jax.random.normal(noise_rng, actions.shape)
         time = jax.random.beta(time_rng, 1.5, 1, batch_shape) * 0.999 + 0.001
         x_t = time[..., None, None] * noise + (1 - time[..., None, None]) * actions
         u_t = noise - actions
-        prefix_tokens, prefix_mask, prefix_ar_mask, seg = self._embed_prefix_seg(observation)
+        prefix_tokens, prefix_mask, prefix_ar_mask, seg = self._embed_prefix_seg(observation, prefix_rng, train)
         suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(observation, x_t, time)
         input_mask = jnp.concatenate([prefix_mask, suffix_mask], axis=1)
         ar_mask = jnp.concatenate([prefix_ar_mask, suffix_ar_mask], axis=0)
@@ -136,3 +136,114 @@ class Pi0Depth(Pi0):
 
         x_0, _ = jax.lax.while_loop(cond, step, (noise, 1.0))
         return x_0
+
+
+# ---------------------------------------------------------------- depth adapter variant
+"""Pi0DepthAdapter: the wrist depth enters through its own small encoder, not SigLIP, as a zero-gated residual
+on the wrist RGB patch tokens (no extra tokens, stock attention):
+
+    depth (uint8 image, [0.05, 0.5] m) -> point map in the wrist camera frame [X, Y, Z, valid] (224 x 224 x 4,
+    pinhole back-projection with the fixed RLBench wrist intrinsics) -> conv patchify 14 x 14 (= SigLIP's 16 x 16
+    patch grid) -> 2 x conv 3 x 3 -> linear to the Gemma width -> * gate (per channel, init 0)
+    wrist RGB token[i] += that feature[i]
+
+With gate = 0 the model is exactly the RGB policy, so it can be warm-started from an RGB checkpoint and only
+uses depth as far as the gate opens. Training: whole-sample depth dropout (p 0.25) and 2 mm Z noise. The
+adapter is outside openpi's LoRA freeze filter (fully trainable); its weights are stored / LR_MULT so Adam moves
+them LR_MULT times faster than the LoRA weights (same optimizer). ~1.6M parameters.
+"""
+DEPTH_ADAPTER_P_DROP = 0.25
+DEPTH_ADAPTER_Z_NOISE_M = 0.002
+LR_MULT = 4.0
+WRIST_F_PX, WRIST_C_PX, WRIST_RES = 221.702, 128.0, 256      # RLBench wrist camera (|fx| = |fy|) at 256 x 256
+
+
+def wrist_point_map(depth_img, near=None, far=None, z_noise=None):
+    """depth_img (b, H, W, 3) in [-1, 1] (the uint8 depth image after openpi's normalisation) -> (b, H, W, 4)
+    [X / far, Y / far, (Z - mid) / half, valid * 2 - 1] in the wrist camera frame."""
+    from pi05_rlbench import DEPTH_FAR, DEPTH_NEAR
+    near = DEPTH_NEAR if near is None else near
+    far = DEPTH_FAR if far is None else far
+    u = (depth_img[..., 0].astype(jnp.float32) + 1.0) / 2.0
+    valid = (u > 0.5 / 255) & (u < 1 - 0.5 / 255)                  # not clipped at either end
+    Z = near + u * (far - near)
+    if z_noise is not None:
+        Z = Z + z_noise
+    H, W = u.shape[1:]
+    s = WRIST_RES / W                                               # 224 px grid -> 256 px intrinsics
+    xs = (jnp.arange(W) + 0.5) * s - 0.5
+    ys = (jnp.arange(H) + 0.5) * (WRIST_RES / H) - 0.5
+    X = (xs[None, None, :] - WRIST_C_PX) / WRIST_F_PX * Z
+    Y = (ys[None, :, None] - WRIST_C_PX) / WRIST_F_PX * Z
+    mid, half = (near + far) / 2, (far - near) / 2
+    return jnp.stack([X / far, Y / far, (Z - mid) / half, valid.astype(jnp.float32) * 2 - 1], -1)
+
+
+class DepthAdapter(nnx.Module):
+    def __init__(self, width, rngs: nnx.Rngs, c1=128, c2=256):
+        def he(shape, fan_in):
+            return nnx.Param(jax.random.normal(rngs.params(), shape) * (2.0 / fan_in) ** 0.5 / LR_MULT)
+        self.w1, self.b1 = he((14, 14, 4, c1), 14 * 14 * 4), nnx.Param(jnp.zeros(c1))
+        self.w2, self.b2 = he((3, 3, c1, c2), 9 * c1), nnx.Param(jnp.zeros(c2))
+        self.w3, self.b3 = he((3, 3, c2, c2), 9 * c2), nnx.Param(jnp.zeros(c2))
+        self.wp, self.bp = he((c2, width), c2), nnx.Param(jnp.zeros(width))
+        self.gate = nnx.Param(jnp.zeros(width))
+
+    @staticmethod
+    def _conv(x, w, b, stride, pad):
+        y = jax.lax.conv_general_dilated(x, LR_MULT * w.value, (stride, stride), pad,
+                                         dimension_numbers=("NHWC", "HWIO", "NHWC"))
+        return y + LR_MULT * b.value
+
+    def __call__(self, pm):
+        x = jax.nn.gelu(self._conv(pm, self.w1, self.b1, 14, "VALID"))          # (b, 16, 16, c1)
+        x = jax.nn.gelu(self._conv(x, self.w2, self.b2, 1, "SAME"))
+        x = jax.nn.gelu(self._conv(x, self.w3, self.b3, 1, "SAME"))
+        x = x.reshape(x.shape[0], -1, x.shape[-1])                              # row-major, as SigLIP patches
+        x = x @ (LR_MULT * self.wp.value) + LR_MULT * self.bp.value
+        return x * (LR_MULT * self.gate.value)
+
+
+@dataclasses.dataclass(frozen=True)
+class Pi0DepthAdapterConfig(Pi0DepthConfig):
+    depth_off: bool = False          # ablation: ignore the depth image (adapter output not added)
+
+    def create(self, rng: at.KeyArrayLike) -> "Pi0DepthAdapter":
+        return Pi0DepthAdapter(self, rngs=nnx.Rngs(rng))
+
+
+class Pi0DepthAdapter(Pi0Depth):
+    def __init__(self, config, rngs: nnx.Rngs):
+        super().__init__(config, rngs)
+        from openpi.models import gemma as _gemma
+        self.depth_adapter = DepthAdapter(_gemma.get_config(config.paligemma_variant).width, rngs)
+        self.depth_off = config.depth_off
+
+    def _embed_prefix_seg(self, obs, rng=None, train=False):
+        tokens, input_mask, ar_mask = [], [], []
+        for name in obs.images:
+            if name == DEPTH_KEY:
+                continue
+            image_tokens, _ = self.PaliGemma.img(obs.images[name], train=False)
+            if name == WRIST_KEY and not self.depth_off:
+                d = obs.images[DEPTH_KEY]
+                z_noise = keep = None
+                if train and rng is not None:
+                    r1, r2 = jax.random.split(rng)
+                    z_noise = DEPTH_ADAPTER_Z_NOISE_M * jax.random.normal(r1, d.shape[:3])
+                    keep = jax.random.bernoulli(r2, 1 - DEPTH_ADAPTER_P_DROP, (d.shape[0], 1, 1))
+                feat = self.depth_adapter(wrist_point_map(d, z_noise=z_noise))
+                if keep is not None:
+                    feat = feat * keep
+                image_tokens = image_tokens + feat.astype(image_tokens.dtype)
+            tokens.append(image_tokens)
+            input_mask.append(einops.repeat(obs.image_masks[name], "b -> b s", s=image_tokens.shape[1]))
+            ar_mask += [False] * image_tokens.shape[1]
+        if obs.tokenized_prompt is not None:
+            lang = self.PaliGemma.llm(obs.tokenized_prompt, method="embed")
+            tokens.append(lang)
+            input_mask.append(obs.tokenized_prompt_mask)
+            ar_mask += [False] * lang.shape[1]
+        tokens = jnp.concatenate(tokens, axis=1)
+        return (tokens, jnp.concatenate(input_mask, axis=1), jnp.array(ar_mask),
+                jnp.full((tokens.shape[1],), SEG_OTHER, jnp.int32))     # no depth tokens: stock attention

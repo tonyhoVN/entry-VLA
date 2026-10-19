@@ -9,7 +9,7 @@
 # Executor settings match the reference batch: synchronous, EXEC_STEPS waypoints per chunk, MAX_QUERIES.
 # Run from the repo root (server):  POLICY=pi05 ENTRY=oracle CKPT=... bash scripts/xvla/run_policy_rollouts.sh
 # Env: CKPT (default per policy), SRC (runs/multitask_rollouts), OUT (runs/rollouts_<policy>_<entry>), PORT,
-#   CONTACT_ROOT (data/entry_process/xvla_rollout), GPU (1), EXEC_STEPS (10), MAX_QUERIES (60), BLEND_N (0 = synchronous), VIDEO_RES, MAX_SIM_STEPS (episode sim-step budget incl. planner), PI05_LORA (1 = LoRA ckpt), PI05_DEPTH (1 = wrist-depth pi0.5 ckpt; rollout sends wrist depth), PI05_REPO (training dataset id for the norm stats).
+#   CONTACT_ROOT (data/entry_process/xvla_rollout), GPU (1), EXEC_STEPS (10), MAX_QUERIES (60), BLEND_N (0 = synchronous), VIDEO_RES, MAX_SIM_STEPS (episode sim-step budget incl. planner), PI05_LORA (1 = LoRA ckpt), PI05_DEPTH (1 = wrist-depth pi0.5 ckpt; rollout sends wrist depth), PI05_ARGS (extra server args, e.g. --depth-adapter), PI05_REPO (training dataset id for the norm stats).
 set -uo pipefail
 POLICY=${POLICY:?xvla or pi05}; ENTRY=${ENTRY:?oracle, predicted or none}
 SRC=${SRC:-runs/multitask_rollouts}; OUT=${OUT:-runs/rollouts_${POLICY}_${ENTRY}}
@@ -27,7 +27,7 @@ case $POLICY in
           --xvla-root ../X-VLA --ckpt "$CKPT" --port "$PORT" > "$OUT/server.log" 2>&1 & ;;
   pi05) CKPT=${CKPT:-runs/pi05/checkpoints/pi05_rlbench_manip/rlbench_manip_all/19999}; PORT=${PORT:-6014}; NAME="pi0.5 $CKPT"
         CUDA_VISIBLE_DEVICES=$GPU XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_MEM:-0.3} $HOME/ws_tony/openpi/.venv/bin/python \
-          scripts/pi05/pi05_policy_server.py --ckpt "$CKPT" --port "$PORT" ${PI05_LORA:+--lora} ${PI05_DEPTH:+--depth} ${PI05_REPO:+--repo-id "$PI05_REPO"} > "$OUT/server.log" 2>&1 & ;;
+          scripts/pi05/pi05_policy_server.py --ckpt "$CKPT" --port "$PORT" ${PI05_LORA:+--lora} ${PI05_DEPTH:+--depth} ${PI05_ARGS:-} ${PI05_REPO:+--repo-id "$PI05_REPO"} > "$OUT/server.log" 2>&1 & ;;
   *) echo "POLICY must be xvla or pi05"; exit 1 ;;
 esac
 SPID=$!; trap 'kill $SPID 2>/dev/null' EXIT
