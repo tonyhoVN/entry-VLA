@@ -33,6 +33,11 @@ def pose_T(pose):
     return T
 
 
+def link_pose(robot, name):
+    link = robot.find_link_by_name(name)
+    return link.get_entity_pose() if hasattr(link, "get_entity_pose") else link.get_pose()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robotwin-root", required=True)
@@ -88,13 +93,13 @@ def main():
         for arm_i, arm in enumerate(("left", "right")):
             q_arm = np.array([robot.get_qpos()[names.index(n)] for n in cfg["arm_joints_name"][arm_i]])
             T_fk = T_W_root @ layout.arm_model(arm).fk(q_arm)                       # repo FK of hand_tcp
-            T_sap = pose_T(robot.find_link_by_name(f"{arm}_fr3_hand_tcp").get_pose())
-            T_hand = pose_T(robot.find_link_by_name(f"{arm}_fr3_hand").get_pose())
+            T_sap = pose_T(link_pose(robot, f"{arm}_fr3_hand_tcp"))
+            T_hand = pose_T(link_pose(robot, f"{arm}_fr3_hand"))
             ee = robot.find_joint_by_name(cfg["ee_joints"][arm_i])
             T_ee = pose_T(ee.global_pose)
             R_tcp = T_ee[:3, :3] @ G @ D
             p_tcp = T_ee[:3, 3] + R_tcp @ np.array([cfg["gripper_bias"], 0, 0])
-            T_cam = pose_T(robot.find_link_by_name(f"{arm}_camera").get_pose())
+            T_cam = pose_T(link_pose(robot, f"{arm}_camera"))
             T_cam_exp = T_sap @ joints[f"{arm}_hand_tcp_to_camera"].T_parent_child
             res[arm] = {
                 "hand_tcp_fk_pos_err_m": float(np.linalg.norm(T_fk[:3, 3] - T_sap[:3, 3])),
@@ -128,7 +133,7 @@ def main():
         wc = cams_cfg.get("D435i_fr3duo", cams_cfg["D435"])
         for arm in ("left", "right"):
             c = scene.add_camera(f"{arm}_camera", wc["w"], wc["h"], np.deg2rad(wc["fovy"]), 0.01, 10)
-            c.entity.set_pose(robot.find_link_by_name(f"{arm}_camera").get_pose())
+            c.entity.set_pose(link_pose(robot, f"{arm}_camera"))
             shots[f"{arm}_camera"] = c
         h = cfg["static_camera_list"][0]
         fwd, left = np.array(h["forward"], float), np.array(h["left"], float)

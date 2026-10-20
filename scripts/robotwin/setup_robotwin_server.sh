@@ -29,6 +29,7 @@ env)
   $PY -m pip install -q torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
   grep -v -E '^(torch|torchvision)(==|$)' "$RT/scripts/requirements.txt" > "$WS/robotwin_requirements_cu128.txt"
   $PY -m pip install -q -r "$WS/robotwin_requirements_cu128.txt"
+  $PY -m pip install -q "setuptools<70"   # sapien 3.0.0b1 imports pkg_resources (dropped by newer setuptools)
   # RoboTwin's _install.sh source patches (sapien URDF loader encoding, mplib screw-plan collision check)
   SAPIEN_DIR=$($PY -c "import sapien,os;print(os.path.dirname(sapien.__file__))")
   sed -i -E 's/("r")(\))( as)/\1, encoding="utf-8") as/g' "$SAPIEN_DIR/wrapper/urdf_loader.py"
@@ -41,6 +42,10 @@ curobo)
   [ -d "$RT/envs/curobo" ] || git clone -q --branch v0.7.8 --depth 1 https://github.com/NVlabs/curobo.git "$RT/envs/curobo"
   export CUDA_HOME=$CONDA/envs/$ENV_NAME TORCH_CUDA_ARCH_LIST="12.0" MAX_JOBS=${MAX_JOBS:-16}
   export PATH=$CUDA_HOME/bin:$PATH
+  # conda's NVIDIA packages keep headers/libs under targets/x86_64-linux (not on the host gcc's default paths)
+  export CPATH=$CUDA_HOME/targets/x86_64-linux/include:${CPATH:-}
+  export LIBRARY_PATH=$CUDA_HOME/targets/x86_64-linux/lib:$CUDA_HOME/lib:${LIBRARY_PATH:-}
+  export LD_LIBRARY_PATH=$CUDA_HOME/targets/x86_64-linux/lib:$CUDA_HOME/lib:${LD_LIBRARY_PATH:-}
   (cd "$RT/envs/curobo" && $PY -m pip install -e . --no-build-isolation)
   $PY -c "import curobo, torch; from curobo.wrap.reacher.motion_gen import MotionGen; print('curobo ok', torch.cuda.get_device_name(0))"
   ;;
