@@ -1,0 +1,39 @@
+# RoboTwin 2.0 embodiment "fr3-duo" built from the prismatic_fr3_duo URDF (scripts/robotwin/build_fr3_duo_embodiment.py).
+# RoboTwin conventions (read from RoboTwin @ ea8b211, envs/robot/robot.py, envs/robot/planner.py, envs/camera/camera.py):
+#   robot_pose = URDF root (rail_link) pose in world: [x, y, z, qw, qx, qy, qz]; table top at z = 0.74,
+#   table spans x +-0.6, y +-0.35; robots sit at -y and face +y (franka-panda / aloha-agilex use y = -0.65, yaw +90 deg).
+#   dual_arm: True = one URDF with both arms; cuRobo gets curobo_left.yml / curobo_right.yml.
+#   cuRobo goals are converted to the root frame and only TRANSLATED by planner.frame_bias, so the cuRobo base_link
+#   is the root itself (frame_bias 0); the +-45 deg arm mounts stay inside the fixed URDF chain.
+name: fr3-duo
+urdf: configs/robots/prismatic_fr3_duo.urdf          # source (xacro output)
+srdf: ~/Projects/dual_manipulation_isaac_sim/env/urdf/prismatic_fr3_duo.srdf   # only disable_collisions are kept
+mesh_root: ~/Projects/dual_manipulation_isaac_sim/env/franka_description        # resolves package://franka_description/
+panda_collision_spheres: ~/.cache/huggingface/hub/datasets--TianxingChen--RoboTwin2.0/snapshots/3dc3b798668feb99ac61cc9086d84cbcc3d79186/embodiments.zip
+slider: 0.0                     # base_slider_joint is written as a FIXED joint at this value
+# Rail just behind the table's front edge (y = -0.35); base block front face at y = -0.375. Rail centre at the
+# table-top height + rail radius (0.74 + 0.015), as in DualRLBench.
+robot_pose: [0.0, -0.475, 0.755, 0.7071068, 0.0, 0.0, 0.7071068]
+home_tcp_root:                  # top-down home TCP positions in the root (rail_link) frame; IK within FR3 limits
+  left: [0.35, 0.25, 0.383]
+  right: [0.35, -0.25, 0.383]
+# Inherited from franka-panda: same Franka hand and same <arm>_fr3_hand_joint (link8 -> hand, yaw -pi/4) as
+# panda_hand_joint, so RoboTwin's SAPIEN joint-frame mapping (global_trans_matrix @ delta_matrix) carries over.
+delta_matrix: [[0, 0, 1], [0, -1, 0], [1, 0, 0]]
+global_trans_matrix: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+gripper_bias: 0.08
+gripper_scale: [-0.01, 0.05]
+joint_stiffness: 1000
+joint_damping: 200
+gripper_stiffness: 1000
+gripper_damping: 200
+planner: curobo
+rotate_lim: [0, 1]
+grasp_perfect_direction: [front_right, front_left]   # both arms in front of the table, as aloha-agilex
+wrist_camera_from: configs/scene/dual_rlbench.yaml   # wrist_camera block (user's ee_link extrinsics, 180 deg roll)
+wrist_camera_type: D435i_fr3duo                      # added to RoboTwin's _camera_config.yml (640x480, fovy from fx)
+static_camera_list:             # RoboTwin's standard head camera (same as franka-panda / aloha-agilex)
+  - name: head_camera
+    position: [-0.032, -0.45, 1.35]
+    forward: [0, 0.6, -0.8]
+    left: [-1, 0, 0]

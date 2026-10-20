@@ -1,0 +1,134 @@
+"""Offline checks of the RoboTwin fr3-duo embodiment export (no SAPIEN / cuRobo)."""
+
+import os
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+import yaml
+
+from entry_vla.geometry.transforms import invert_T, make_T
+from entry_vla.sim.dual_rlbench.layout import DEFAULT_URDF, DuoFrankaLayout, WristCameraSpec, parse_urdf_joints
+from entry_vla.sim.robotwin import fr3_duo as F
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SPEC = WristCameraSpec(xyz=[0.0005, 0.082615, -0.152760], rpy=[-0.785398, 0.0, 3.141593],
+                       ee_axes_in_parent={"x": [0, 1, 0], "y": [0, 0, -1], "z": [-1, 0, 0]}, optical_roll_deg=180.0)
+
+
+@pytest.fixture(scope="module")
+def layout():
+    return DuoFrankaLayout.from_urdf(DEFAULT_URDF, rail_xyz=(0.0, 0.0, 0.0))
+
+
+@pytest.fixture(scope="module")
+def built(layout, tmp_path_factory):
+    text, meshes = F.build_urdf(DEFAULT_URDF, layout, SPEC, slider=0.0)
+    p = tmp_path_factory.mktemp("rt") / "fr3_duo.urdf"
+    p.write_text(text)
+    return text, meshes, parse_urdf_joints(str(p))
+
+
+def chain(joints, child):
+    """Root -> ``child`` transform by walking parents in the parsed URDF."""
+    by_child = {j.child: j for j in joints.values()}
+    T = np.eye(4)
+    while child in by_child:
+        j = by_child[child]
+        T = j.T_parent_child @ T
+        child = j.parent
+    assert child == F.ROOT_LINK
+    return T
+
+
+def test_urdf_rewrite(built):
+    text, meshes, joints = built
+    r = ET.fromstring(text)
+    assert joints["base_slider_joint"].type == "fixed"
+    np.testing.assert_allclose(joints["base_slider_joint"].T_parent_child[:3, 3], [0, 0, 0.08])
+    assert not list(r.iter("mimic"))
+    names = [m.get("filename") for m in r.iter("mesh")]
+    assert names and all(n.startswith(F.MESH_DIR + "/") for n in names)
+    assert all(not n.startswith("package://") for n in names)
+    assert len(meshes) == len(set(meshes))
+
+
+def test_slider_value_is_baked(layout):
+    text, _ = F.build_urdf(DEFAULT_URDF, layout, None, slider=0.1)
+    j = next(j for j in ET.fromstring(text).findall("joint") if j.get("name") == "base_slider_joint")
+    np.testing.assert_allclose([float(v) for v in j.find("origin").get("xyz").split()], [0, 0.1, 0.08])
+
+
+def test_fixed_chain_matches_layout(built, layout):
+    _, _, joints = built
+    for arm in ("left", "right"):
+        np.testing.assert_allclose(chain(joints, f"{arm}_fr3_link0"), layout.T_W_link0(arm), atol=1e-9)
+
+
+def test_camera_link_reproduces_opencv_extrinsics(built, layout):
+    _, _, joints = built
+    for arm in ("left", "right"):
+        T_tcp_cam = joints[f"{arm}_hand_tcp_to_camera"].T_parent_child
+        np.testing.assert_allclose(T_tcp_cam, F.T_tcp_camera_sapien(layout, arm, SPEC), atol=1e-7)
+        T_flange_cv = layout.T_flange_tcp(arm) @ T_tcp_cam @ make_T(F.R_CV_SAPIEN.T)
+        np.testing.assert_allclose(T_flange_cv, SPEC.T_flange_cam(layout, arm), atol=1e-7)
+        R = T_tcp_cam[:3, :3]   # SAPIEN x (forward) = OpenCV z: looks toward the fingertips (+TCP z)
+        np.testing.assert_allclose(R[:, 0], SPEC.T_flange_cam(layout, arm)[:3, 2] @ layout.T_flange_tcp(arm)[:3, :3],
+                                   atol=1e-7)
+        assert R[2, 0] > 0.5
+
+
+def test_home_and_configs(built, layout):
+    text, _, _ = built
+    targets = {"left": [0.35, 0.25, 0.383], "right": [0.35, -0.25, 0.383]}
+    q = F.home_q(layout, targets)
+    for arm in ("left", "right"):
+        np.testing.assert_allclose(layout.arm_model(arm).fk(q[arm])[:3, 3], targets[arm], atol=1e-3)
+    with open(os.path.join(REPO, "configs/robotwin/fr3_duo.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    emb = F.embodiment_config(cfg, q)
+    cur = {a: F.curobo_config(a, q[a], "s.yml", "u.urdf") for a in ("left", "right")}
+    F.check_names(text, emb, cur)
+    assert emb["dual_arm"] is True and len(emb["robot_pose"][0]) == 7
+    for a in ("left", "right"):
+        k = cur[a]["robot_cfg"]["kinematics"]
+        assert k["base_link"] == F.ROOT_LINK and cur[a]["planner"]["frame_bias"] == [0.0, 0.0, 0.0]
+        assert k["cspace"]["retract_config"][:7] == q[a] and len(k["cspace"]["joint_names"]) == 9
+    bad = dict(emb, move_group=["left_fr3_hand", "nope"])
+    with pytest.raises(ValueError):
+        F.check_names(text, bad, cur)
+
+
+def test_collision_spheres_rename_and_finger_flip():
+    panda = {"collision_spheres": {"panda_link0": [{"center": [0, 0, 0.05], "radius": 0.08}],
+                                   "panda_rightfinger": [{"center": [0.001, -0.01, 0.043], "radius": 0.011}]}}
+    out = F.collision_spheres(panda, "right")["collision_spheres"]
+    assert set(out) == {"right_fr3_link0", "right_fr3_rightfinger"}
+    np.testing.assert_allclose(out["right_fr3_rightfinger"][0]["center"], [-0.001, 0.01, 0.043])
+    np.testing.assert_allclose(out["right_fr3_link0"][0]["center"], [0, 0, 0.05])
+
+
+def test_camera_type_and_assets_path():
+    e = F.camera_type_entry(SPEC)
+    assert (e["w"], e["h"]) == (640, 480)
+    assert abs(e["fovy"] - np.degrees(2 * np.arctan(240 / 616.67))) < 1e-9
+    assert F.substitute_assets_path("${ASSETS_PATH}/a $ASSETS_PATH/b", "/r") == "/r/a /r/b"
+
+
+def test_srdf_keeps_only_existing_pairs(tmp_path):
+    src = tmp_path / "x.srdf"
+    src.write_text('<robot name="x"><group name="g"><joint name="base_slider_joint"/></group>'
+                   '<disable_collisions link1="a" link2="b" reason="Adjacent"/>'
+                   '<disable_collisions link1="a" link2="zz" reason="Never"/></robot>')
+    r = ET.fromstring(F.clean_srdf(str(src), ["a", "b"]))
+    assert [(d.get("link1"), d.get("link2")) for d in r] == [("a", "b")]
+    assert not r.findall("group")
+
+
+def test_xyz_rpy_round_trip():
+    from entry_vla.sim.dual_rlbench.layout import origin_T
+    from scipy.spatial.transform import Rotation
+    T = make_T(Rotation.from_rotvec([0.3, -1.1, 0.7]).as_matrix(), [0.1, -0.2, 0.3])
+    xyz, rpy = F.T_to_xyz_rpy(T)
+    np.testing.assert_allclose(origin_T(xyz, rpy), T, atol=1e-12)
+    np.testing.assert_allclose(invert_T(T) @ T, np.eye(4), atol=1e-12)

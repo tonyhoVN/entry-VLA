@@ -228,3 +228,25 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - lora_split_depth/10000 (dataset local/rlbench_manip_all_depth_train, same episodes, 10 epochs, batch 32) vs lora_split/10000; exact entry, 1000 sim-step budget, same 147 scenes.
 - Success: depth 76/147 (52%) vs RGB 86/147 (59%); seen 41/75 vs 45/75, unseen 35/72 vs 41/72. Paired: 3 depth-only, 13 RGB-only successes (exact McNemar p ~ 0.02). Losses mainly press_switch (3/10 vs 8/10) and push_button (7/10 vs 10/10).
 - Training loss tracked the RGB run (0.088 -> 0.005 by step 2k). Output: runs/depth_vs_rgb_10k_{seen,unseen}.
+
+## RoboTwin 2.0 embodiment `fr3-duo` (2026-10-20)
+- Code: `src/entry_vla/sim/robotwin/fr3_duo.py`, `scripts/robotwin/{build_fr3_duo_embodiment,smoke_fr3_duo_sapien}.py`,
+  `configs/robotwin/fr3_duo.yaml`, `tests/test_robotwin_fr3_duo.py` (9 offline tests; pass in entryvla + peract2).
+- Field semantics read from RoboTwin @ ea8b211 (shallow clone in git-ignored `ext/RoboTwin`, not installed):
+  one URDF, `dual_arm: True`; robot_pose = root pose [xyz, wxyz]; wrist cams = SAPIEN cameras at links
+  left/right_camera (x fwd, y left, z up); cuRobo goals only translated by frame_bias -> cuRobo base_link = rail_link
+  (bias 0). Pins (RoboTwin requirements): sapien 3.0.0b1, mplib 0.2.1, cuRobo v0.7.8.
+- Export: slider -> fixed joint (user: always fixed), mimic tags removed (RoboTwin drives finger2 from config),
+  relative meshes (19 copied from the local franka_description), wrist camera links from the DualRLBench wrist spec
+  (user ee_link extrinsics, far hand face, 180 deg roll), D435i camera type 640x480 fovy 42.53 deg, SRDF reduced to
+  disable_collisions (SAPIEN loader + mplib read it). delta/global matrices, gripper_bias/scale inherited from
+  franka-panda (identical hand joint) - SAPIEN-unverified. cuRobo spheres = franka-panda spheres renamed per arm
+  (right finger rotated pi); Panda geometry approximates FR3; each arm's planner ignores the other arm (as aloha).
+- robot_pose rail (0, -0.475, 0.755), yaw +90 deg: offline top-down IK over x +-0.35, y -0.25..0.15, z 0.78:
+  15/15 per arm (y -0.65 like franka-panda: 12/15). Homestate: top-down TCP 0.35 m ahead, +-0.25 m lateral.
+- Not run: no SAPIEN/cuRobo locally. Only RoboTwin's standard head_camera is configured (ego/exo not mapped:
+  their camera.yaml rotation convention is unconfirmed). Planner table cuboid uses RoboTwin's built-in placement.
+- User-run (RoboTwin env): `bash scripts/_install.sh`, `bash scripts/_download_assets.sh` (RoboTwin root);
+  `python <entryVLA>/scripts/robotwin/build_fr3_duo_embodiment.py --robotwin-root <RoboTwin> --register`;
+  `python <entryVLA>/scripts/robotwin/smoke_fr3_duo_sapien.py --robotwin-root <RoboTwin> --render --out /tmp/fr3duo_smoke`;
+  `bash collect_data.sh beat_block_hammer demo_smoke_fr3duo 0` (1 episode).
