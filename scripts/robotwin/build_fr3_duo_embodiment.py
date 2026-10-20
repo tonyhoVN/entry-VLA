@@ -52,10 +52,15 @@ def main():
     p.add_argument("--register", action="store_true", help="add fr3-duo to RoboTwin's task configs")
     p.add_argument("--no-meshes", action="store_true", help="skip copying meshes (structure-only build)")
     p.add_argument("--dry-run", action="store_true", help="validate and print a summary; write nothing")
+    for k in ("urdf", "srdf", "mesh_root", "panda_collision_spheres"):
+        p.add_argument("--" + k.replace("_", "-"), help=f"override config '{k}' (input path)")
     a = p.parse_args()
 
     with open(a.config) as f:
         cfg = yaml.safe_load(f)
+    for k in ("urdf", "srdf", "mesh_root", "panda_collision_spheres"):
+        if getattr(a, k) is not None:
+            cfg[k] = os.path.abspath(os.path.expanduser(getattr(a, k)))
     rt = os.path.abspath(os.path.expanduser(a.robotwin_root))
     if not os.path.isdir(os.path.join(rt, "envs", "robot")):
         sys.exit(f"{rt} does not look like a RoboTwin checkout (no envs/robot)")

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# RoboTwin 2.0 + fr3-duo embodiment on the lab server (Blackwell GPUs). Run inside tmux, from ~/ws_tony.
+#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh env      # conda env + RoboTwin python deps + SAPIEN
+#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh curobo   # CUDA 12.8 nvcc + cuRobo v0.7.8 (sm_120)
+#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
+#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
+# Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
+# XPolicyLab and pytorch3d are skipped (policy lab not needed; pytorch3d has a fallback in envs/camera/camera.py).
+set -euo pipefail
+
+WS=${WS:-$HOME/ws_tony}
+RT=${RT:-$WS/RoboTwin}
+EV=${EV:-$WS/entryVLA_robotwin}
+ENV_NAME=${ENV_NAME:-robotwin}
+ROBOTWIN_COMMIT=ea8b21121ebb3cd201ff5b3fe361944ac94eda3f
+CONDA=${CONDA:-$HOME/miniconda3}
+PY=$CONDA/envs/$ENV_NAME/bin/python
+source "$CONDA/etc/profile.d/conda.sh"
+
+phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment}
+case "$phase" in
+env)
+  if [ ! -d "$RT/.git" ]; then
+    git init -q "$RT" && git -C "$RT" remote add origin https://github.com/RoboTwin-Platform/RoboTwin.git
+  fi
+  GIT_LFS_SKIP_SMUDGE=1 git -C "$RT" fetch -q --depth 1 origin "$ROBOTWIN_COMMIT"
+  git -C "$RT" checkout -q "$ROBOTWIN_COMMIT"
+  [ -x "$PY" ] || conda create -y -q -n "$ENV_NAME" python=3.10
+  $PY -m pip install -q torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+  grep -v -E '^(torch|torchvision)(==|$)' "$RT/scripts/requirements.txt" > "$WS/robotwin_requirements_cu128.txt"
+  $PY -m pip install -q -r "$WS/robotwin_requirements_cu128.txt"
+  # RoboTwin's _install.sh source patches (sapien URDF loader encoding, mplib screw-plan collision check)
+  SAPIEN_DIR=$($PY -c "import sapien,os;print(os.path.dirname(sapien.__file__))")
+  sed -i -E 's/("r")(\))( as)/\1, encoding="utf-8") as/g' "$SAPIEN_DIR/wrapper/urdf_loader.py"
+  MPLIB_DIR=$($PY -c "import mplib,os;print(os.path.dirname(mplib.__file__))")
+  sed -i -E 's/(if np.linalg.norm\(delta_twist\) < 1e-4 )(or collide )(or not within_joint_limit:)/\1\3/g' "$MPLIB_DIR/planner.py"
+  $PY -c "import torch, sapien, mplib; print('torch', torch.__version__, torch.cuda.is_available(), 'sapien', sapien.__version__, 'mplib', mplib.__version__)"
+  ;;
+curobo)
+  conda install -y -q -n "$ENV_NAME" -c nvidia/label/cuda-12.8.1 cuda-nvcc cuda-cudart-dev cuda-libraries-dev
+  [ -d "$RT/envs/curobo" ] || git clone -q --branch v0.7.8 --depth 1 https://github.com/NVlabs/curobo.git "$RT/envs/curobo"
+  export CUDA_HOME=$CONDA/envs/$ENV_NAME TORCH_CUDA_ARCH_LIST="12.0" MAX_JOBS=${MAX_JOBS:-16}
+  export PATH=$CUDA_HOME/bin:$PATH
+  (cd "$RT/envs/curobo" && $PY -m pip install -e . --no-build-isolation)
+  $PY -c "import curobo, torch; from curobo.wrap.reacher.motion_gen import MotionGen; print('curobo ok', torch.cuda.get_device_name(0))"
+  ;;
+assets)
+  (cd "$RT/assets" && $PY _download.py)
+  for z in background_texture embodiments objects; do
+    [ -f "$RT/assets/$z.zip" ] && (cd "$RT/assets" && unzip -q -o "$z.zip" && rm -f "$z.zip")
+  done
+  (cd "$RT" && $PY scripts/update_embodiment_config_path.py)
+  ;;
+embodiment)
+  $PY "$EV/scripts/robotwin/build_fr3_duo_embodiment.py" --robotwin-root "$RT" --register \
+    --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$EV/inputs/prismatic_fr3_duo.srdf" \
+    --mesh-root "$EV/inputs/franka_description" --panda-collision-spheres "$EV/inputs/collision_franka.yml"
+  ;;
+*) echo "unknown phase $phase"; exit 2 ;;
+esac
+echo "phase $phase done"
