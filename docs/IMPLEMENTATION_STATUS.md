@@ -265,3 +265,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Success: adapter 83/147 (56%, CI 48-64) vs RGB 79/147 (54%, CI 46-61); seen 45/75 vs 44/75, unseen 38/72 vs 35/72. Paired: 8 adapter-only, 4 RGB-only (exact McNemar p ~ 0.39, not significant).
 - Gains on open_microwave (5/10 vs 2/10) and open_drawer / pick_up_cup; RGB@16k under this budget (79/147) is below RGB@10k (86/147).
 - Fix 170e5e4: adapter runs in float32 (openpi serves bf16 weights). Depth-off ablation stopped at the user's request. Output: runs/adapter_vs_rgb_16k_2way_{seen,unseen}.
+
+## RoboDojo (read-only look, 2026-10-21)
+- RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
+  no scripted experts), robots ARX X5 (+ a Franka "support" arm config). HF dataset RoboDojo-Benchmark/RoboDojo has
+  data/{RoboDojo, RoboDojo_depth, *_lerobot_v21/v30_video, RoboDojo_real, demo}; all sim data on dual arx_x5.
+- Downloaded 1 episode: data/raw/robodojo/hang_mugs/arx_x5/data/episode_0000000.hdf5 (sha256 99518ec8...,
+  hang_mugs has 100 eps / 49 GB) + its 3 preview mp4s. 512 frames at 25 Hz, 6-DoF arms + 1-D gripper, state/action
+  joint + ee pose (+ delta ee), head + 2 wrist cams 640x480 JPEG, K fx 288.1, per-frame extrinsics. Images are clean
+  (Isaac RTX); layout is the RoboTwin-style HDF5 with small key differences (extrinsic_matrix, single K, float64,
+  `instruction`). Not usable as FR3-duo demos (different arm, 6 vs 7 DoF, gripper, cameras).
