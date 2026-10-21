@@ -250,3 +250,12 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `python <entryVLA>/scripts/robotwin/build_fr3_duo_embodiment.py --robotwin-root <RoboTwin> --register`;
   `python <entryVLA>/scripts/robotwin/smoke_fr3_duo_sapien.py --robotwin-root <RoboTwin> --render --out /tmp/fr3duo_smoke`;
   `bash collect_data.sh beat_block_hammer demo_smoke_fr3duo 0` (1 episode).
+- Server (2026-10-21, hierlab-ThinkStation-P8; reached at 10.153.9.189 while 10.155.28.154 timed out): env `robotwin`
+  via `scripts/robotwin/setup_robotwin_server.sh` (torch 2.7.1+cu128, setuptools<70, cuRobo v0.7.8 sm_120 with conda
+  CUDA 12.8, warp-lang 1.9.1, conda ffmpeg). SAPIEN smoke: FK err 1.6e-7 m; inherited delta/global matrices give the
+  TCP on the hand approach axis at 0.08 m (verified); camera links exact.
+- hanging_mug, 1 demo (demo_smoke_fr3duo, GPU 1): RoboTwin expert failed seeds 0-3 (no exception), succeeded seed 4;
+  359 frames at 15 Hz, head + 2 wrist cams (640x480, K fx 616.7), HDF5 + mp4 in RoboTwin/data/demo_smoke_fr3duo/.
+  Left arm picks/places the mug, right arm hangs it. Images are speckled: SAPIEN's OIDN denoiser errors on Blackwell
+  ("unsupported device type: CUDA"), so ray-traced frames are undenoised. beat_block_hammer run earlier failed only
+  because of the warp version (fixed since).
