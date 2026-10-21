@@ -44,6 +44,9 @@ def main():
     ap.add_argument("--embodiment", default="fr3-duo")
     ap.add_argument("--steps", type=int, default=5, help="physics steps holding the homestate (<= 50)")
     ap.add_argument("--render", action="store_true")
+    ap.add_argument("--rt", action="store_true",
+                    help="RoboTwin's ray-tracing settings (envs/_base_task.py): shader rt, 32 spp, path depth 8")
+    ap.add_argument("--denoiser", default="oidn", choices=["oidn", "none"], help="with --rt")
     ap.add_argument("--out", default="fr3duo_smoke")
     ap.add_argument("--tol", type=float, default=2e-3, help="position tolerance (m)")
     a = ap.parse_args()
@@ -64,6 +67,11 @@ def main():
     layout = DuoFrankaLayout.from_urdf(os.path.join(REPO, "configs/robots/prismatic_fr3_duo.urdf"),
                                        rail_xyz=(0, 0, 0))
 
+    if a.rt:
+        sapien.render.set_camera_shader_dir("rt")
+        sapien.render.set_ray_tracing_samples_per_pixel(32)
+        sapien.render.set_ray_tracing_path_depth(8)
+        sapien.render.set_ray_tracing_denoiser(a.denoiser)
     scene = sapien.Scene()
     scene.set_timestep(1 / 250)
     scene.add_ground(0)
@@ -150,9 +158,18 @@ def main():
             c.take_picture()
             rgba = (c.get_picture("Color") * 255).clip(0, 255).astype("uint8")
             Image.fromarray(rgba[..., :3]).save(os.path.join(a.out, f"{n}.png"))
+            scene.update_render()   # same static scene again: ray-tracing noise differs per render
+            c.take_picture()
+            rgba2 = (c.get_picture("Color") * 255).clip(0, 255).astype("uint8")
+            report.setdefault("render_noise", {})[n] = float(
+                np.abs(rgba[..., :3].astype(np.float32) - rgba2[..., :3].astype(np.float32)).mean())
+        report["render"] = {"rt": a.rt, "denoiser": a.denoiser if a.rt else None}
     with open(os.path.join(a.out, "smoke_report.json"), "w") as f:
         json.dump(report, f, indent=1)
     print(json.dumps(report["checks"][f"after_{a.steps}_steps"], indent=1))
+    if "render_noise" in report:
+        print("render", report["render"], "noise (mean |render1 - render2|, 0-255):",
+              {k: round(v, 2) for k, v in report["render_noise"].items()})
     print("OK" if ok else "CHECK FAILED", "->", os.path.join(a.out, "smoke_report.json"))
     sys.exit(0 if ok else 1)
 

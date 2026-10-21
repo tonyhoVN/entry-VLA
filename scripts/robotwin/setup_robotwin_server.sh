@@ -4,6 +4,7 @@
 #   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh curobo   # CUDA 12.8 nvcc + cuRobo v0.7.8 (sm_120)
 #   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
 #   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
+#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
 # Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
 # XPolicyLab and pytorch3d are skipped (policy lab not needed; pytorch3d has a fallback in envs/camera/camera.py).
 set -euo pipefail
@@ -17,7 +18,7 @@ CONDA=${CONDA:-$HOME/miniconda3}
 PY=$CONDA/envs/$ENV_NAME/bin/python
 source "$CONDA/etc/profile.d/conda.sh"
 
-phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment}
+phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment|oidn}
 case "$phase" in
 env)
   if [ ! -d "$RT/.git" ]; then
@@ -64,6 +65,17 @@ embodiment)
   $PY "$EV/scripts/robotwin/build_fr3_duo_embodiment.py" --robotwin-root "$RT" --register \
     --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$EV/inputs/prismatic_fr3_duo.srdf" \
     --mesh-root "$EV/inputs/franka_description" --panda-collision-spheres "$EV/inputs/collision_franka.yml"
+  ;;
+oidn)
+  # SAPIEN 3.0.0b1 bundles OIDN 2.0.1 (no sm_120 code) -> ray-traced frames are left undenoised on Blackwell
+  OIDN_VER=${OIDN_VER:-2.3.3}
+  mkdir -p "$WS/oidn"
+  if [ ! -d "$WS/oidn/oidn-$OIDN_VER.x86_64.linux" ]; then
+    curl -sL --fail -o "$WS/oidn/oidn-$OIDN_VER.tgz" \
+      "https://github.com/RenderKit/oidn/releases/download/v$OIDN_VER/oidn-$OIDN_VER.x86_64.linux.tar.gz"
+    tar xzf "$WS/oidn/oidn-$OIDN_VER.tgz" -C "$WS/oidn" && rm -f "$WS/oidn/oidn-$OIDN_VER.tgz"
+  fi
+  PY=$PY bash "$EV/scripts/robotwin/swap_sapien_oidn.sh" install "$WS/oidn/oidn-$OIDN_VER.x86_64.linux"
   ;;
 *) echo "unknown phase $phase"; exit 2 ;;
 esac

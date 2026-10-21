@@ -275,3 +275,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   joint + ee pose (+ delta ee), head + 2 wrist cams 640x480 JPEG, K fx 288.1, per-frame extrinsics. Images are clean
   (Isaac RTX); layout is the RoboTwin-style HDF5 with small key differences (extrinsic_matrix, single K, float64,
   `instruction`). Not usable as FR3-duo demos (different arm, 6 vs 7 DoF, gripper, cameras).
+- Denoiser fix (2026-10-21): SAPIEN 3.0.0b1 bundles OIDN 2.0.1 whose CUDA module has cubins for sm_70/75/80/90 only
+  and no PTX -> on Blackwell (sm_120) OIDN fails and RoboTwin's ray-traced frames (32 spp) stay undenoised.
+  `scripts/robotwin/swap_sapien_oidn.sh` (setup phase `oidn`) installs official OIDN 2.3.3 (cubins incl. sm_100/120)
+  into sapien/oidn_library via the 2.0.1 file names SAPIEN preloads; original kept in oidn_library.orig_2.0.1
+  (`swap_sapien_oidn.sh restore`). Smoke render (`--rt`): grain (median |img - blur7|) head 0.74 -> 0.07, wrist
+  1.06 -> 0.04; denoiser on/off were identical before. hanging_mug seed 4 re-collected: 0 OIDN errors, episode grain
+  3.0-4.1 -> 0.13-0.23; 418 frames vs 359 before (cuRobo planning is not run-to-run deterministic).
+  Old noisy demo kept at RoboTwin/data/demo_smoke_fr3duo/hanging_mug_oidn201.
