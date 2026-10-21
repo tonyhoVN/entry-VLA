@@ -191,17 +191,18 @@ class DepthAdapter(nnx.Module):
 
     @staticmethod
     def _conv(x, w, b, stride, pad):
-        y = jax.lax.conv_general_dilated(x, LR_MULT * w.value, (stride, stride), pad,
+        # float32 compute (openpi serves bf16 weights; training keeps them float32)
+        y = jax.lax.conv_general_dilated(x, LR_MULT * w.value.astype(jnp.float32), (stride, stride), pad,
                                          dimension_numbers=("NHWC", "HWIO", "NHWC"))
-        return y + LR_MULT * b.value
+        return y + LR_MULT * b.value.astype(jnp.float32)
 
     def __call__(self, pm):
         x = jax.nn.gelu(self._conv(pm, self.w1, self.b1, 14, "VALID"))          # (b, 16, 16, c1)
         x = jax.nn.gelu(self._conv(x, self.w2, self.b2, 1, "SAME"))
         x = jax.nn.gelu(self._conv(x, self.w3, self.b3, 1, "SAME"))
         x = x.reshape(x.shape[0], -1, x.shape[-1])                              # row-major, as SigLIP patches
-        x = x @ (LR_MULT * self.wp.value) + LR_MULT * self.bp.value
-        return x * (LR_MULT * self.gate.value)
+        x = x @ (LR_MULT * self.wp.value.astype(jnp.float32)) + LR_MULT * self.bp.value.astype(jnp.float32)
+        return x * (LR_MULT * self.gate.value.astype(jnp.float32))
 
 
 @dataclasses.dataclass(frozen=True)
