@@ -259,3 +259,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Left arm picks/places the mug, right arm hangs it. Images are speckled: SAPIEN's OIDN denoiser errors on Blackwell
   ("unsupported device type: CUDA"), so ray-traced frames are undenoised. beat_block_hammer run earlier failed only
   because of the warp version (fixed since).
+
+## Depth adapter (Pi0DepthAdapter) vs RGB-only, both at 16k (2026-10-21)
+- Adapter warm-started from lora_split/10000, +6000 LoRA steps on the RGB run's 16k LR curve (lora_split_depthadapter/5999); RGB = lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
+- Success: adapter 83/147 (56%, CI 48-64) vs RGB 79/147 (54%, CI 46-61); seen 45/75 vs 44/75, unseen 38/72 vs 35/72. Paired: 8 adapter-only, 4 RGB-only (exact McNemar p ~ 0.39, not significant).
+- Gains on open_microwave (5/10 vs 2/10) and open_drawer / pick_up_cup; RGB@16k under this budget (79/147) is below RGB@10k (86/147).
+- Fix 170e5e4: adapter runs in float32 (openpi serves bf16 weights). Depth-off ablation stopped at the user's request. Output: runs/adapter_vs_rgb_16k_2way_{seen,unseen}.
