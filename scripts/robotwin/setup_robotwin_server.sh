@@ -30,6 +30,8 @@ env)
   grep -v -E '^(torch|torchvision)(==|$)' "$RT/scripts/requirements.txt" > "$WS/robotwin_requirements_cu128.txt"
   $PY -m pip install -q -r "$WS/robotwin_requirements_cu128.txt"
   $PY -m pip install -q "setuptools<70"   # sapien 3.0.0b1 imports pkg_resources (dropped by newer setuptools)
+  # the pip "ffmpeg" requirement is not the binary; RoboTwin's images_to_video calls the ffmpeg executable
+  conda install -y -q -n "$ENV_NAME" -c conda-forge ffmpeg
   # RoboTwin's _install.sh source patches (sapien URDF loader encoding, mplib screw-plan collision check)
   SAPIEN_DIR=$($PY -c "import sapien,os;print(os.path.dirname(sapien.__file__))")
   sed -i -E 's/("r")(\))( as)/\1, encoding="utf-8") as/g' "$SAPIEN_DIR/wrapper/urdf_loader.py"
@@ -47,6 +49,8 @@ curobo)
   export LIBRARY_PATH=$CUDA_HOME/targets/x86_64-linux/lib:$CUDA_HOME/lib:${LIBRARY_PATH:-}
   export LD_LIBRARY_PATH=$CUDA_HOME/targets/x86_64-linux/lib:$CUDA_HOME/lib:${LD_LIBRARY_PATH:-}
   (cd "$RT/envs/curobo" && $PY -m pip install -e . --no-build-isolation)
+  # cuRobo v0.7.8 calls warp.torch.device_from_torch; warp-lang 1.18 dropped the warp.torch module, 1.9.1 has it
+  $PY -m pip install -q "warp-lang==1.9.1"
   $PY -c "import curobo, torch; from curobo.wrap.reacher.motion_gen import MotionGen; print('curobo ok', torch.cuda.get_device_name(0))"
   ;;
 assets)
