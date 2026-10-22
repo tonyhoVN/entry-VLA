@@ -332,5 +332,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   object/interval/t/frame label, `index.json`); unknown-time actions are skipped. Server ffmpeg: robotwin env only.
   hanging_mug ep 0 clips in `.../episode_0000000/qwen3vl_4b_clips/`. Stills contradict the Qwen answer: at 5.5 s
   ("rotate") the mug stands alone on the table; at 7.5 s an arm from the other side grasps it.
-- Not run: the Cosmos 3 backend (no vLLM server running); vLLM frames mode needs `--limit-mm-per-prompt` >= max_frames
-  (unverified).
+- Serving: `scripts/phase_split/serve_vlm.sh serve cosmos3|qwen38_27b` (env cosmos3, GPU 1, :8000, image limit 64) in a
+  tmux window; `download qwen38_27b`. Backend `qwen38` = vLLM + card instruct sampling, thinking off (`extra_body`).
+- Cosmos3-Nano, hanging_mug ep 0 (2026-10-22): frames mode valid on attempt 0 (32 s, 2938 prompt tokens), 4 actions on a
+  3 s grid, all left arm, all "success". Video mode failed validation twice (`place_down` not in vocabulary, even after the
+  correction message): `cosmos3_video.failed.json`. Server stopped afterwards.
+- Demo content (1 fps head-camera stills, rough): image-left arm grasps the mug 0-3 s, rotates and sets it down by ~5 s;
+  image-right arm grasps it ~6-8 s and hangs it ~8-12.5 s. Qwen3-VL-4B and Cosmos3 both miss the second arm and mirror the
+  instruction's verbs.
+- Qwen/Qwen3.8-27B (bf16, 55.6 GB, `Qwen3_5ForConditionalGeneration`, supported by vllm 0.21.0): download started
+  2026-10-22 in tmux window `qwen38_dl` (~3.5 MB/s, ~4-5 h), log `logs/phase_split/download_qwen38_27b.log`. Not run yet.

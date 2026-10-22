@@ -14,7 +14,8 @@ Input modes:
 - ``video``: the original file as a video data URL (OpenAI-compatible backends only); the server
   samples frames and the model sees the container timebase.
 
-Backends: ``cosmos3`` / ``vllm`` (OpenAI-compatible vLLM server, perception/vlm_client.py) and
+Backends: ``cosmos3`` / ``qwen38`` / ``vllm`` (OpenAI-compatible vLLM server, perception/vlm_client.py;
+scripts/phase_split/serve_vlm.sh starts one) and
 ``qwen3vl`` (local transformers via perception/grounding.Qwen3VLGrounder, local files only).
 """
 
@@ -280,7 +281,10 @@ _FENCE = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.S)
 
 def extract_json(text: str) -> Optional[Any]:
     """JSON object from a model answer: drops <think> blocks, tries fenced blocks, then <answer>/first {...}."""
-    body = _THINK.sub("", text or "")
+    body = text or ""
+    if "</think>" in body and "<think>" not in body.split("</think>")[0]:  # template opened <think> in the prompt
+        body = body.rsplit("</think>", 1)[1]
+    body = _THINK.sub("", body)
     for block in _FENCE.findall(body):
         try:
             return json.loads(block)
@@ -439,10 +443,11 @@ class OpenAICompatBackend:
 
     def __init__(self, name: str = "vllm", base_url: str = "http://localhost:8000/v1", model: Optional[str] = None,
                  temperature: float = 0.0, top_p: float = 1.0, repetition_penalty: float = 1.0, max_tokens: int = 4096,
-                 seed: int = 0, timeout: float = 600, jpeg_quality: int = 90):
+                 seed: int = 0, timeout: float = 600, jpeg_quality: int = 90,
+                 extra_body: Optional[Dict[str, Any]] = None):
         self.name, self.base_url, self.model, self.timeout, self.jpeg_quality = name, base_url, model, timeout, jpeg_quality
         self.gen = {"temperature": temperature, "top_p": top_p, "repetition_penalty": repetition_penalty,
-                    "max_tokens": max_tokens, "seed": seed}
+                    "max_tokens": max_tokens, "seed": seed, **(extra_body or {})}
 
     def _content(self, parts):
         out = []
@@ -531,6 +536,11 @@ BACKENDS: Dict[str, Callable[..., Any]] = {
     "cosmos3": lambda **kw: OpenAICompatBackend(**{"name": "cosmos3", "temperature": 0.6, "top_p": 0.95,
                                                    "repetition_penalty": 1.05, **kw}),
     "vllm": lambda **kw: OpenAICompatBackend(**{"name": "vllm", **kw}),
+    # Qwen3.8 (Qwen3.5 architecture) model-card instruct sampling; thinking off so the answer is the JSON
+    "qwen38": lambda **kw: OpenAICompatBackend(**{
+        "name": "qwen38", "temperature": 0.7, "top_p": 0.8, "max_tokens": 8192,
+        **kw, "extra_body": {"top_k": 20, "presence_penalty": 1.5,
+                             "chat_template_kwargs": {"enable_thinking": False}, **(kw.get("extra_body") or {})}}),
     "qwen3vl": lambda **kw: Qwen3VLBackend(**kw),
 }
 

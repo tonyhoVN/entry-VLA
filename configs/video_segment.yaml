@@ -1,6 +1,6 @@
 # Stage 1 coarse video-language segmentation (scripts/phase_split/video_language_segment.py).
 # CLI flags override these; key=value overrides use the repo's dotted syntax (e.g. sampling.fps=4).
-backend: cosmos3            # cosmos3 | vllm | qwen3vl
+backend: cosmos3            # cosmos3 | qwen38 | vllm | qwen3vl
 input_mode: frames          # frames (timestamped images, all backends) | video (OpenAI-compatible backends only)
 sampling:
   fps: 2.0                  # target sampling rate on the real frame timestamps; null = every frame
@@ -21,6 +21,14 @@ backends:
     max_tokens: 4096
     seed: 0
     timeout: 600
+  qwen38:                   # Qwen/Qwen3.8-27B behind vLLM (serve_vlm.sh serve qwen38_27b); instruct mode
+    base_url: http://localhost:8000/v1
+    model: null
+    max_tokens: 8192
+    seed: 0
+    timeout: 900
+    extra_body:
+      chat_template_kwargs: {enable_thinking: false}   # true = thinking mode (card: temperature 1.0, top_p 0.95)
   vllm:                     # any other OpenAI-compatible vLLM server, e.g. Qwen3-VL
     base_url: http://localhost:8000/v1
     model: null

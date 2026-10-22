@@ -84,6 +84,8 @@ def test_extract_json_fences_think_and_prose():
     assert vs.extract_json("<think>x</think><answer>" + s + "</answer>") == obj
     assert vs.extract_json("<think>truncated {\"a\": 1}") is None
     assert vs.extract_json("no json here") is None
+    # chat template opened <think> in the prompt: only "</think>" appears in the answer
+    assert vs.extract_json('reasoning {"a": 1} about t=2s\n</think>\n\n' + s) == obj
 
 
 # ------------------------------------------------------------------------------------------ schema
@@ -174,6 +176,8 @@ def test_openai_payload_frames_and_video(video):
     c = p["messages"][0]["content"]
     assert [x["type"] for x in c] == ["text", "image_url", "text"] and c[0]["text"] == "t=0.50s"
     assert c[1]["image_url"]["url"].startswith("data:image/jpeg;base64,") and p["temperature"] == 0.6
+    q = vs.make_backend("qwen38", base_url="http://unused:1/v1").payload([vs.first_turn("go", "frames", [img], [0.5])])
+    assert q["chat_template_kwargs"] == {"enable_thinking": False} and q["top_k"] == 20
     p = be.payload([vs.first_turn("go", "video", video_path=video)])
     assert p["messages"][0]["content"][0]["video_url"]["url"].startswith("data:video/mp4;base64,")
 
