@@ -7,8 +7,8 @@
 set -uo pipefail
 
 WS=${WS:-$HOME/ws_tony}
-RT=${RT:-$WS/RoboTwin}
 EV=${EV:-$WS/entry-VLA}
+RT=${RT:-$EV/ext/RoboTwin}
 GPU=${GPU:-1}
 CONFIG=${CONFIG:-demo_robodojo_fr3duo}
 DATA_ROOT=${DATA_ROOT:-$EV/data/raw/robotwin}

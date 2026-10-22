@@ -301,4 +301,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   from 10 variants each by the task code; blocks_ranking_rgb has fixed R/G/B cubes (pose-only variation).
 - Output: `entry-VLA/data/raw/robotwin/demo_robodojo_fr3duo/<task>/fr3_duo/` (RoboTwin HDF5 + mp4), logs
   `entry-VLA/logs/robotwin/demo_robodojo_fr3duo_<task>.log`. tmux train_VLA_tony window `robodojo`, GPU 1.
-  Results pending.
+- Done 2026-10-22: 20/20 demos per task, 0 tracebacks. Expert seed search: hanging_mug 20/111 seeds, blocks_ranking_rgb
+  20/20, place_dual_shoes 20/51 (rejections incl. "unstable objects: 041_shoe"). Sizes 689/750/767 MB.
+  Instructions: RoboTwin's predefined templates (description/task_instruction) + per-model object descriptions,
+  filled offline per seed (no API calls at collection).
+- Server ext/ (2026-10-22), as in the local checkout: RoboTwin moved to `entry-VLA/ext/RoboTwin` (editable cuRobo
+  .pth/direct_url repointed, `update_embodiment_config_path.py` + embodiment phase rerun; smoke render and cuRobo
+  MotionGen warmup OK), RoboDojo @ f57e163 at `ext/RoboDojo` (setup phase `robodojo`), OIDN 2.3.3 at `ext/oidn`.

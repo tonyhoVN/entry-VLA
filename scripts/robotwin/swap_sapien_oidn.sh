@@ -13,7 +13,7 @@ BAK=$SAPIEN_DIR/oidn_library.orig_2.0.1
 
 case "${1:?install|restore}" in
 install)
-  OIDN=${2:-$HOME/ws_tony/oidn/oidn-2.3.3.x86_64.linux}
+  OIDN=${2:-$HOME/ws_tony/entry-VLA/ext/oidn/oidn-2.3.3.x86_64.linux}
   ver=$(basename "$(ls "$OIDN"/lib/libOpenImageDenoise.so.2.*.*)" | sed 's/libOpenImageDenoise.so.//')
   [ -d "$BAK" ] || cp -a "$LIB" "$BAK"
   rm -rf "$LIB" && mkdir -p "$LIB"

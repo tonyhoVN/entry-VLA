@@ -5,21 +5,24 @@
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh robodojo # RoboDojo source (read-only reference, no install)
 # Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
 # XPolicyLab and pytorch3d are skipped (policy lab not needed; pytorch3d has a fallback in envs/camera/camera.py).
 set -euo pipefail
 
 WS=${WS:-$HOME/ws_tony}
-RT=${RT:-$WS/RoboTwin}
 EV=${EV:-$WS/entry-VLA}
+RT=${RT:-$EV/ext/RoboTwin}   # git-ignored ext/, as in the local checkout
+RD=${RD:-$EV/ext/RoboDojo}
 INPUTS=${INPUTS:-$EV/ext/fr3_duo_inputs}   # git-ignored: SRDF, franka_description meshes, Panda collision spheres
 ENV_NAME=${ENV_NAME:-robotwin}
 ROBOTWIN_COMMIT=ea8b21121ebb3cd201ff5b3fe361944ac94eda3f
+ROBODOJO_COMMIT=f57e163
 CONDA=${CONDA:-$HOME/miniconda3}
 PY=$CONDA/envs/$ENV_NAME/bin/python
 source "$CONDA/etc/profile.d/conda.sh"
 
-phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment|oidn}
+phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment|oidn|robodojo}
 case "$phase" in
 env)
   if [ ! -d "$RT/.git" ]; then
@@ -29,8 +32,8 @@ env)
   git -C "$RT" checkout -q "$ROBOTWIN_COMMIT"
   [ -x "$PY" ] || conda create -y -q -n "$ENV_NAME" python=3.10
   $PY -m pip install -q torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
-  grep -v -E '^(torch|torchvision)(==|$)' "$RT/scripts/requirements.txt" > "$WS/robotwin_requirements_cu128.txt"
-  $PY -m pip install -q -r "$WS/robotwin_requirements_cu128.txt"
+  grep -v -E '^(torch|torchvision)(==|$)' "$RT/scripts/requirements.txt" > "$EV/ext/robotwin_requirements_cu128.txt"
+  $PY -m pip install -q -r "$EV/ext/robotwin_requirements_cu128.txt"
   $PY -m pip install -q "setuptools<70"   # sapien 3.0.0b1 imports pkg_resources (dropped by newer setuptools)
   # the pip "ffmpeg" requirement is not the binary; RoboTwin's images_to_video calls the ffmpeg executable
   conda install -y -q -n "$ENV_NAME" -c conda-forge ffmpeg
@@ -68,16 +71,20 @@ embodiment)
     --mesh-root "$INPUTS/franka_description" --panda-collision-spheres "$INPUTS/collision_franka.yml" \
     --save-path "${DATA_ROOT:-$WS/entry-VLA/data/raw/robotwin}"   # RoboDojo-task demos go into the entry-VLA data tree
   ;;
+robodojo)
+  [ -d "$RD/.git" ] || git clone -q --filter=blob:none --no-checkout https://github.com/RoboDojo-Benchmark/RoboDojo.git "$RD"
+  GIT_LFS_SKIP_SMUDGE=1 git -C "$RD" checkout -q "$ROBODOJO_COMMIT"
+  ;;
 oidn)
   # SAPIEN 3.0.0b1 bundles OIDN 2.0.1 (no sm_120 code) -> ray-traced frames are left undenoised on Blackwell
   OIDN_VER=${OIDN_VER:-2.3.3}
-  mkdir -p "$WS/oidn"
-  if [ ! -d "$WS/oidn/oidn-$OIDN_VER.x86_64.linux" ]; then
-    curl -sL --fail -o "$WS/oidn/oidn-$OIDN_VER.tgz" \
+  mkdir -p "$EV/ext/oidn"
+  if [ ! -d "$EV/ext/oidn/oidn-$OIDN_VER.x86_64.linux" ]; then
+    curl -sL --fail -o "$EV/ext/oidn/oidn-$OIDN_VER.tgz" \
       "https://github.com/RenderKit/oidn/releases/download/v$OIDN_VER/oidn-$OIDN_VER.x86_64.linux.tar.gz"
-    tar xzf "$WS/oidn/oidn-$OIDN_VER.tgz" -C "$WS/oidn" && rm -f "$WS/oidn/oidn-$OIDN_VER.tgz"
+    tar xzf "$EV/ext/oidn/oidn-$OIDN_VER.tgz" -C "$EV/ext/oidn" && rm -f "$EV/ext/oidn/oidn-$OIDN_VER.tgz"
   fi
-  PY=$PY bash "$EV/scripts/robotwin/swap_sapien_oidn.sh" install "$WS/oidn/oidn-$OIDN_VER.x86_64.linux"
+  PY=$PY bash "$EV/scripts/robotwin/swap_sapien_oidn.sh" install "$EV/ext/oidn/oidn-$OIDN_VER.x86_64.linux"
   ;;
 *) echo "unknown phase $phase"; exit 2 ;;
 esac
