@@ -64,17 +64,22 @@ class Qwen3VLGrounder:
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(
             model_id, dtype=getattr(torch, dtype), local_files_only=local_files_only).to(device).eval()
 
-    def locate(self, image: np.ndarray, instruction: str) -> Optional[Detection]:
+    def generate(self, messages: List[Dict[str, Any]], max_new_tokens: Optional[int] = None, **gen_kwargs) -> str:
+        """Chat messages (content items may hold PIL images) -> decoded answer text; greedy unless overridden."""
         import torch
+        inputs = self.processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
+                                                    return_dict=True, return_tensors="pt").to(self.device)
+        gen_kwargs.setdefault("do_sample", False)
+        with torch.inference_mode():
+            gen = self.model.generate(**inputs, max_new_tokens=max_new_tokens or self.max_new_tokens, **gen_kwargs)
+        return self.processor.batch_decode(gen[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+
+    def locate(self, image: np.ndarray, instruction: str) -> Optional[Detection]:
         from PIL import Image
         pil = Image.fromarray(image)
         messages = [{"role": "user", "content": [
             {"type": "image", "image": pil},
             {"type": "text", "text": GROUNDING_PROMPT.format(instruction=instruction)}]}]
-        inputs = self.processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
-                                                    return_dict=True, return_tensors="pt").to(self.device)
-        with torch.inference_mode():
-            gen = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens, do_sample=False)
-        text = self.processor.batch_decode(gen[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+        text = self.generate(messages)
         dets = parse_boxes(text, pil.width, pil.height)
         return dets[0] if dets else None

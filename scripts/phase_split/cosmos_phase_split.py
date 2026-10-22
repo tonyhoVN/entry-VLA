@@ -32,12 +32,12 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 from entry_vla.data.peract2_raw import load_pickle  # noqa: E402
+from entry_vla.perception.vlm_client import parse_answer, post, served_model  # noqa: E402
 
 VIEW_CAMERAS = ["front", "overhead", "wrist"]
 RECORD_HZ = 20  # RLBench demo frames (0.05 s step, assumed)
@@ -88,33 +88,6 @@ def make_video(ep, out_path, fps, size):
     if p.wait() != 0:
         raise RuntimeError("ffmpeg failed")
     return {"video": out_path, "fps": fps, "source_frames": idx, "num_source_frames": n, "cameras": VIEW_CAMERAS}
-
-
-def post(base_url, payload, timeout):
-    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer EMPTY"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
-
-
-def served_model(base_url, timeout=10):
-    with urllib.request.urlopen(base_url.rstrip("/") + "/models", timeout=timeout) as r:
-        return json.load(r)["data"][0]["id"]
-
-
-def parse_answer(text):
-    """JSON inside <answer>...</answer>, else the last parseable {...} block in the text."""
-    m = re.search(r"<answer>(.*?)</answer>", text, re.S)
-    cands = [m.group(1)] if m else []
-    cands += [text[k.start():] for k in re.finditer(r"\{", text)]  # outermost object first
-    dec = json.JSONDecoder()
-    for c in cands:
-        c = c.strip().strip("`").removeprefix("json").strip()
-        try:
-            return dec.raw_decode(c)[0]
-        except json.JSONDecodeError:
-            continue
-    return None
 
 
 def to_source_frame(t, clip, fps):
