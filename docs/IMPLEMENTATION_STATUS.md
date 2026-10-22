@@ -308,3 +308,24 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Server ext/ (2026-10-22), as in the local checkout: RoboTwin moved to `entry-VLA/ext/RoboTwin` (editable cuRobo
   .pth/direct_url repointed, `update_embodiment_config_path.py` + embodiment phase rerun; smoke render and cuRobo
   MotionGen warmup OK), RoboDojo @ f57e163 at `ext/RoboDojo` (setup phase `robodojo`), OIDN 2.3.3 at `ext/oidn`.
+
+## Coarse video-language segmentation, Stage 1 (2026-10-22)
+- Spec `docs/Video_language_segment.md`. Code `src/entry_vla/perception/video_segment.py` (`segment_video`), `vlm_client.py`
+  (vLLM HTTP helpers moved out of `cosmos_phase_split.py`), `Qwen3VLGrounder.generate()`; CLI
+  `scripts/phase_split/video_language_segment.py`, config `configs/video_segment.yaml`, `tests/test_video_segment.py` (mocked).
+- Backends: `cosmos3`/`vllm` (OpenAI-compatible server, frames or video mode), `qwen3vl` (transformers, HF cache only,
+  frames mode). Frames mode = frames nearest to 2 fps targets on real per-frame PTS (PyAV, else OpenCV POS_MSEC;
+  OpenCV 4.5.4 reports 0 ms for all frames -> refused), each preceded by `t=<s>s`. Prompt `coarse_v1` = spec prompt +
+  appended timing / vocabulary / enum block. Validation: action vocabulary, arm/result enums, types, times in
+  [0, duration] (±0.25 s clipped), start <= end, distinct IDs, known starts non-decreasing; overlaps/gaps kept;
+  1 format-correction retry. Derived `approx_*_frame` = nearest real frame.
+- Times are on the mp4 timebase: RoboTwin writes mp4s at a fixed 30 fps, so video seconds need not equal sim seconds.
+- Default output is beside the video, i.e. inside `data/raw` for RoboTwin demos: pass `--output` under `data/entry_process`.
+- Tests: 23 passed (entryvla); system Python 22 passed, 1 skipped. Full suite 164 passed, 10 skipped.
+- Server check (files copied into the dirty server tree, not pulled): Qwen3-VL-4B, `cosmos3` env, GPU 1, hanging_mug
+  ep 0 (374 frames, 12.47 s at 30 fps, 26 frames sent): valid on attempt 0, 14.7 s, 4 actions pick_up/rotate/place/hang.
+  Not checked against the video: all four claim the left arm and "success", and the boundaries are back-to-back,
+  while the earlier hanging_mug demo had the right arm hanging. Output
+  `data/entry_process/robotwin_coarse/hanging_mug/episode_0000000/qwen3vl_4b.json`.
+- Not run: the Cosmos 3 backend (no vLLM server running); vLLM frames mode needs `--limit-mm-per-prompt` >= max_frames
+  (unverified).
