@@ -141,7 +141,12 @@ def main():
         dump(os.path.join(tc, "demo_clean_fr3duo.yml"), demo)
         smoke = dict(demo, episode_num=1)   # bounded first collection run
         dump(os.path.join(tc, "demo_smoke_fr3duo.yml"), smoke)
-        print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml)")
+        # RoboDojo-task collection: 20 demos, object poses/models random per seed, table + background fixed
+        fixed = {"random_background": False, "cluttered_table": False, "clean_background_rate": 1,
+                 "random_head_camera_dis": 0, "random_table_height": 0, "random_light": False,
+                 "crazy_random_light_rate": 0}
+        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), dict(demo, episode_num=20, domain_randomization=fixed))
+        print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml, demo_robodojo_fr3duo.yml)")
     print(f"wrote {out}: {len(meshes)} meshes, home_q {np.round(q_home['left'], 3).tolist()} / "
           f"{np.round(q_home['right'], 3).tolist()}")
 
