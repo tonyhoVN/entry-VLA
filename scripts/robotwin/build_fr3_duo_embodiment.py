@@ -51,6 +51,8 @@ def main():
     p.add_argument("--robotwin-root", required=True, help="RoboTwin checkout (contains envs/, env_cfg/)")
     p.add_argument("--register", action="store_true", help="add fr3-duo to RoboTwin's task configs")
     p.add_argument("--no-meshes", action="store_true", help="skip copying meshes (structure-only build)")
+    p.add_argument("--save-path", default="./data",
+                   help="save_path of demo_robodojo_fr3duo.yml (RoboTwin appends <config>/<task>/<embodiment>)")
     p.add_argument("--dry-run", action="store_true", help="validate and print a summary; write nothing")
     for k in ("urdf", "srdf", "mesh_root", "panda_collision_spheres"):
         p.add_argument("--" + k.replace("_", "-"), help=f"override config '{k}' (input path)")
@@ -145,7 +147,8 @@ def main():
         fixed = {"random_background": False, "cluttered_table": False, "clean_background_rate": 1,
                  "random_head_camera_dis": 0, "random_table_height": 0, "random_light": False,
                  "crazy_random_light_rate": 0}
-        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), dict(demo, episode_num=20, domain_randomization=fixed))
+        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), dict(demo, episode_num=20, domain_randomization=fixed,
+                                                                    save_path=a.save_path))
         print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml, demo_robodojo_fr3duo.yml)")
     print(f"wrote {out}: {len(meshes)} meshes, home_q {np.round(q_home['left'], 3).tolist()} / "
           f"{np.round(q_home['right'], 3).tolist()}")

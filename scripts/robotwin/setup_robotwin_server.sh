@@ -64,7 +64,8 @@ assets)
 embodiment)
   $PY "$EV/scripts/robotwin/build_fr3_duo_embodiment.py" --robotwin-root "$RT" --register \
     --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$EV/inputs/prismatic_fr3_duo.srdf" \
-    --mesh-root "$EV/inputs/franka_description" --panda-collision-spheres "$EV/inputs/collision_franka.yml"
+    --mesh-root "$EV/inputs/franka_description" --panda-collision-spheres "$EV/inputs/collision_franka.yml" \
+    --save-path "${DATA_ROOT:-$WS/entry-VLA/data/raw/robotwin}"   # RoboDojo-task demos go into the entry-VLA data tree
   ;;
 oidn)
   # SAPIEN 3.0.0b1 bundles OIDN 2.0.1 (no sm_120 code) -> ray-traced frames are left undenoised on Blackwell
