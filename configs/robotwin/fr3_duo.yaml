@@ -30,7 +30,7 @@ gripper_damping: 200
 planner: curobo
 rotate_lim: [0, 1]
 grasp_perfect_direction: [front_right, front_left]   # both arms in front of the table, as aloha-agilex
-wrist_camera_from: configs/scene/dual_rlbench.yaml   # wrist_camera block (user's ee_link extrinsics, 180 deg roll)
+wrist_camera_from: configs/scene/dual_rlbench.yaml   # wrist_camera block (user tool0 -> camera_color_optical extrinsics)
 wrist_camera_type: D435i_fr3duo                      # added to RoboTwin's _camera_config.yml (640x480, fovy from fx)
 static_camera_list:             # RoboTwin's standard head camera (same as franka-panda / aloha-agilex)
   - name: head_camera

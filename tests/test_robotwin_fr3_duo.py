@@ -12,8 +12,8 @@ from entry_vla.sim.dual_rlbench.layout import DEFAULT_URDF, DuoFrankaLayout, Wri
 from entry_vla.sim.robotwin import fr3_duo as F
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SPEC = WristCameraSpec(xyz=[0.0005, 0.082615, -0.152760], rpy=[-0.785398, 0.0, 3.141593],
-                       ee_axes_in_parent={"x": [0, 1, 0], "y": [0, 0, -1], "z": [-1, 0, 0]}, optical_roll_deg=180.0)
+SPEC = WristCameraSpec(xyz=[0.0005, 0.109028, 0.063277], rpy=[-0.785398, 0.0, 3.141593], parent="hand",
+                       ee_axes_in_parent={"x": [0, -1, 0], "y": [1, 0, 0], "z": [0, 0, 1]})   # tool0 mount
 
 
 @pytest.fixture(scope="module")

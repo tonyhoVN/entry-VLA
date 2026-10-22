@@ -3,7 +3,7 @@ as the ``prismatic_fr3_duo`` robot (one base block on a rail, arms at +-0.1 m
 rolled -+45 deg), FR3 joint limits and a duo home pose.
 
 Runs in the ``peract2`` env (CPython 3.8, CoppeliaSim 4.1). Scene id
-``dual_rlbench_fr3duo_v2``; it is a separately named custom scene, not the stock
+``dual_rlbench_fr3duo_v3``; it is a separately named custom scene, not the stock
 PerAct2 layout, so stock PerAct2 demonstrations do not transfer to it.
 
 What is modelled from the URDF: mount transforms, slider position (static, not
@@ -24,7 +24,7 @@ import numpy as np
 
 from .layout import ARMS, DuoFrankaLayout, WristCameraSpec, base_box_and_rail
 
-SCENE_ID = "dual_rlbench_fr3duo_v2"  # v2: hand-eye wrist camera + white walls
+SCENE_ID = "dual_rlbench_fr3duo_v3"  # v2: hand-eye wrist camera + white walls; v3: tool0 camera mount
 DEFAULT_HOME_TCP = {"right": (0.15, -0.25, 1.15), "left": (0.15, 0.25, 1.15)}
 _ARM_NAME = {"right": "Panda_rightArm", "left": "Panda_leftArm"}
 # RLBench's Panda model reads joint 4 offset from the Franka DH angle: q_DH = q_sim + offset.

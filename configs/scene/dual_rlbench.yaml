@@ -1,5 +1,5 @@
 # DualRLBench: PerAct2 bimanual RLBench scene with the two Pandas re-mounted as prismatic_fr3_duo.
-# Separately named custom scene (scene_id dual_rlbench_fr3duo_v2); stock PerAct2 demos do not transfer.
+# Separately named custom scene (scene_id dual_rlbench_fr3duo_v3); stock PerAct2 demos do not transfer.
 urdf: configs/robots/prismatic_fr3_duo.urdf   # copy of dual_manipulation_isaac_sim/env/urdf (xacro output)
 rail_xyz: [-0.20, 0.0, 0.767]   # rail_link in world; base block front face (x -0.10) just behind the table edge (-0.075)
 rail_yaw: 0.0                   # arms reach along world +x
@@ -13,21 +13,20 @@ home_tcp:                       # top-down TCP home positions (world, m); per-ar
 image_size: [256, 256]
 cameras: [over_shoulder_left, over_shoulder_right, overhead, wrist_right, wrist_left, front]
 depth_in_meters: false          # saved depth PNGs: RGB-packed linear buffer (DEPTH_SCALE 2**24-1), as the fork does
-# Hand-eye camera on both arms (same mount in each hand frame). Extrinsics: OpenCV optical frame
-# (X right, Y down, Z forward) in the user's ee_link (ee_link -> camera_optical_frame). ee_link (user,
-# 2026-10-11): x = parallel-gripper (finger) direction, y = along flange <-> fingertip, origin at the TCP.
-# Taken literally (y toward the fingertip) the camera looks back at the arm for every origin/sign, so y points
-# fingertip -> flange; x sign = camera on the hand face away from the robot base, looking back toward the robot (user).
-# Result: camera 8.3 cm from the TCP toward the flange, 15.3 cm off the hand face, 45 deg toward the fingers.
+# Hand-eye camera on both arms (same mount in each hand frame). Extrinsics (user, 2026-10-22): URDF joint
+# flange_to_camera_color_optical, tool0 -> camera_color_optical_frame (OpenCV: X right, Y down, Z forward).
+# tool0 = tool flange = <arm>_fr3_hand rotated -90 deg about its z (user), origin at the flange.
+# Result: camera 10.9 cm off the hand face, 4.0 cm behind the TCP (6.3 cm past the flange), 45 deg toward the
+# fingers, looking back toward the robot; same orientation as the earlier ee_link mount incl. its 180 deg roll.
 # Intrinsics: nominal D435i from dual_manipulation_isaac_sim camera.yaml (fx = fy = 616.67 at 640x480).
 wrist_camera:
-  parent: hand_tcp              # hand_tcp | hand | flange
-  ee_axes_in_parent:            # ee_link axes as hand_tcp vectors
-    x: [0.0, 1.0, 0.0]          # finger direction (TCP y)
-    y: [0.0, 0.0, -1.0]         # fingertip -> flange
-    z: [-1.0, 0.0, 0.0]         # normal of the hand face
-  optical_roll_deg: 180.0       # camera turned 180 deg about its optical z (image upside down vs. extrinsics; user)
-  xyz: [0.0005, 0.082615, -0.152760]
+  parent: hand                  # hand_tcp | hand | flange
+  ee_axes_in_parent:            # tool0 axes as fr3_hand vectors: Rz(-90 deg)
+    x: [0.0, -1.0, 0.0]
+    y: [1.0, 0.0, 0.0]
+    z: [0.0, 0.0, 1.0]
+  optical_roll_deg: 0.0
+  xyz: [0.0005, 0.109028, 0.063277]
   rpy: [-0.785398, 0.0, 3.141593]
   resolution: [640, 480]        # (W, H); overrides image_size for wrist_right / wrist_left
   fx: 616.67

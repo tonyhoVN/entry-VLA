@@ -176,6 +176,13 @@ The server checkout still has the old layout until it pulls this commit.
   diffuse colour and ignores emission; no per-sensor background colour in CoppeliaSim 4.1). Depth/masks unchanged.
   Episode seed 0: `data/raw/dual_rlbench_v2/...`, success, 75 frames; video `runs/dual_rlbench/right_close_microwave_v2_ep0.mp4`;
   contact split `data/entry_process/dual_rlbench_v2_seed0/...`: onset 40, split 35 (same as v1).
+- Scene v3 (`dual_rlbench_fr3duo_v3`), 2026-10-22: wrist camera from the user's URDF joint
+  flange_to_camera_color_optical (tool0 -> camera_color_optical_frame, xyz 0.0005 0.109028 0.063277, rpy
+  -0.785398 0 3.141593); tool0 = fr3_hand rotated -90 deg about z (user) -> config `parent: hand` + Rz(-90) axes, no
+  extra roll. Same orientation as v2 (incl. its 180 deg roll); camera 10.9 cm off the hand face, 4.0 cm behind the
+  TCP. Shared by RoboTwin (`wrist_camera_from`). Checked: 1 episode seed 0 success (75 frames,
+  `data/raw/dual_rlbench_v3`, `runs/dual_rlbench/wrist_camera_frames_v3.png`); server fr3-duo embodiment rebuilt,
+  SAPIEN smoke camera link error 8e-8 m.
 
 ## pi0.5 vs X-VLA, multi-task (2026-10-13)
 pi0.5 (openpi pi05_base, full fine-tune, 20k steps, bs 32, 3 views + 10-D TCP state, no joint state;

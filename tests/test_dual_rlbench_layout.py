@@ -1,5 +1,6 @@
 """Offline checks of the DualRLBench duo layout (URDF parsing, mounts, limits); no simulator."""
 
+import os
 import numpy as np
 import pytest
 
@@ -125,3 +126,22 @@ def test_paint_background_by_mask_id():
     assert (out[ids == 5] == 255).all() and (out[ids == 70000] == 255).all()
     assert (out[(ids != 5) & (ids != 70000)] == 7).all() and (rgb == 7).all()   # input untouched
     np.testing.assert_array_equal(paint_background(rgb, mask.astype(np.uint8), [5, 70000]), out)
+
+
+def test_wrist_camera_tool0_mount(layout):
+    """User mount (2026-10-22): tool0 -> camera_color_optical, tool0 = fr3_hand rotated -90 deg about z."""
+    import yaml
+    from entry_vla.geometry.rotations import rot_z
+    from entry_vla.geometry.transforms import invert_T, make_T
+    from entry_vla.sim.dual_rlbench.layout import WristCameraSpec, origin_T
+
+    with open(os.path.join(os.path.dirname(__file__), "..", "configs", "scene", "dual_rlbench.yaml")) as f:
+        spec = WristCameraSpec(**yaml.safe_load(f)["wrist_camera"])
+    for arm in ("right", "left"):
+        T_hand = layout.joints[f"{arm}_fr3_hand_joint"].T_parent_child
+        T_fc = spec.T_flange_cam(layout, arm)
+        np.testing.assert_allclose(T_fc, T_hand @ make_T(rot_z(-np.pi / 2))
+                                   @ origin_T([0.0005, 0.109028, 0.063277], [-0.785398, 0, 3.141593]), atol=1e-12)
+        off = invert_T(layout.T_flange_tcp(arm)) @ T_fc                       # camera in the TCP frame
+        np.testing.assert_allclose(off[:3, 3], [0.109028, -0.0005, 0.063277 - 0.1034], atol=1e-9)
+        np.testing.assert_allclose(off[:3, 2], [-0.707107, 0, 0.707107], atol=1e-6)   # looks toward the fingertips
