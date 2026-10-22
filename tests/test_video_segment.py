@@ -186,3 +186,22 @@ def test_cli_dry_run(tmp_path):
                         "--dry-run"], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert HANG_MUG in r.stdout and '"prompt_version": "coarse_v1"' in r.stdout
+
+
+# ------------------------------------------------------------------------------------------ clips
+
+@pytest.mark.parametrize("ffmpeg", ["auto", None])
+def test_action_clips_cover_real_time_intervals(video, tmp_path, ffmpeg):
+    if ffmpeg == "auto" and vs.shutil_which_ffmpeg() is None:
+        pytest.skip("no ffmpeg on PATH")
+    res = {"task_instruction": HANG_MUG, "coarse_actions": [
+        action(1, "pick_up", 0.0, 1.0), action(2, "rotate", 0.8, 1.5),   # overlap: frames 8-10 in both
+        action(3, "place", None, None), action(4, "hang", 2.5, 2.9)]}
+    idx = vs.write_action_clips(res, video, str(tmp_path / "clips"), ffmpeg=ffmpeg)
+    c = {e["id"]: e for e in idx["clips"]}
+    assert (c["A1"]["first_frame"], c["A1"]["last_frame"]) == (0, 10)
+    assert (c["A2"]["first_frame"], c["A2"]["last_frame"]) == (8, 15)
+    assert c["A3"]["clip"] is None and "unknown" in c["A3"]["skipped"]
+    assert idx["clip_fps"] == pytest.approx(10.0) and os.path.exists(tmp_path / "clips" / "index.json")
+    info = vs.probe_video(str(tmp_path / "clips" / c["A4"]["clip"]))
+    assert info.num_frames == c["A4"]["num_frames"] == 5 and info.duration == pytest.approx(0.5, abs=1e-3)

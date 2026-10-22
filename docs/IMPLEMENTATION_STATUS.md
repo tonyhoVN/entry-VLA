@@ -327,5 +327,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Not checked against the video: all four claim the left arm and "success", and the boundaries are back-to-back,
   while the earlier hanging_mug demo had the right arm hanging. Output
   `data/entry_process/robotwin_coarse/hanging_mug/episode_0000000/qwen3vl_4b.json`.
+- Clips: `write_action_clips` / CLI `--clips` or `--clips-from <result.json>` cut one mp4 per action from the frames whose
+  real timestamps lie in [start, end] (source frame rate, H.264 via ffmpeg else OpenCV mp4v, burned-in id/action/arm/
+  object/interval/t/frame label, `index.json`); unknown-time actions are skipped. Server ffmpeg: robotwin env only.
+  hanging_mug ep 0 clips in `.../episode_0000000/qwen3vl_4b_clips/`. Stills contradict the Qwen answer: at 5.5 s
+  ("rotate") the mug stands alone on the table; at 7.5 s an arm from the other side grasps it.
 - Not run: the Cosmos 3 backend (no vLLM server running); vLLM frames mode needs `--limit-mm-per-prompt` >= max_frames
   (unverified).

@@ -626,6 +626,116 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
     return out
 
 
+# ---------------------------------------------------------------------------------------------- clips
+
+class _ClipWriter:
+    """H.264 through ffmpeg when found (plays in browsers / VS Code), else OpenCV mp4v."""
+
+    def __init__(self, path: str, fps: float, size: Tuple[int, int], ffmpeg: Optional[str]):
+        self.path, self.proc, self.cv = path, None, None
+        w, h = size
+        if ffmpeg:
+            import subprocess
+            self.codec = "h264"
+            self.proc = subprocess.Popen(
+                [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                 "-r", f"{fps:.6f}", "-i", "-", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                 "-pix_fmt", "yuv420p", path], stdin=subprocess.PIPE)
+        else:
+            import cv2
+            self.codec = "mp4v"
+            self.cv = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+            if not self.cv.isOpened():
+                raise RuntimeError(f"cannot open {path} for writing")
+
+    def write(self, rgb: np.ndarray):
+        if self.proc:
+            self.proc.stdin.write(np.ascontiguousarray(rgb).tobytes())
+        else:
+            import cv2
+            self.cv.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+
+    def close(self):
+        if self.proc:
+            self.proc.stdin.close()
+            if self.proc.wait() != 0:
+                raise RuntimeError(f"ffmpeg failed for {self.path}")
+        else:
+            self.cv.release()
+
+
+def shutil_which_ffmpeg() -> Optional[str]:
+    import shutil
+    return shutil.which("ffmpeg")
+
+
+def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
+    import cv2
+    img = img.copy()
+    scale = max(0.35, img.shape[1] / 900)
+    lh = int(22 * scale / 0.5)
+    cv2.rectangle(img, (0, 0), (img.shape[1], lh * len(lines) + 4), (0, 0, 0), -1)
+    for k, s in enumerate(lines):
+        cv2.putText(img, s, (4, lh * (k + 1) - 4), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+    return img
+
+
+def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, label: bool = True,
+                       ffmpeg: Optional[str] = "auto", video_reader: str = "auto") -> Dict[str, Any]:
+    """One mp4 per coarse action: the original frames whose real timestamps lie in [start, end], at the
+    video's own frame rate (1 / median frame interval), so a clip plays at the demo's speed. Overlapping
+    actions share frames; actions with an unknown start or end are listed as skipped, not guessed.
+    With ``label``, each frame shows the action id/name/arm/object, its interval and the frame's time.
+    Writes ``index.json`` in ``out_dir`` and returns it."""
+    info = probe_video(video_path, video_reader)
+    ff = shutil_which_ffmpeg() if ffmpeg == "auto" else ffmpeg
+    fps = 1.0 / float(np.median(np.diff(info.timestamps))) if info.num_frames > 1 else 1.0
+    os.makedirs(out_dir, exist_ok=True)
+    jobs, entries = [], []
+    for a in result["coarse_actions"]:
+        e = {"id": a["id"], "action": a["action"], "active_arm": a["active_arm"],
+             "manipulated_object": a["manipulated_object"],
+             "approx_start_time": a["approx_start_time"], "approx_end_time": a["approx_end_time"]}
+        t0, t1 = a["approx_start_time"], a["approx_end_time"]
+        if t0 is None or t1 is None:
+            entries.append({**e, "clip": None, "skipped": "start or end time unknown"})
+            continue
+        idx = np.flatnonzero((info.timestamps >= t0 - 1e-6) & (info.timestamps <= t1 + 1e-6))
+        if len(idx) == 0:  # interval shorter than a frame: nearest frame
+            idx = np.array([int(np.argmin(np.abs(info.timestamps - 0.5 * (t0 + t1))))])
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{a['id']}_{a['action']}_{a['manipulated_object']}") + ".mp4"
+        e.update({"clip": name, "first_frame": int(idx[0]), "last_frame": int(idx[-1]), "num_frames": len(idx),
+                  "first_frame_time_s": round(float(info.timestamps[idx[0]]), 4),
+                  "last_frame_time_s": round(float(info.timestamps[idx[-1]]), 4)})
+        head = [f"{a['id']} {a['action']} | {a['active_arm']} arm | {a['manipulated_object']}",
+                f"approx {t0:.2f}-{t1:.2f} s"]
+        jobs.append({"lo": int(idx[0]), "hi": int(idx[-1]), "head": head, "path": os.path.join(out_dir, name),
+                     "writer": None})
+        entries.append(e)
+    source, it = _backend_iter(video_path, "pyav" if info.timebase_source == "pyav_pts" else "opencv")
+    try:
+        for k, (_, _, f) in enumerate(it(video_path)):
+            live = [j for j in jobs if j["lo"] <= k <= j["hi"]]
+            if not live:
+                if all(k > j["hi"] for j in jobs):
+                    break
+                continue
+            import cv2
+            img = f.to_ndarray(format="rgb24") if source == "pyav_pts" else cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+            for j in live:
+                if j["writer"] is None:
+                    j["writer"] = _ClipWriter(j["path"], fps, (img.shape[1], img.shape[0]), ff)
+                j["writer"].write(_label(img, j["head"] + [f"t={info.timestamps[k]:.2f}s  frame {k}"]) if label else img)
+    finally:
+        for j in jobs:
+            if j["writer"] is not None:
+                j["writer"].close()
+    index = {"video": info.meta(), "clip_fps": round(fps, 4), "labelled": label,
+             "codec": "h264" if ff else "mp4v", "task_instruction": result.get("task_instruction"), "clips": entries}
+    save_json(index, os.path.join(out_dir, "index.json"))
+    return index
+
+
 def save_json(obj: Dict[str, Any], path: str) -> str:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"

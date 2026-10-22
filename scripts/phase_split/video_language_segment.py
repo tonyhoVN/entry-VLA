@@ -5,7 +5,8 @@ Library: src/entry_vla/perception/video_segment.py. Stage 2 (keyframe refinement
 
 The instruction comes from --instruction, or from a RoboTwin instruction JSON (--instruction-json, key
 --instruction-key, entry --instruction-index; default: the first "seen" instruction).
-Output: --output, else <video stem>.coarse_actions.json beside the video. A failed run writes
+Output: --output, else <video stem>.coarse_actions.json beside the video. --clips also writes one labelled
+mp4 per action (<output stem>_clips/, index.json); --clips-from <result.json> cuts clips without a model call. A failed run writes
 <output>.failed.json with every raw answer and validation error, and exits 1.
 
   # Cosmos 3 served by vLLM on the server (tunnel or local); RoboTwin hanging_mug episode 0
@@ -58,6 +59,14 @@ def read_instruction(a):
                                         "index": a.instruction_index}
 
 
+def write_clips(a, res, out_dir):
+    idx = vs.write_action_clips(res, a.video, out_dir, label=not a.no_label,
+                                ffmpeg=None if a.ffmpeg in ("none", "") else a.ffmpeg)
+    for c in idx["clips"]:
+        logging.info("%s %s: %s", c["id"], c["action"], c["clip"] or c["skipped"])
+    logging.info("clips (%s, %.2f fps) in %s", idx["codec"], idx["clip_fps"], out_dir)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=DEFAULT_CONFIG)
@@ -76,11 +85,24 @@ def main():
     ap.add_argument("--base-url", default=None, help="OpenAI-compatible backends")
     ap.add_argument("--device", default=None, help="qwen3vl backend")
     ap.add_argument("--seed", type=int, default=None, help="sampling seed (OpenAI-compatible backends)")
+    ap.add_argument("--clips", action="store_true",
+                    help="also write one labelled mp4 per coarse action (for checking against the demo)")
+    ap.add_argument("--clips-dir", default=None, help="default: <output stem>_clips/ beside the output JSON")
+    ap.add_argument("--clips-from", default=None, metavar="JSON",
+                    help="only cut clips from an existing result JSON for --video (no model call)")
+    ap.add_argument("--no-label", action="store_true", help="clips without the burned-in label")
+    ap.add_argument("--ffmpeg", default="auto", help="ffmpeg binary for H.264 clips (auto = PATH, else OpenCV mp4v)")
     ap.add_argument("--dry-run", action="store_true",
                     help="validate the config and print the prompt; no video decode, model or network call")
     ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides, e.g. sampling.max_frames=32")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    if a.clips_from:
+        with open(a.clips_from) as f:
+            res = json.load(f)
+        write_clips(a, res, a.clips_dir or os.path.splitext(a.clips_from)[0] + "_clips")
+        return
 
     cfg = load_config(a.config, a.overrides)
     name = a.backend or cfg["backend"]
@@ -125,6 +147,8 @@ def main():
     vs.save_json(res, out_path)
     logging.info("wrote %s (%d coarse actions)", out_path, len(res["coarse_actions"]))
     print(json.dumps({k: res[k] for k in ("task_instruction", "coarse_actions")}, indent=2))
+    if a.clips:
+        write_clips(a, res, a.clips_dir or os.path.splitext(out_path)[0] + "_clips")
 
 
 if __name__ == "__main__":
