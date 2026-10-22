@@ -290,3 +290,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   1.06 -> 0.04; denoiser on/off were identical before. hanging_mug seed 4 re-collected: 0 OIDN errors, episode grain
   3.0-4.1 -> 0.13-0.23; 418 frames vs 359 before (cuRobo planning is not run-to-run deterministic).
   Old noisy demo kept at RoboTwin/data/demo_smoke_fr3duo/hanging_mug_oidn201.
+
+## RoboDojo tasks with the fr3-duo in RoboTwin (collection running, 2026-10-22)
+- Server layout: all entryVLA code, configs and inputs live in `~/ws_tony/entry-VLA` (scripts/robotwin, src sim/robotwin,
+  configs/robotwin; git-ignored ext/fr3_duo_inputs = SRDF, franka_description meshes, Panda spheres). The separate
+  entryVLA_robotwin copy and ad-hoc ~/ws_tony scripts were removed; old logs moved to entry-VLA/logs/robotwin.
+- `scripts/robotwin/collect_robodojo_fr3duo.sh` runs RoboTwin's own `collect_data.sh` per task (hanging_mug,
+  blocks_ranking_rgb, place_dual_shoes) with `demo_robodojo_fr3duo.yml` (20 demos, domain randomization off: table
+  texture/height, background, light, head camera fixed). Object poses random per seed; mug and shoe models are drawn
+  from 10 variants each by the task code; blocks_ranking_rgb has fixed R/G/B cubes (pose-only variation).
+- Output: `entry-VLA/data/raw/robotwin/demo_robodojo_fr3duo/<task>/fr3_duo/` (RoboTwin HDF5 + mp4), logs
+  `entry-VLA/logs/robotwin/demo_robodojo_fr3duo_<task>.log`. tmux train_VLA_tony window `robodojo`, GPU 1.
+  Results pending.

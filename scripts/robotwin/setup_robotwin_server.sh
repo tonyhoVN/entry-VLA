@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # RoboTwin 2.0 + fr3-duo embodiment on the lab server (Blackwell GPUs). Run inside tmux, from ~/ws_tony.
-#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh env      # conda env + RoboTwin python deps + SAPIEN
-#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh curobo   # CUDA 12.8 nvcc + cuRobo v0.7.8 (sm_120)
-#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
-#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
-#   bash entryVLA_robotwin/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh env      # conda env + RoboTwin python deps + SAPIEN
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh curobo   # CUDA 12.8 nvcc + cuRobo v0.7.8 (sm_120)
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
 # Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
 # XPolicyLab and pytorch3d are skipped (policy lab not needed; pytorch3d has a fallback in envs/camera/camera.py).
 set -euo pipefail
 
 WS=${WS:-$HOME/ws_tony}
 RT=${RT:-$WS/RoboTwin}
-EV=${EV:-$WS/entryVLA_robotwin}
+EV=${EV:-$WS/entry-VLA}
+INPUTS=${INPUTS:-$EV/ext/fr3_duo_inputs}   # git-ignored: SRDF, franka_description meshes, Panda collision spheres
 ENV_NAME=${ENV_NAME:-robotwin}
 ROBOTWIN_COMMIT=ea8b21121ebb3cd201ff5b3fe361944ac94eda3f
 CONDA=${CONDA:-$HOME/miniconda3}
@@ -63,8 +64,8 @@ assets)
   ;;
 embodiment)
   $PY "$EV/scripts/robotwin/build_fr3_duo_embodiment.py" --robotwin-root "$RT" --register \
-    --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$EV/inputs/prismatic_fr3_duo.srdf" \
-    --mesh-root "$EV/inputs/franka_description" --panda-collision-spheres "$EV/inputs/collision_franka.yml" \
+    --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$INPUTS/prismatic_fr3_duo.srdf" \
+    --mesh-root "$INPUTS/franka_description" --panda-collision-spheres "$INPUTS/collision_franka.yml" \
     --save-path "${DATA_ROOT:-$WS/entry-VLA/data/raw/robotwin}"   # RoboDojo-task demos go into the entry-VLA data tree
   ;;
 oidn)
