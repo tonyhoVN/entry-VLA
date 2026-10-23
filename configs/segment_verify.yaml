@@ -3,7 +3,7 @@ backend: qwen38
 backend_options:                 # merged over configs/video_segment.yaml backends.<backend>
   temperature: 0.0               # short JSON answers: greedy
   max_tokens: 1024
-pad_s: 0.5                       # clip = segment +- pad on the real timestamps
+pad_s: null                      # null = by action group (pick 1.5 s before / 0.5 after, place 0.5 / 1.5); or seconds
 max_frames: 12                   # frames per clip (uniform, ends kept)
 max_side: 960                    # keep the 3-panel multi-view frames at full width
 retries: 1                       # one format-correction retry per question

@@ -41,6 +41,13 @@ def other_busy(ev, arm, s, e, group, pad=15):
                for g in ev["arms"][other]["segments"])
 
 
+def neutral_name(name):
+    """Replay object names may carry side words from task attributes (left_shoe = the left-foot shoe); in a claim
+    they read as image or arm sides, so they are dropped ("left shoe" -> "shoe")."""
+    words = [w for w in name.split() if w not in ("left", "right")]
+    return " ".join(words) or name
+
+
 def build_items(ev):
     names = ev["signals"].get("object_names", {})
     items = []
@@ -68,7 +75,7 @@ def build_items(ev):
                 if cur:
                     k += 1
                     items.append({"id": f"U{k}", "source": "unexplained", "arm": arm, "action": action,
-                                  "object": names.get(cur["object"], cur["object"] or "object"),
+                                  "object": neutral_name(names.get(cur["object"], cur["object"] or "object")),
                                   "actor": cur["object"], "start_frame": cur["start_frame"],
                                   "end_frame": cur["end_frame"],
                                   "other_arm_busy": other_busy(ev, arm, cur["start_frame"], cur["end_frame"], part)})
@@ -95,6 +102,8 @@ def main():
     ap.add_argument("--event", required=True, help="Stage 2 event_segments.json")
     ap.add_argument("--coarse", default=None, help="Stage 1 result JSON (default: the one Stage 2 used)")
     ap.add_argument("--video", default=None, help="default: the Stage 1 video")
+    ap.add_argument("--arm-video", action="append", default=[], metavar="ARM=PATH",
+                    help="per-arm verification videos (context from PATH's sidecar .json), e.g. wrist-only clips")
     ap.add_argument("--backend", default=None, choices=sorted(vs.BACKENDS))
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--out-dir", default=None)
@@ -105,7 +114,10 @@ def main():
     cfg = load_config(a.config, a.overrides)
     ev = json.load(open(a.event))
     coarse = json.load(open(a.coarse or ev["coarse"]))
-    if coarse["metadata"].get("arm_videos") and not a.video:  # Stage 1 ran per arm: verify per arm as well
+    if a.arm_video:
+        video = dict(x.split("=", 1) for x in a.arm_video)
+        context = {k: json.load(open(os.path.splitext(v)[0] + ".json"))["camera_context"] for k, v in video.items()}
+    elif coarse["metadata"].get("arm_videos") and not a.video:  # Stage 1 ran per arm: verify per arm as well
         video, context = coarse["metadata"]["arm_videos"], coarse["metadata"]["contexts"]
     else:
         video = a.video or coarse["metadata"]["video"]["path"]

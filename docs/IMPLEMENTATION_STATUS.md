@@ -367,3 +367,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   inputs + HDF5-only. Results table in the method doc section 8. Thresholds set on synthetic cases, checked on this one
   episode only; no other episode or task run yet.
 - Tests: 179 passed, 10 skipped (entryvla).
+
+## Qwen-only three-stage decomposition, 3 tasks (2026-10-23)
+- Pipeline `scripts/phase_split/run_decomposition.sh` (MODE=per_arm default): per-arm videos
+  (`scripts/robotwin/make_multiview_video.py --arm`, context from calibration) -> Stage 1 `coarse_v2_arm`
+  (`segment_video_per_arm`) -> replay -> Stage 2 `label_arm_multi` -> Stage 3 `verify_segments_vlm.py`
+  (`perception/segment_verify.py`: describe, claim, false-claim controls) -> `annotation.json` with benchmark labels.
+- Stage 2 changes: several objects per arm, closed state from gripper events (wide objects), event-based gripper
+  evidence, object-aware spans/end states, alignment by min-cost assignment (order DP swapped simultaneous arms),
+  side words dropped from actor tokens, place may end on a target. Replay: unique actor ids + render colours.
+- Episode 0 of hanging_mug / blocks_ranking_rgb / place_dual_shoes, Qwen3.8-27B (GPU 1, server stopped after):
+  results table in docs/event_base_segment.md 11.5 (Stage 3 verified 4/14 physically grounded steps, rejected 8/8
+  Stage-1-only steps, accepted 0/33 false controls). Outputs under data/entry_process/robotwin_{views,states,coarse,fine}
+  on the server; final verification in `<fine>/qwen38_27b_v2arm/verify_wrist/`.
+- Tests: 188 passed, 10 skipped (entryvla).

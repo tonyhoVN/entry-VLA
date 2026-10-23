@@ -310,8 +310,8 @@ The right arm follows the same steps:
 
 ## 4. Refining Stage 1
 
-Stage 1 order is more reliable than its times or arms. Refinement is an order-preserving alignment, solved by
-dynamic programming over coarse actions × candidate spans.
+Refinement is a minimum-cost one-to-one assignment of Stage 1 actions to candidate event spans (Hungarian method,
+`scipy.optimize.linear_sum_assignment`). Each coarse action takes at most one span, or is skipped.
 
 - **Candidate spans** per action type, on any arm:
   - `pick_up` = grasp…lift;
@@ -319,20 +319,20 @@ dynamic programming over coarse actions × candidate spans.
   - `lift`;
   - `push`-like = the contact interval;
   - `rotate` = held frames inside a rotation episode, i.e. sustained rotation with net change ≥ `rot_net` (15°).
-- **Order and reuse.** Spans are ordered by midpoint, so nested spans such as a rotation inside a transport keep
-  their place. Each span is used at most once.
+- **Reuse and order.** Each span is used at most once. Order is not enforced: time distance already encodes it,
+  and an order constraint (the first version, a monotone dynamic programme over midpoints) swapped the arms of
+  simultaneous actions, because two concurrent spans have an arbitrary order (place_dual_shoes). Same-arm order
+  inversions are reported (`order_inversion_with`).
 - **Costs, in frames:**
   - mean boundary distance to the coarse interval;
   - + `arm_cost` (60) for another arm than stated;
-  - + `type_cost` (60) for a `place` ending on a target, or a `hang` / `insert` ending on the support;
+  - + `type_cost` (60) for a `hang` / `insert` ending on the support (a `place` may end on a target, e.g. in a box);
   - skipping a coarse action costs max(`skip_cost`, T/2) and leaves it `unverified` with its coarse times.
-- **Recurrence.**
-  - Notation: coarse actions a_1 … a_n in Stage 1 order; candidate spans σ_1 … σ_m sorted by midpoint.
-  - D[i][j] = least cost with the first i actions decided and spans < j consumed. D[0][0] = 0.
-  - Skip: D[i+1][j] ← D[i][j] + skip.
-  - Match: D[i+1][k+1] ← D[i][j] + cost(a_i, σ_k) for every k ≥ j where σ_k is compatible with a_i's type.
-  - The answer is min_j D[n][j], traced back to the matches. Spans that no action takes stay available to the
-    unexplained list.
+- **Assignment.** The cost matrix is n coarse actions × (m spans + n skip columns). Incompatible pairs are
+  forbidden, and coarse action i's own skip column costs `skip`.
+- **Object cost.** + `object_cost` (60) when the Stage 1 object text maps to a different actor than the span's.
+  Side words (left / right) are excluded from actor tokens: in task attributes they name the object's kind
+  (left_shoe), while in VLM text they name a side.
 - **Coherence.** Adjacent same-arm actions share event boundaries (pick-up ends at the lift end, place starts at the
   next frame; test 5). Same-arm overlaps are kept and reported.
 - **Concurrent arms.** Arms are labelled independently; concurrent manipulation is listed as cooperative overlap and
@@ -543,3 +543,34 @@ same camera context as Stage 1. Greedy decoding.
 
 `annotation.json` also carries the Stage 1 timeline and discrepancies, and the Stage 2 segments, entries and
 cooperative overlaps.
+
+### 11.5 Results: one episode per task (Qwen3.8-27B, 2026-10-23)
+
+Configuration: per-arm Stage 1 (`coarse_v2_arm`, HEAD + WRIST, 3 fps), Stage 2 on replay signals, and Stage 3 on
+wrist-only clips. Stage 3 used padding by action group, the wrist-motion hint, and object names without side words.
+Episode 0 of each task; one run each, no repeats.
+
+| | hanging_mug | blocks_ranking_rgb | place_dual_shoes |
+|---|---|---|---|
+| Stage 1 actions | 3 | 12 (6 invented for the idle left arm) | 6 (2 not in the replay) |
+| Stage 2 refined (arm-corrected) | 3 (1) | 6 (0) | 4 (0) |
+| Stage 2 unverified / unexplained | 0 / 1 (right carry-and-hang) | 6 / 0 | 2 / 0 |
+| Stage 3 verified, of physically grounded items | 2 / 4 | 0 / 6 | 2 / 4 |
+| Stage 3 rejected, of Stage 1-only items | — | 6 / 6 | 2 / 2 |
+| False-claim controls accepted | 0 / 7 | 0 / 18 | 0 / 8 |
+| Benchmark labels | 1 accepted, 1 added, 2 review | 6 review, 6 dropped | 2 accepted, 2 review, 2 dropped |
+
+**Reading:**
+- **Stage 3 is precise but misses most true steps.** Nothing it verified lacks physical support, and none of the 33
+  false controls was accepted. But it confirmed only 4 of the 14 physically grounded steps: every pick-up was
+  rejected, and all six block steps.
+- **Rejection reasons are timing and object errors**, such as "already held at the start" or "the green block, not
+  the red". Arm identity no longer causes rejections.
+- **Stage 1 per-arm queries** still attribute the other arm's visible actions to the queried arm when the HEAD view
+  is included (blocks: six invented left-arm steps). Stage 2 leaves these unverified, and Stage 3 drops them.
+
+**Earlier configurations** on the same episodes:
+- 3-panel video with `coarse_v2`: Stage 1 named the wrong arm, and Stage 3 rejected 16 of 16 items.
+- Per-arm HEAD + WRIST verification with ±0.5 s clips: 2 of 14 grounded steps verified.
+
+Pixel motion energy confirmed the camera layout, so the arm errors were the model's.

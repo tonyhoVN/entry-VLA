@@ -578,10 +578,8 @@ def match_object(text: Optional[str], actor_tokens: Dict[str, set]) -> Optional[
 def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmResult],
                   frame_of: Any = None, params: Optional[EventParams] = None,
                   actor_tokens: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
-    """Align Stage 1 actions (in their chronological order) to event spans of compatible type, any arm.
-
-    Order-preserving alignment (dynamic programming): spans are ordered by midpoint, each used at most once, and the
-    k-th coarse action can only take a span after the one taken by the (k-1)-th. Costs, in frames: mean boundary
+    """Align Stage 1 actions to event spans of compatible type, any arm: minimum-cost one-to-one assignment, each
+    span used at most once, each coarse action matched or skipped. Costs, in frames: mean boundary
     distance to the coarse interval, + arm_cost when the arm differs from the stated one, + type_cost when a
     place/hang ends in the contradicting object state, + object_cost when the Stage 1 object maps (``actor_tokens``)
     to another actor than the span's; skipping a coarse action costs max(skip_cost, T/2) and leaves it
@@ -616,35 +614,30 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
             (abs(sp["s"] - r["coarse_start_frame"]) + abs(sp["e"] - r["coarse_end_frame"])) / 2
         if r["coarse_arm"] in arms and sp["arm"] != r["coarse_arm"]:
             c += p.arm_cost
-        if (r["action"] == "place" and sp["end_state"] == "on_target") or \
-                (r["action"] in ("hang", "insert") and sp["end_state"] == "supported"):
+        if r["action"] in ("hang", "insert") and sp["end_state"] == "supported":  # a place may end in a container
             c += p.type_cost
         if r["coarse_object_actor"] is not None and sp["object"] is not None and r["coarse_object_actor"] != sp["object"]:
             c += p.object_cost
         return c
 
+    # minimum-cost one-to-one assignment with a skip option per coarse action (Hungarian method). Time distance
+    # already encodes order; an explicit order constraint mis-assigns simultaneous actions of two arms, whose span
+    # order is arbitrary. Order inversions are reported instead.
+    from scipy.optimize import linear_sum_assignment
     n, m = len(recs), len(order)
-    INF = float("inf")
-    # D[i][j]: best cost with the first i coarse actions placed and spans < j still... j = index after last used span
-    D = [[INF] * (m + 1) for _ in range(n + 1)]
-    back = [[None] * (m + 1) for _ in range(n + 1)]
-    D[0][0] = 0.0
-    for i in range(n):
-        for j in range(m + 1):
-            if D[i][j] == INF:
-                continue
-            if D[i][j] + skip < D[i + 1][j]:                       # leave coarse i unmatched
-                D[i + 1][j], back[i + 1][j] = D[i][j] + skip, (j, None)
-            for k in range(j, m):                                   # match coarse i to span k (spans j..k-1 unused)
-                c = cost(recs[i], order[k])
-                if c is not None and D[i][j] + c < D[i + 1][k + 1]:
-                    D[i + 1][k + 1], back[i + 1][k + 1] = D[i][j] + c, (j, k)
-    j = int(np.argmin(D[n]))
+    BIG = 1e9
+    C = np.full((n, m + n), BIG)
+    for i, r in enumerate(recs):
+        for k, sp in enumerate(order):
+            c = cost(r, sp)
+            if c is not None:
+                C[i, k] = c
+        C[i, m + i] = skip
+    rows, cols = linear_sum_assignment(C) if n else ([], [])
     match = [None] * n
-    for i in range(n, 0, -1):
-        pj, k = back[i][j]
-        match[i - 1] = k
-        j = pj
+    for i, k in zip(rows, cols):
+        if k < m and C[i, k] < BIG:
+            match[i] = int(k)
     out = []
     for r, k in zip(recs, match):
         if r["action"] not in ACTION_SPANS and r["action"] != "rotate":
@@ -669,10 +662,15 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
                "confidence": round(float(np.mean([g["confidence"] for g in sp["sel"]])), 3)}
         if r["action"] in PLACE_LIKE:
             rec["end_object_state"] = sp["end_state"]
-            if (r["action"] == "place" and sp["end_state"] == "on_target") or \
-                    (r["action"] in ("hang", "insert") and sp["end_state"] == "supported"):
+            if r["action"] in ("hang", "insert") and sp["end_state"] == "supported":
                 rec["type_mismatch"] = True
         out.append(rec)
+    prev = None  # Stage 1 order vs matched order: inversions are reported, not forbidden
+    for r in out:
+        if r.get("status") in ("refined", "arm_corrected"):
+            if prev is not None and r["start_frame"] < prev["start_frame"] and r.get("arm") == prev.get("arm"):
+                r["order_inversion_with"] = prev["id"]
+            prev = r
     for arm in arms:  # coherence: same-arm overlaps are kept but reported
         mine = sorted([r for r in out if r.get("arm") == arm and r.get("status") in ("refined", "arm_corrected")],
                       key=lambda r: r["start_frame"])

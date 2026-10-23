@@ -74,10 +74,18 @@ def claim_text(arm: Optional[str], action: str, obj: str) -> str:
     return f"{who} {verb} the {obj}."
 
 
-def clip_window(times: np.ndarray, start: int, end: int, pad_s: float, max_frames: int) -> np.ndarray:
-    """Frame indices of [start, end] padded by pad_s seconds on the real timestamps, thinned uniformly (ends kept)."""
-    lo = int(np.searchsorted(times, times[start] - pad_s))
-    hi = int(np.searchsorted(times, times[min(end, len(times) - 1)] + pad_s, side="right")) - 1
+# seconds of video before / after a segment, by action group: a pick clip must show the empty gripper arriving, a
+# place clip the gripper leaving the released object (in a wrist view, an object between the open fingers still
+# looks held)
+PAD = {"pick": (1.5, 0.5), "place": (0.5, 1.5)}
+
+
+def clip_window(times: np.ndarray, start: int, end: int, pad_s, max_frames: int) -> np.ndarray:
+    """Frame indices of [start, end] padded on the real timestamps (pad_s = seconds, or (before, after)), thinned
+    uniformly with both ends kept."""
+    before, after = (pad_s, pad_s) if np.isscalar(pad_s) else pad_s
+    lo = int(np.searchsorted(times, times[start] - before))
+    hi = int(np.searchsorted(times, times[min(end, len(times) - 1)] + after, side="right")) - 1
     idx = np.arange(lo, hi + 1)
     if len(idx) > max_frames:
         idx = idx[np.unique(np.round(np.linspace(0, len(idx) - 1, max_frames)).astype(int))]
@@ -121,10 +129,11 @@ def _activity(js, arm) -> Optional[str]:
 
 
 def verify_items(items: Sequence[Dict[str, Any]], video, backend, context,
-                 pad_s: float = 0.5, max_frames: int = 12, max_side: Optional[int] = 960,
+                 pad_s=None, max_frames: int = 12, max_side: Optional[int] = 960,
                  actions: Sequence[str] = DEFAULT_ACTIONS, retries: int = 1) -> Dict[str, Any]:
     """items: {"id", "source", "arm", "action", "object", "start_frame", "end_frame", "other_arm_busy": bool}.
     ``video`` / ``context``: one path / text (shared multi-view video) or a dict per arm (per-arm mode).
+    ``pad_s``: None = PAD by action group, else seconds (or (before, after)) for every item.
     Returns {"items": [...], "summary": {...}} with every raw answer kept."""
     per_arm = isinstance(video, dict)
     infos = {k: probe_video(v) for k, v in (video.items() if per_arm else [(None, video)])}
@@ -133,7 +142,8 @@ def verify_items(items: Sequence[Dict[str, Any]], video, backend, context,
 
     def clip(view, it):
         info = infos[view]
-        idx = clip_window(info.timestamps, it["start_frame"], it["end_frame"], pad_s, max_frames)
+        pad = PAD.get(GROUP.get(it["action"], ""), (pad_s, pad_s)) if pad_s is None else pad_s
+        idx = clip_window(info.timestamps, it["start_frame"], it["end_frame"], pad, max_frames)
         return idx, read_frames(info, idx, max_side), info.timestamps[idx]
 
     for it in items:
@@ -194,5 +204,5 @@ def verify_items(items: Sequence[Dict[str, Any]], video, backend, context,
                "describe_agree": sum(r["describe_match"] is True for r in out),
                "describe_disagree": sum(r["describe_match"] is False for r in out)}
     return {"version": VERIFY_VERSION, "mode": "per_arm" if per_arm else "multiview", "items": out, "summary": summary,
-            "settings": {"pad_s": pad_s, "max_frames": max_frames, "max_side": max_side},
+            "settings": {"pad_s": pad_s if pad_s is not None else PAD, "max_frames": max_frames, "max_side": max_side},
             "prompts": {"describe": DESCRIBE_ARM_PROMPT if per_arm else DESCRIBE_PROMPT, "claim": CLAIM_PROMPT}}

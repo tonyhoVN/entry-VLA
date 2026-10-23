@@ -52,11 +52,12 @@ def main():
     ap.add_argument("--views", default="head,left_wrist,right_wrist")
     ap.add_argument("--arm", choices=["left", "right"], default=None,
                     help="per-arm video: head + this arm's wrist (overrides --views)")
+    ap.add_argument("--wrist-only", action="store_true", help="with --arm: only that arm's wrist camera")
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--height", type=int, default=240, help="panel height (px)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    views = ["head", f"{a.arm}_wrist"] if a.arm else a.views.split(",")
+    views = ([f"{a.arm}_wrist"] if a.wrist_only else ["head", f"{a.arm}_wrist"]) if a.arm else a.views.split(",")
     with h5py.File(a.hdf5, "r") as f:
         n = len(f["state/left_ee_poses"])
         if a.dry_run:
@@ -88,14 +89,20 @@ def main():
             w.write(frame)
         w.close()
 
+    if a.arm and a.wrist_only:
+        ctx = ["The video shows one camera, WRIST, mounted on the gripper of ONE robot arm: the arm you annotate. "
+               "The camera moves with that arm; its fingers are near the bottom of the image, and an object held "
+               "between them is held by that arm. While this arm holds and moves an object, the object stays still in the WRIST image and the background moves; "
+               "after it releases an object and moves away, the object shifts away from the fingers."]
     if a.arm:
         side = side_text(a.arm)
-        ctx = ["The video shows 2 camera panels side by side: HEAD (left panel), a fixed camera looking at the robot "
+        ctx = ctx if a.wrist_only else ["The video shows 2 camera panels side by side: HEAD (left panel), a fixed camera looking at the robot "
                "workspace, and WRIST (right panel), a camera mounted on the gripper of ONE robot arm: the arm you "
                "annotate. Each panel has its name in its top-left corner.",
                "The WRIST camera moves with that arm; its fingers are near the bottom of the WRIST panel, and an object "
-               "held between them is held by that arm."]
-        if side:
+               "held between them is held by that arm. While this arm holds and moves an object, the object stays still in the WRIST image and the background moves; "
+               "after it releases an object and moves away, the object shifts away from the fingers."]
+        if side and not a.wrist_only:
             ctx.append(f"In the HEAD image, the arm you annotate is on the {side} side. The robot has a second arm; "
                        "ignore what it does.")
         meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,

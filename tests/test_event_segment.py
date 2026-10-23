@@ -262,3 +262,16 @@ def test_wide_object_grasp_counts_as_closed():
     labs = [l for l in seq(res) if l != "idle"]
     assert labs == ["approach", "grasp", "lift", "transport", "place", "release", "retreat"], seq(res)
     assert next(g for g in res.segments if g["label"] == "transport")["confidence"] >= 0.7
+
+
+def test_simultaneous_two_arm_actions_keep_their_arms():
+    # both arms pick up their own object at the same time (place_dual_shoes): spans 30-49 on each arm
+    la, lo = pick_place()
+    ra, ro = pick_place(x0=0.4, start=1)
+    ra.arm, ro.name, lo.name = "right", "shoe_b", "shoe_a"
+    res = {"left": es.label_arm(la, lo), "right": es.label_arm(ra, ro)}
+    coarse = [{"id": "A1", "action": "pick_up", "active_arm": "right", "approx_start_frame": 25, "approx_end_frame": 50},
+              {"id": "A2", "action": "pick_up", "active_arm": "left", "approx_start_frame": 33, "approx_end_frame": 47}]
+    out = es.refine_coarse(coarse, res)
+    assert [(a["id"], a["status"], a["arm"]) for a in out["actions"]] == [("A1", "refined", "right"),
+                                                                        ("A2", "refined", "left")]

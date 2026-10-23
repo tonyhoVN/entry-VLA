@@ -68,12 +68,15 @@ COLORS = {"red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1), "yellow": (1,
           "purple": (0.5, 0, 1), "pink": (1, 0.4, 0.7), "cyan": (0, 1, 1), "black": (0, 0, 0)}
 
 
+SIDE_WORDS = ("left", "right")  # in task attributes (left_shoe) they mean the object's kind, in VLM text a side
+
+
 def actor_tokens(uid, info):
     """Descriptor words of one actor: task attribute / unique id / entity name parts, and its render colour name
     when the colour is clearly saturated (untextured primitives such as the RGB blocks)."""
     toks = set()
     for src in (uid, info.get("task_attribute") or "", info.get("entity_name") or ""):
-        toks |= {w for w in re.split(r"[^a-z]+", src.lower()) if len(w) > 1}
+        toks |= {w for w in re.split(r"[^a-z]+", src.lower()) if len(w) > 1 and w not in SIDE_WORDS}
     c = info.get("base_color")
     if c and max(c[:3]) - min(c[:3]) > 0.5:
         toks.add(min(COLORS, key=lambda k: sum((x - y) ** 2 for x, y in zip(c[:3], COLORS[k]))))
