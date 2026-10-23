@@ -385,6 +385,10 @@ def main():
         conn = Client(("localhost", a.port), authkey=a.authkey.encode())
         lat, ik_fail, queries = [], 0, 0
         n_wp, t_p2 = 0, time.time()
+        g0 = scene.get_observation()                 # measured TCP at the handoff: frame of entry-relative policies
+        gp0 = np.asarray(g0.gripper_pose, dtype=np.float64)
+        entry10 = np.concatenate([gp0[:3], rot6d_xvla(quat_xyzw_to_R(gp0[3:7])), [1.0 - float(g0.gripper_open)]])
+        rec["phase2_start_pose"] = entry10.tolist()
 
         def send_query():
             obs = scene.get_observation()
@@ -392,7 +396,7 @@ def main():
             left = np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [1.0 - float(obs.gripper_open)]])
             req = {"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
                    "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
-                   "instruction": instruction}
+                   "instruction": instruction, "entry_pose": entry10.astype(np.float32)}
             if a.send_wrist_depth:
                 req["wrist_depth"] = np.asarray(obs.perception_data["wrist_depth"], np.float32)
             conn.send(req)

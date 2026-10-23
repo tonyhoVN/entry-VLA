@@ -39,6 +39,9 @@ def main():
     ap.add_argument("--lora", action="store_true", help="checkpoint from a --lora training run")
     ap.add_argument("--depth", action="store_true", help="checkpoint from a --depth training run (wrist depth input)")
     ap.add_argument("--depth-adapter", action="store_true", help="checkpoint from a --depth-adapter run (wrist depth input)")
+    ap.add_argument("--pointcloud", action="store_true", help="checkpoint from a --pointcloud run (wrist depth 0.07-0.2 m)")
+    ap.add_argument("--entry-relative", action="store_true",
+                    help="checkpoint trained on entry-relative state/actions: uses the request's 'entry_pose' (TCP at handoff)")
     ap.add_argument("--depth-off", action="store_true", help="--depth-adapter ablation: ignore the depth input")
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
@@ -48,6 +51,7 @@ def main():
 
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
                                                                    depth_adapter=a.depth_adapter, depth_off=a.depth_off,
+                                                                   pointcloud=a.pointcloud,
                                                                    repo_id=a.repo_id))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
 
@@ -59,12 +63,13 @@ def main():
         return im
 
     def prep_depth(depth_m):
-        im = pi05_rlbench.wrist_depth_u8(depth_m)
+        im = pi05_rlbench.wrist_depth_u8(depth_m, *drange)
         if im.shape[0] != a.image_size:
             im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_NEAREST)
         return im
 
-    a.depth = a.depth or a.depth_adapter
+    a.depth = a.depth or a.depth_adapter or a.pointcloud
+    drange = (pi05_rlbench.PC_NEAR, pi05_rlbench.PC_FAR) if a.pointcloud else (pi05_rlbench.DEPTH_NEAR, pi05_rlbench.DEPTH_FAR)
     listener = Listener(("localhost", a.port), authkey=a.authkey.encode())
     print(f"pi0.5 server ready on localhost:{a.port} ({a.ckpt})", flush=True)
     while True:
@@ -81,14 +86,21 @@ def main():
                     return
                 t0 = time.time()
                 front, overhead, wrist = (prep(im) for im in req["images"])
-                inp = {"front": front, "overhead": overhead, "wrist": wrist,
-                       "state": np.asarray(req["proprio"], np.float32)[:10], "prompt": req["instruction"]}
+                state = np.asarray(req["proprio"], np.float32)[:10]
+                if a.entry_relative:
+                    if req.get("entry_pose") is None:
+                        raise RuntimeError("--entry-relative server needs 'entry_pose' in the request")
+                    entry = np.asarray(req["entry_pose"], np.float32)
+                    state = pi05_rlbench.to_entry_frame(entry, state)
+                inp = {"front": front, "overhead": overhead, "wrist": wrist, "state": state, "prompt": req["instruction"]}
                 if a.depth:
                     if req.get("wrist_depth") is None:
                         raise RuntimeError("--depth server needs 'wrist_depth' in the request (rollout --send-wrist-depth)")
                     inp["wrist_depth"] = prep_depth(req["wrist_depth"])
                 out = policy.infer(inp)
                 act = np.asarray(out["actions"], np.float32)[:, :10]
+                if a.entry_relative:
+                    act = pi05_rlbench.from_entry_frame(entry, act)              # back to world-frame targets
                 act = np.concatenate([act, np.zeros_like(act)], -1)      # X-VLA reply layout (left arm used)
                 conn.send({"actions": act, "latency_s": time.time() - t0})
         finally:

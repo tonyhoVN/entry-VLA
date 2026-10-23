@@ -25,6 +25,7 @@ FPS = 30
 CONFIG_NAME = "pi05_rlbench_manip"
 DEPTH_KEY = "left_wrist_0_depth"          # pi0.5 image slot of the wrist depth (model input name)
 DEPTH_NEAR, DEPTH_FAR = 0.05, 0.5         # metres; clip range of the wrist depth
+PC_NEAR, PC_FAR = 0.07, 0.20              # metres; wrist point-cloud range (pi0_depth.Pi0PointCloud)
 
 
 def wrist_depth_unit(depth_m, near=DEPTH_NEAR, far=DEPTH_FAR):
@@ -77,6 +78,46 @@ def slerp(Ra, Rb, w):
     return Ra @ _exp(w * _log(Ra.T @ Rb))
 
 
+def rot6d_xvla_to_R(v):
+    """Inverse of rot6d_xvla (columns 0, 1 of R from [R00, R01, R10, R11, R20, R21]; Gram-Schmidt)."""
+    v = np.asarray(v, np.float64)
+    a1, a2 = v[0:5:2], v[1:6:2]
+    b1 = a1 / max(np.linalg.norm(a1), 1e-8)
+    a2 = a2 - b1.dot(a2) * b1
+    b2 = a2 / max(np.linalg.norm(a2), 1e-8)
+    return np.stack([b1, b2, np.cross(b1, b2)], -1)
+
+
+# ---------------------------------------------------------------- entry-relative frame
+# Entry-relative policies (--entry-relative) see state and predict actions in the frame E of the TCP at the
+# planner -> VLA handoff (training: the first manipulation frame; rollout: the measured TCP when phase 2 starts):
+#   p_E = R_WE^T (p_W - p_WE),   R_E = R_WE^T R_W,   gripper unchanged.
+def to_entry_frame(entry10, poses10):
+    """(.., 10) world-frame poses [xyz, rot6d, grip] -> same layout in the entry frame."""
+    e = np.asarray(entry10, np.float64)
+    Re, pe = rot6d_xvla_to_R(e[3:9]), e[:3]
+    P = np.asarray(poses10, np.float64).reshape(-1, 10)
+    out = np.empty_like(P)
+    out[:, :3] = (P[:, :3] - pe) @ Re
+    for i, x in enumerate(P):
+        out[i, 3:9] = rot6d_xvla(Re.T @ rot6d_xvla_to_R(x[3:9]))
+    out[:, 9] = P[:, 9]
+    return out.reshape(np.shape(poses10)).astype(np.float32)
+
+
+def from_entry_frame(entry10, rel10):
+    """Inverse of to_entry_frame: entry-frame poses -> world frame."""
+    e = np.asarray(entry10, np.float64)
+    Re, pe = rot6d_xvla_to_R(e[3:9]), e[:3]
+    P = np.asarray(rel10, np.float64).reshape(-1, 10)
+    out = np.empty_like(P)
+    out[:, :3] = P[:, :3] @ Re.T + pe
+    for i, x in enumerate(P):
+        out[i, 3:9] = rot6d_xvla(Re @ rot6d_xvla_to_R(x[3:9]))
+    out[:, 9] = P[:, 9]
+    return out.reshape(np.shape(rel10)).astype(np.float32)
+
+
 # ---------------------------------------------------------------- openpi config
 # openpi is imported at module level so the transform classes are picklable for the data-loader workers
 # (spawn). HF_LEROBOT_HOME must be set before lerobot is imported: default <repo>/data/pi05, offline.
@@ -124,12 +165,12 @@ if HAVE_OPENPI:
 
     @dataclasses.dataclass(frozen=True)
     class WarmStartWeightLoader(weight_loaders.CheckpointWeightLoader):
-        """A trained checkpoint (e.g. an RGB LoRA run) as the init; LoRA and depth-adapter weights it lacks keep
-        their fresh init."""
+        """A checkpoint (pi05_base or a trained run) as the init; LoRA, depth-adapter and point-cloud-encoder
+        weights it lacks keep their fresh init."""
         def load(self, params):
             from openpi.shared import download
             loaded = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
-            return weight_loaders._merge_params(loaded, params, missing_regex=".*lora.*|.*depth_adapter.*")
+            return weight_loaders._merge_params(loaded, params, missing_regex=".*lora.*|.*depth_adapter.*|.*pc_encoder.*")
 
     @dataclasses.dataclass(frozen=True)
     class OffsetCosineSchedule(_opt.LRScheduleConfig):
@@ -175,7 +216,7 @@ if HAVE_OPENPI:
 def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
                       assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False, depth_adapter=False,
-                      depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None):
+                      depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None, pointcloud=False):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
@@ -185,8 +226,12 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # attention mask: depth tokens attend to the wrist RGB tokens (pi0_depth.Pi0DepthConfig; no new parameters)
     # depth_adapter: own depth encoder as a zero-gated residual on the wrist RGB tokens (pi0_depth.Pi0DepthAdapter)
     # init_ckpt: warm start from a trained checkpoint dir (<step>/), LR curve continued at step lr_offset
+    # pointcloud: wrist point-cloud tokens read only by the actions (pi0_depth.Pi0PointCloud), depth [0.07, 0.2] m
     cls, extra = pi0_config.Pi0Config, {}
-    if depth_adapter:
+    if pointcloud:
+        from pi0_depth import Pi0PointCloudConfig
+        cls = Pi0PointCloudConfig
+    elif depth_adapter:
         from pi0_depth import Pi0DepthAdapterConfig
         cls, extra = Pi0DepthAdapterConfig, {"depth_off": depth_off}
     elif depth:
@@ -194,7 +239,8 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
         cls = Pi0DepthConfig
     model = cls(pi05=True, action_horizon=action_horizon, discrete_state_input=True, **extra,
                 **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"} if lora else {}))
-    depth = depth or depth_adapter
+    depth = depth or depth_adapter or pointcloud
+    base = "gs://openpi-assets/checkpoints/pi05_base/params"
     kw = {}
     if checkpoint_base_dir:
         kw["checkpoint_base_dir"] = checkpoint_base_dir
@@ -207,7 +253,8 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
         freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
         data=RLBenchDataConfig(repo_id=repo_id, depth=depth, base_config=_cfg.DataConfig(prompt_from_task=True)),
         weight_loader=(WarmStartWeightLoader(os.path.join(os.path.abspath(init_ckpt), "params")) if init_ckpt else
-                       weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params")),
+                       WarmStartWeightLoader(base) if (pointcloud or depth_adapter) else
+                       weight_loaders.CheckpointWeightLoader(base)),
         lr_schedule=(OffsetCosineSchedule(warmup_steps=min(1000, (lr_decay_steps or steps) // 10), peak_lr=peak_lr,
                                           decay_steps=lr_decay_steps or lr_offset + steps, decay_lr=peak_lr / 10,
                                           offset=lr_offset) if init_ckpt else

@@ -47,3 +47,45 @@ def test_wrist_point_map_geometry():
     x256 = (111 + 0.5) * 256 / 224 - 0.5                           # column 111 in the 256 px intrinsics frame
     np.testing.assert_allclose(pm[0, 50, 111, 0], (x256 - WRIST_C_PX) / WRIST_F_PX * 0.275 / 0.5, rtol=1e-5)
     assert pm[0, 0, 0, 3] == -1 and pm[0, 5, 5, 3] == 1
+
+
+def _pose10(rng):
+    q = rng.normal(size=4)
+    R = pi05_rlbench.quat_xyzw_to_R(q)
+    return np.concatenate([rng.normal(size=3), pi05_rlbench.rot6d_xvla(R), [float(rng.random() > 0.5)]])
+
+
+def test_entry_frame_round_trip():
+    rng = np.random.default_rng(0)
+    entry = _pose10(rng)
+    poses = np.stack([_pose10(rng) for _ in range(5)])
+    rel = pi05_rlbench.to_entry_frame(entry, poses)
+    np.testing.assert_allclose(pi05_rlbench.from_entry_frame(entry, rel), poses, atol=1e-5)
+    e_rel = pi05_rlbench.to_entry_frame(entry, entry)                 # the entry itself -> identity pose
+    np.testing.assert_allclose(e_rel[:3], 0, atol=1e-6)
+    np.testing.assert_allclose(pi05_rlbench.rot6d_xvla_to_R(e_rel[3:9]), np.eye(3), atol=1e-6)
+    # relative pose is invariant to a rigid motion of entry + trajectory together
+    Rg = pi05_rlbench.quat_xyzw_to_R(rng.normal(size=4)); tg = rng.normal(size=3)
+    move = lambda P: np.concatenate([P[..., :3] @ Rg.T + tg,
+                                     np.stack([pi05_rlbench.rot6d_xvla(Rg @ pi05_rlbench.rot6d_xvla_to_R(x[3:9]))
+                                               for x in np.atleast_2d(P)]).reshape(P[..., 3:9].shape), P[..., 9:]], -1)
+    np.testing.assert_allclose(pi05_rlbench.to_entry_frame(move(entry), move(poses)), rel, atol=1e-5)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("openpi") is None, reason="openpi not installed")
+def test_pointcloud_mask_and_encoder():
+    import flax.nnx as nnx
+    import jax
+    import jax.numpy as jnp
+    from pi0_depth import SEG_OTHER, SEG_PC, SEG_WRIST, PointCloudEncoder, pc_prefix_mask
+
+    seg = jnp.array([SEG_OTHER, SEG_WRIST, SEG_PC, SEG_PC])
+    m = np.asarray(pc_prefix_mask(jnp.ones((1, 4, 4), bool), seg))[0]
+    np.testing.assert_array_equal(m, [[1, 1, 0, 0], [1, 1, 0, 0], [0, 0, 1, 1], [0, 0, 1, 1]])
+    enc = PointCloudEncoder(32, nnx.Rngs(0))
+    u = np.ones((2, 224, 224), np.float32)                             # all beyond PC_FAR -> no points
+    u[1, :28, :28] = 0.5                                               # sample 1: points in cell 0 only
+    tok = np.asarray(enc(jnp.asarray(np.repeat((u * 2 - 1)[..., None], 3, -1))))
+    assert tok.shape == (2, 64, 32) and np.isfinite(tok).all()
+    np.testing.assert_allclose(tok[0, 1:], tok[1, 1:], atol=1e-6)      # empty cells identical
+    assert np.abs(tok[0, 0] - tok[1, 0]).max() > 1e-4                  # occupied cell differs

@@ -10,6 +10,8 @@ to 30 Hz so that a pi0.5 chunk of 30 actions spans 1 s, exactly like X-VLA's 30 
   front / overhead / wrist  RGB of the latest 20 Hz frame at or before t_k (no future images)
 Position: linear interpolation; rotation: slerp; gripper: interpolated then binarised (>= 0.5 closed).
 No joint state is stored.
+--entry-relative: state and actions in the frame of the episode's first (entry) TCP pose instead of the world
+frame (pi05_rlbench.to_entry_frame); the policy server converts back with --entry-relative.
 --wrist-depth adds "wrist_depth": the cached wrist depth (scripts/pi05/cache_wrist_depth.py sidecar,
 clip [0.05, 0.5] m -> uint8) of the same source frame, replicated to 3 channels (for pi0_depth.Pi0Depth).
 
@@ -28,7 +30,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pi05_rlbench import CAMERAS, FPS, quat_xyzw_to_R, rot6d_xvla, slerp  # noqa: E402
+from pi05_rlbench import CAMERAS, DEPTH_FAR, DEPTH_NEAR, FPS, quat_xyzw_to_R, rot6d_xvla, slerp, to_entry_frame  # noqa: E402
 
 SRC_HZ = 20.0
 
@@ -60,6 +62,9 @@ def main():
     ap.add_argument("--image-size", type=int, default=256)
     ap.add_argument("--max-episodes", type=int, default=0, help="0 = all (small values for a smoke test)")
     ap.add_argument("--wrist-depth", action="store_true", help="add the wrist depth image (needs the depth sidecars)")
+    ap.add_argument("--depth-range", type=float, nargs=2, default=[DEPTH_NEAR, DEPTH_FAR], metavar=("NEAR", "FAR"),
+                    help="clip range of the depth sidecars to use (cache_wrist_depth.py --near/--far)")
+    ap.add_argument("--entry-relative", action="store_true", help="state/actions in the entry (first frame) TCP frame")
     ap.add_argument("--dry-run", action="store_true", help="list episodes and resampled lengths only")
     a = ap.parse_args()
     import cv2
@@ -71,7 +76,7 @@ def main():
     print(f"{len(files)} episodes from {a.meta}")
     if a.wrist_depth:
         from cache_wrist_depth import sidecar
-        missing = [p for p in files if not os.path.exists(sidecar(p))]
+        missing = [p for p in files if not os.path.exists(sidecar(p, *a.depth_range))]
         if missing:
             raise SystemExit(f"{len(missing)} wrist depth sidecars missing (run cache_wrist_depth.py), e.g. {missing[0]}")
     if a.dry_run:
@@ -102,11 +107,13 @@ def main():
             imgs = {c: [cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR) for b in f["images"][c]]
                     for c in CAMERAS}          # export keeps RGB order through the JPEG round trip
         if a.wrist_depth:
-            dep = np.load(sidecar(p))["depth_u8"]
+            dep = np.load(sidecar(p, *a.depth_range))["depth_u8"]
             if len(dep) != len(pos):
                 raise SystemExit(f"{p}: depth sidecar has {len(dep)} frames, hdf5 {len(pos)}")
             imgs["wrist_depth"] = [np.repeat(d[..., None], 3, axis=-1) for d in dep]
         poses, src = resample(pos, quat, grip_closed)
+        if a.entry_relative:
+            poses = to_entry_frame(poses[0], poses)
         for i in range(len(poses)):
             frame = {c: cv2.resize(imgs[c][src[i]], (S, S), interpolation=cv2.INTER_NEAREST if c == "wrist_depth"
                                    else cv2.INTER_AREA) if imgs[c][src[i]].shape[0] != S else imgs[c][src[i]] for c in cams}

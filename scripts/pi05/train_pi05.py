@@ -45,6 +45,8 @@ def main():
                     help="pi0_depth.Pi0Depth: + wrist depth image paired with the wrist RGB (dataset from --wrist-depth export)")
     ap.add_argument("--depth-adapter", action="store_true",
                     help="pi0_depth.Pi0DepthAdapter: own depth encoder, zero-gated residual on the wrist RGB tokens")
+    ap.add_argument("--pointcloud", action="store_true",
+                    help="pi0_depth.Pi0PointCloud: wrist point-cloud tokens (depth 0.07-0.2 m) read only by the actions")
     ap.add_argument("--init-ckpt", default=None,
                     help="warm start from this trained checkpoint step dir (e.g. .../lora_split/10000)")
     ap.add_argument("--lr-offset", type=int, default=0,
@@ -76,7 +78,7 @@ def main():
     pi05_rlbench.env_defaults(REPO)            # before any lerobot import
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
-        save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, depth_adapter=a.depth_adapter,
+        save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, depth_adapter=a.depth_adapter, pointcloud=a.pointcloud,
         init_ckpt=a.init_ckpt, lr_offset=a.lr_offset, lr_decay_steps=a.lr_decay_steps or None, wandb=not a.no_wandb,
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
