@@ -66,6 +66,7 @@ class EventParams:
     skip_cost: float = 150.0         # alignment cost (frames) of leaving a coarse action unmatched (>= T/2 used)
     arm_cost: float = 60.0           # alignment cost (frames) of moving a coarse action to another arm
     type_cost: float = 60.0          # ... of a place/hang whose end state contradicts the action
+    object_cost: float = 60.0        # ... of a span on another object than the Stage 1 object maps to
     grip_vel: float = 0.005          # per-frame aperture change that counts as closing / opening
     event_gap: int = 10              # a closing ending <= this many frames before contact belongs to the grasp
     grasp_zone: float = 0.05         # ... and only if the gripper is this close to the object when it starts (m)
@@ -216,13 +217,15 @@ def gripper_object_distance(gripper_points: Dict[str, np.ndarray], link_T: Dict[
 class ArmResult:
     arm: str
     t: np.ndarray
-    object: Optional[str]
+    object: Optional[str]                      # the target object when there is exactly one
     labels: List[str]
     segments: List[Dict[str, Any]]
     entries: List[Dict[str, Any]]
     signals: Dict[str, Any]
     sources: Dict[str, str]
-    masks: Dict[str, np.ndarray] = field(repr=False, default_factory=dict)
+    masks: Dict[str, np.ndarray] = field(repr=False, default_factory=dict)            # union over objects
+    owner: List[Optional[str]] = field(repr=False, default_factory=list)             # object of each frame
+    object_masks: Dict[str, Dict[str, np.ndarray]] = field(repr=False, default_factory=dict)
 
 
 def _contact_evidence(arm: ArmSignals, p: EventParams):
@@ -245,26 +248,19 @@ def _contact_evidence(arm: ArmSignals, p: EventParams):
     return prob, src, margin
 
 
-def label_arm(arm: ArmSignals, obj: Optional[ObjectSignals] = None, params: Optional[EventParams] = None) -> ArmResult:
-    p = params or EventParams()
+def _object_interactions(arm: ArmSignals, obj: Optional[ObjectSignals], p: EventParams, g: np.ndarray,
+                         closed: np.ndarray, on_object: np.ndarray, ev: Dict[str, List[Tuple[int, int]]]) -> Dict:
+    """Steps 1-5 of docs/event_base_segment.md for one arm and one object: evidence, states, and the labelled
+    interaction intervals [s0, e0] (grasp ... release, push, touch) with this object."""
     T = len(arm.t)
     w = p.window
     prob, csrc, cmargin = _contact_evidence(arm, p)
     contact = hysteresis(prob, p.contact_on, p.contact_off, p.persist_on, p.persist_off)
-    g = np.asarray(arm.aperture, float)
-    closed = hysteresis(1 - g, 1 - p.grip_closed, 1 - p.grip_open, 1, 1)
-    gsrc = "measured_gripper" if arm.gripper_source == "measured" else "commanded_gripper"
-    gmargin = np.clip(np.abs(2 * g - 1) * 2, 0, 1) * p.cap[gsrc]
-    on_object = (g > arm.closed_empty + p.empty_margin) if (arm.gripper_source == "measured"
-                                                            and arm.closed_empty is not None) else np.ones(T, bool)
     holding = contact & closed & on_object
-
-    # object kinematics: true pose if given, else the TCP as a proxy while held
     if obj is not None and obj.pos is not None:
         opos, osrc = np.asarray(obj.pos, float), "object_pose"
     else:
         opos, osrc = None, "no_object"
-    ocap = p.cap[osrc]
     moving = _window_change(opos, w) > p.move_eps if opos is not None else None
     rotating = rotation_episodes(np.asarray(obj.rot, float), p) if (obj is not None and obj.rot is not None) else None
     rigid = None
@@ -275,18 +271,14 @@ def label_arm(arm: ArmSignals, obj: Optional[ObjectSignals] = None, params: Opti
                if obj is not None and obj.support_contact is not None else None)
     target = (hysteresis(obj.target_contact, p.contact_on, p.contact_off, p.persist_on, p.persist_off)
               if obj is not None and obj.target_contact is not None else None)
-
-    labels = np.array(["unknown"] * T, dtype=object)
-    lift_proxy = False
-    ev = gripper_events(g, p.grip_vel, p.open_delta)
-    inter = np.zeros(T, bool)  # interaction frames: contact, extended by its own closing / opening
-    prev_end = -1
+    lab = np.array([None] * T, dtype=object)
+    intervals, prev_end = [], -1
     for c0, c1 in runs(contact):
         held = np.flatnonzero(holding[c0:c1 + 1]) + c0
         if len(held) == 0:  # contact without a closed grasp: non-prehensile
             mv = moving[c0:c1 + 1].any() if moving is not None else False
-            labels[c0:c1 + 1] = "push" if mv else "touch"
-            inter[c0:c1 + 1] = True
+            lab[c0:c1 + 1] = "push" if mv else "touch"
+            intervals.append({"s0": c0, "e0": c1, "priority": 0})
             prev_end = c1
             continue
         h0, h1 = int(held[0]), int(held[-1])
@@ -300,123 +292,182 @@ def label_arm(arm: ArmSignals, obj: Optional[ObjectSignals] = None, params: Opti
         # opening that ends the hold, possibly continuing after the fingers lose contact
         op = [(a_, b_) for a_, b_ in ev["opening"] if kmin < a_ <= c1 + p.event_gap]
         rel_on, e0 = (min(op[0][0], h1 + 1), max(c1, op[0][1])) if op else (h1 + 1, c1)
-        labels[s0:rel_on] = "grasp"
-        labels[rel_on:e0 + 1] = "release"
-        inter[s0:e0 + 1] = True
+        lab[s0:rel_on] = "grasp"
+        lab[rel_on:e0 + 1] = "release"
+        intervals.append({"s0": s0, "e0": e0, "priority": len(held)})
         prev_end = e0
         # vertical / transport structure of the held part
         z = opos[:, 2] if opos is not None else arm.ee_pos[:, 2]
-        lift_proxy |= opos is None
-        if support is not None:
-            off = ~support
-        else:
-            off = z > z[c0] + p.lift_dz
-        held_range = np.arange(c0, rel_on)
-        lo = [t for t in held_range if off[t] and holding[t]]
+        off = ~support if support is not None else z > z[c0] + p.lift_dz
+        lo = [t for t in range(c0, rel_on) if off[t] and holding[t]]
         if not lo:
             continue
         liftoff = lo[0]
         rise = np.flatnonzero(z[liftoff:rel_on] - z[c0] >= p.lift_height)
         lift_end = liftoff + int(rise[0]) if len(rise) else rel_on
-        final = (opos if opos is not None else arm.ee_pos)[rel_on - 1]
         pos_src = opos if opos is not None else arm.ee_pos
+        final = pos_src[rel_on - 1]
         near = np.linalg.norm(pos_src[lift_end:rel_on] - final, axis=1) <= p.place_radius
-        # place = the final stretch that stays near the release position
-        k = len(near)
+        k = len(near)  # place = the final stretch that stays near the release position
         while k > 0 and near[k - 1]:
             k -= 1
         place_start = lift_end + k
-        labels[liftoff:lift_end] = "lift"
-        labels[lift_end:place_start] = "transport"
-        labels[max(place_start, lift_end):rel_on] = "place"
+        lab[liftoff:lift_end] = "lift"
+        lab[lift_end:place_start] = "transport"
+        lab[max(place_start, lift_end):rel_on] = "place"
+    for iv in intervals:
+        iv["labels"] = lab[iv["s0"]:iv["e0"] + 1].copy()
+    masks = {"contact": contact, "holding": holding, "contact_prob": prob}
+    for k, v in (("object_moving", moving), ("object_rotating", rotating), ("object_supported", support),
+                 ("object_on_target", target), ("rigid", rigid)):
+        if v is not None:
+            masks[k] = v
+    return {"intervals": intervals, "masks": masks, "cmargin": cmargin, "csrc": csrc, "osrc": osrc,
+            "proxy": opos is None, "distance": arm.distance,
+            "available": {"distance": arm.distance is not None, "contact": arm.contact is not None,
+                          "object_pose": opos is not None, "object_rotation": rotating is not None,
+                          "support_contact": support is not None, "target_contact": target is not None,
+                          "relative_pose": rigid is not None}}
 
-    # free motion between interactions
+
+def label_arm(arm: ArmSignals, obj: Optional[ObjectSignals] = None, params: Optional[EventParams] = None) -> ArmResult:
+    """One target object: ``arm.distance`` / ``arm.contact`` refer to ``obj``."""
+    name = obj.name if obj is not None else "object"
+    res = label_arm_multi(arm, {name: (obj, arm.distance, arm.contact)}, params)
+    res.object = obj.name if obj is not None else None
+    return res
+
+
+def label_arm_multi(arm: ArmSignals, objects: Dict[str, Tuple[Optional[ObjectSignals], Optional[np.ndarray],
+                                                                  Optional[np.ndarray]]],
+                    params: Optional[EventParams] = None) -> ArmResult:
+    """Steps 1-8 for one arm against several candidate objects. ``objects[name] = (object signals, gripper-object
+    distance, gripper-object contact)``. Each object's interactions are found independently; where two overlap,
+    the one with more held frames wins (painted last). Free motion, confidence and entries use the merged result,
+    and every segment records its object (approach: the next one, retreat: the previous one)."""
+    from dataclasses import replace
+    p = params or EventParams()
+    T = len(arm.t)
+    w = p.window
+    g = np.asarray(arm.aperture, float)
+    gsrc = "measured_gripper" if arm.gripper_source == "measured" else "commanded_gripper"
+    ev = gripper_events(g, p.grip_vel, p.open_delta)
+    # closed: below the absolute threshold, or between a closing event and the next opening (fingers stopped by a
+    # wide object such as a block or a shoe never reach the threshold)
+    closed = hysteresis(1 - g, 1 - p.grip_closed, 1 - p.grip_open, 1, 1)
+    strength = np.clip(np.abs(2 * g - 1) * 2, 0, 1)
+    for a_, b_ in ev["closing"]:
+        nxt = min([o for o, _ in ev["opening"] if o > b_] + [T])
+        closed[b_:nxt] = True
+        strength[b_:nxt] = np.maximum(strength[b_:nxt], np.clip((g[max(a_ - 1, 0)] - g[b_]) / (2 * p.open_delta), 0, 1))
+    gmargin = strength * p.cap[gsrc]
+    on_object = (g > arm.closed_empty + p.empty_margin) if (arm.gripper_source == "measured"
+                                                            and arm.closed_empty is not None) else np.ones(T, bool)
+    per = {n: _object_interactions(replace(arm, distance=d, contact=c), o, p, g, closed, on_object, ev)
+           for n, (o, d, c) in objects.items()}
+
+    labels = np.array(["unknown"] * T, dtype=object)
+    owner: List[Optional[str]] = [None] * T
+    inter = np.zeros(T, bool)
+    for _, name, iv in sorted(((iv["priority"], n, iv) for n, r in per.items() for iv in r["intervals"]),
+                              key=lambda x: x[0]):
+        labels[iv["s0"]:iv["e0"] + 1] = iv["labels"]
+        owner[iv["s0"]:iv["e0"] + 1] = [name] * (iv["e0"] - iv["s0"] + 1)
+        inter[iv["s0"]:iv["e0"] + 1] = True
+    min_margin = np.min([r["cmargin"] for r in per.values()], axis=0)  # free frames: no contact with any object
+    cmargin = np.array([per[o]["cmargin"][t] if o is not None else min_margin[t] for t, o in enumerate(owner)])
+
+    # step 6: free motion between interactions
     ee_still = _window_change(arm.ee_pos, w) < p.idle_eps
-    d = arm.distance
-    free = [(s, e) for s, e in runs(~inter)]
-    for s, e in free:
-        prev_inter = s > 0
-        next_inter = e < T - 1
+    for s, e in runs(~inter):
+        prev_inter, next_inter = s > 0, e < T - 1
         seg = np.arange(s, e + 1)
         if prev_inter and next_inter:
-            if d is not None and np.isfinite(d[seg]).any():
-                split = s + int(np.nanargmax(d[seg]))  # farthest from the object
+            dp_, dn_ = per[owner[s - 1]]["distance"], per[owner[e + 1]]["distance"]
+            if dp_ is not None and dn_ is not None and np.isfinite(dp_[seg]).any() and np.isfinite(dn_[seg]).any():
+                far = np.fmin(dp_[seg], dn_[seg])  # farthest from both objects (the same one: its distance)
+                split = s + int(np.nanargmax(far))
             else:  # farthest from both contact positions
                 far = np.minimum(np.linalg.norm(arm.ee_pos[seg] - arm.ee_pos[s - 1], axis=1),
                                  np.linalg.norm(arm.ee_pos[seg] - arm.ee_pos[e + 1], axis=1))
                 split = s + int(np.argmax(far))
             labels[s:split] = "retreat"
             labels[split:e + 1] = "approach"
+            owner[s:split] = [owner[s - 1]] * (split - s)
+            owner[split:e + 1] = [owner[e + 1]] * (e + 1 - split)
         elif next_inter:
             labels[s:e + 1] = "approach"
+            owner[s:e + 1] = [owner[e + 1]] * (e + 1 - s)
         elif prev_inter:
             labels[s:e + 1] = "retreat"
+            owner[s:e + 1] = [owner[s - 1]] * (e + 1 - s)
         else:  # no interaction found at all: moving frames stay undecided (approach needs contact evidence)
             labels[s:e + 1] = "approach"
-        # still frames at the edges of free motion are idle
-        k = s
+        k = s  # still frames at the edges of free motion are idle
         while k <= e and ee_still[k] and labels[k] in ("approach", "idle") and not prev_inter:
-            labels[k] = "idle"
+            labels[k], owner[k] = "idle", None
             k += 1
         k = e
         while k >= s and ee_still[k] and labels[k] in ("retreat", "approach", "idle") and not next_inter:
-            labels[k] = "idle"
+            labels[k], owner[k] = "idle", None
             k -= 1
 
-    # confidence per segment; low confidence -> unknown
-    margin = {"contact": cmargin, "gripper": gmargin}
+    # step 7: confidence per segment; low confidence -> unknown
     need = {"approach": ("contact",), "retreat": ("contact",), "idle": (),
             "grasp": ("contact", "gripper"), "release": ("contact", "gripper"),
             "lift": ("contact", "gripper", "object"), "transport": ("contact", "gripper", "object"),
             "place": ("contact", "gripper", "object"), "push": ("contact", "object"), "touch": ("contact",)}
-    obj_cap = ocap if not lift_proxy else max(ocap, p.cap["ee_proxy"])
     segments = []
-    for lab, s, e in label_runs(list(labels)):
-        parts = [margin[k][s:e + 1].mean() for k in need.get(lab, ()) if k not in ("object", "gripper")]
+    runs_ = []
+    for t in range(T):  # segments: equal label and equal object
+        if runs_ and runs_[-1][0] == labels[t] and runs_[-1][1] == owner[t]:
+            runs_[-1][3] = t
+        else:
+            runs_.append([labels[t], owner[t], t, t])
+    for lab, ob, s, e in runs_:
+        r = per[ob] if ob is not None else None
+        parts = [cmargin[s:e + 1].mean()] if "contact" in need.get(lab, ()) else []
         if "gripper" in need.get(lab, ()):
-            if lab in ("grasp", "release"):  # the event itself: size of the closing / opening across the segment
-                lo_, hi_ = max(0, s - 1), min(T - 1, e + 1)
-                change = g[lo_] - g[e] if lab == "grasp" else g[hi_] - g[s]
-                parts.append(float(np.clip(change / 0.5, 0, 1)) * p.cap[gsrc])
+            if lab in ("grasp", "release"):  # the event itself: closing / opening runs that start in the segment
+                kind = "closing" if lab == "grasp" else "opening"
+                change = sum(abs(g[b_] - g[max(a_ - 1, 0)]) for a_, b_ in ev[kind] if s <= a_ <= e + 1)
+                parts.append(float(np.clip(change / (2 * p.open_delta), 0, 1)) * p.cap[gsrc])
             else:  # held: how clearly closed
                 parts.append(gmargin[s:e + 1].mean())
-        if "object" in need.get(lab, ()):
-            parts.append(obj_cap)
+        if "object" in need.get(lab, ()) and r is not None:
+            parts.append(max(p.cap[r["osrc"]], p.cap["ee_proxy"]) if r["proxy"] else p.cap[r["osrc"]])
         conf = float(min(parts)) if parts else 1.0
         final = lab if conf >= p.unknown_conf else "unknown"
-        ev = {"contact_source": csrc, "gripper_source": gsrc, "object_source": osrc if not lift_proxy else "ee_proxy"}
-        if rigid is not None and final in ("lift", "transport", "place"):
-            ev["rigid_fraction"] = round(float(rigid[s:e + 1].mean()), 3)
-        if rotating is not None and final in ("grasp", "lift", "transport", "place"):
-            ev["rotating_fraction"] = round(float(rotating[s:e + 1].mean()), 3)
-        segments.append({"label": final, "candidate": lab, "phase": PHASE[final], "start_frame": s, "end_frame": e,
-                         "start_time_s": float(arm.t[s]), "end_time_s": float(arm.t[e]),
-                         "confidence": round(conf, 3), "evidence": ev})
+        evd = {"contact_source": r["csrc"] if r else per[next(iter(per))]["csrc"], "gripper_source": gsrc,
+               "object_source": (("ee_proxy" if r["proxy"] else r["osrc"]) if r else None)}
+        if r is not None and "rigid" in r["masks"] and final in ("lift", "transport", "place"):
+            evd["rigid_fraction"] = round(float(r["masks"]["rigid"][s:e + 1].mean()), 3)
+        if r is not None and "object_rotating" in r["masks"] and final in ("grasp", "lift", "transport", "place"):
+            evd["rotating_fraction"] = round(float(r["masks"]["object_rotating"][s:e + 1].mean()), 3)
+        segments.append({"label": final, "candidate": lab, "phase": PHASE[final], "object": ob,
+                         "start_frame": s, "end_frame": e, "start_time_s": float(arm.t[s]),
+                         "end_time_s": float(arm.t[e]), "confidence": round(conf, 3), "evidence": evd})
         labels[s:e + 1] = final
-    # entries: onset of every manipulation run, pre_frames earlier, never inside the previous one
+    # step 8: entries: onset of every manipulation run, pre_frames earlier, never inside the previous one
     entries, prev_end = [], -1
     manip = np.array([PHASE.get(l) == "manipulation" for l in labels])
     for s, e in runs(manip):
-        entries.append({"manipulation_start_frame": s, "manipulation_end_frame": e,
-                        "entry_frame": max(prev_end + 1, s - p.pre_frames), "entry_time_s": float(arm.t[max(prev_end + 1, s - p.pre_frames)])})
+        ef = max(prev_end + 1, s - p.pre_frames)
+        entries.append({"manipulation_start_frame": s, "manipulation_end_frame": e, "object": owner[s],
+                        "entry_frame": ef, "entry_time_s": float(arm.t[ef])})
         prev_end = e
-    masks = {"contact": contact, "closed": closed, "holding": holding, "contact_prob": prob}
-    if moving is not None:
-        masks["object_moving"] = moving
-    if rotating is not None:
-        masks["object_rotating"] = rotating
-    if support is not None:
-        masks["object_supported"] = support
-    if target is not None:
-        masks["object_on_target"] = target
-    if rigid is not None:
-        masks["rigid"] = rigid
-    avail = {"distance": arm.distance is not None, "contact": arm.contact is not None,
-             "object_pose": opos is not None, "object_rotation": rotating is not None,
-             "support_contact": support is not None, "target_contact": target is not None,
-             "relative_pose": rigid is not None}
-    return ArmResult(arm.arm, np.asarray(arm.t, float), obj.name if obj is not None else None, list(labels), segments, entries,
-                     {"available": avail}, {"contact": csrc, "gripper": gsrc, "object": osrc}, masks)
+    probs = np.array([r["masks"]["contact_prob"] for r in per.values()])
+    masks = {"contact": np.any([r["masks"]["contact"] for r in per.values()], axis=0),
+             "closed": closed, "holding": np.any([r["masks"]["holding"] for r in per.values()], axis=0),
+             "contact_prob": np.where(np.isnan(probs).all(0), np.nan, np.nanmax(np.nan_to_num(probs, nan=-1), 0))}
+    if len(per) == 1:  # single object: its masks at top level as well
+        masks.update({k: v for k, v in next(iter(per.values()))["masks"].items() if k not in masks})
+    single = next(iter(per.values()))
+    return ArmResult(arm.arm, np.asarray(arm.t, float), next(iter(objects)) if len(objects) == 1 else None,
+                     list(labels), segments, entries,
+                     {"available": single["available"] if len(per) == 1 else {n: r["available"] for n, r in per.items()}},
+                     {"contact": single["csrc"], "gripper": gsrc, "object": single["osrc"]}, masks, owner,
+                     {n: r["masks"] for n, r in per.items()})
 
 
 def object_states(obj: ObjectSignals, params: Optional[EventParams] = None,
@@ -456,31 +507,35 @@ def object_states(obj: ObjectSignals, params: Optional[EventParams] = None,
 
 # ---------------------------------------------------------------------------------------------- coarse refinement
 
-def _spans(res: ArmResult, kind: str) -> List[Tuple[int, int, List[Dict]]]:
-    """Candidate (start, end, segments) spans for a Stage 1 action kind on one arm."""
+def _spans(res: ArmResult, kind: str) -> List[Tuple[int, int, List[Dict], Optional[str]]]:
+    """Candidate (start, end, segments, object) spans for a Stage 1 action kind on one arm. One interaction = a
+    maximal run of manipulation segments with the same object."""
     segs = res.segments
     if kind == "rotate":
-        rot = res.masks.get("object_rotating")
-        if rot is None:
-            return []
-        held = res.masks["holding"]
-        return [(s, e, [g for g in segs if g["end_frame"] >= s and g["start_frame"] <= e])
-                for s, e in runs(rot & held)]
+        out = []
+        for ob, m in res.object_masks.items():
+            if "object_rotating" not in m:
+                continue
+            for s_, e_ in runs(m["object_rotating"] & m["holding"]):
+                out.append((s_, e_, [g for g in segs if g["end_frame"] >= s_ and g["start_frame"] <= e_], ob))
+        return out
     if kind == "handover":
         return []
     first, last = ACTION_SPANS[kind]
-    out = []
-    # one interaction = maximal run of manipulation-phase segments
     groups, cur = [], []
     for g in segs:
-        if g["phase"] == "manipulation" or (g["label"] == "unknown" and g["candidate"] != "approach"
-                                            and PHASE.get(g["candidate"]) == "manipulation"):
+        manip = g["phase"] == "manipulation" or (g["label"] == "unknown" and PHASE.get(g["candidate"]) == "manipulation")
+        if manip and cur and g["object"] != cur[-1]["object"]:
+            groups.append(cur)
+            cur = []
+        if manip:
             cur.append(g)
         elif cur:
             groups.append(cur)
             cur = []
     if cur:
         groups.append(cur)
+    out = []
     for grp in groups:
         cands = [g["candidate"] for g in grp]
         if kind in PLACE_LIKE:
@@ -492,26 +547,44 @@ def _spans(res: ArmResult, kind: str) -> List[Tuple[int, int, List[Dict]]]:
         if starts and ends and ends[-1] >= starts[0]:
             i0, i1 = starts[0], ends[-1] if kind in PLACE_LIKE else max(e for e in ends if e >= starts[0])
             sel = grp[i0:i1 + 1]
-            out.append((sel[0]["start_frame"], sel[-1]["end_frame"], sel))
+            out.append((sel[0]["start_frame"], sel[-1]["end_frame"], sel, grp[0]["object"]))
     return out
 
 
-def _end_state(res: ArmResult, e: int, p: EventParams) -> str:
-    tgt, sup = res.masks.get("object_on_target"), res.masks.get("object_supported")
+def _end_state(res: ArmResult, e: int, p: EventParams, obj: Optional[str] = None) -> str:
+    m = res.object_masks.get(obj) if obj is not None else res.masks
+    m = m if m is not None else res.masks
+    tgt, sup = m.get("object_on_target"), m.get("object_supported")
     k = min(e + p.window + 1, len(res.labels) - 1)
     if tgt is not None and tgt[k] and not (sup is not None and sup[k]):
         return "on_target"
     return "supported" if sup is not None and sup[k] else "unknown"
 
 
+def match_object(text: Optional[str], actor_tokens: Dict[str, set]) -> Optional[str]:
+    """Actor whose descriptor tokens (attribute / entity name parts, colour) overlap a Stage 1 object description
+    most; None when nothing overlaps or the best overlap is tied (e.g. "shoe" vs left_shoe / right_shoe)."""
+    if not text or not actor_tokens:
+        return None
+    import re as _re
+    words = set(_re.findall(r"[a-z]+", text.lower()))
+    words |= {w[:-1] for w in words if w.endswith("s")}
+    scores = sorted(((len(words & toks), name) for name, toks in actor_tokens.items()), reverse=True)
+    if not scores or scores[0][0] == 0 or (len(scores) > 1 and scores[1][0] == scores[0][0]):
+        return None
+    return scores[0][1]
+
+
 def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmResult],
-                  frame_of: Any = None, params: Optional[EventParams] = None) -> Dict[str, Any]:
+                  frame_of: Any = None, params: Optional[EventParams] = None,
+                  actor_tokens: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
     """Align Stage 1 actions (in their chronological order) to event spans of compatible type, any arm.
 
     Order-preserving alignment (dynamic programming): spans are ordered by midpoint, each used at most once, and the
     k-th coarse action can only take a span after the one taken by the (k-1)-th. Costs, in frames: mean boundary
     distance to the coarse interval, + arm_cost when the arm differs from the stated one, + type_cost when a
-    place/hang ends in the contradicting object state; skipping a coarse action costs max(skip_cost, T/2) and leaves it
+    place/hang ends in the contradicting object state, + object_cost when the Stage 1 object maps (``actor_tokens``)
+    to another actor than the span's; skipping a coarse action costs max(skip_cost, T/2) and leaves it
     'unverified' with its coarse times. ``coarse_actions`` use approx_start_frame / approx_end_frame on the data frame
     index (``frame_of`` maps Stage 1 frames when they differ).
     Returns {"actions": [...], "unexplained": [...], "cooperative": [...]}."""
@@ -523,9 +596,9 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
     spans = {}  # (arm, s, e) -> {"arm", "s", "e", "sel", "kinds"}
     for arm, res in arms.items():
         for kind in kinds:
-            for s_, e_, sel in _spans(res, kind):
-                sp = spans.setdefault((arm, s_, e_), {"arm": arm, "s": s_, "e": e_, "sel": sel, "kinds": set(),
-                                                      "end_state": _end_state(res, e_, p)})
+            for s_, e_, sel, ob in _spans(res, kind):
+                sp = spans.setdefault((arm, s_, e_, ob), {"arm": arm, "s": s_, "e": e_, "sel": sel, "kinds": set(),
+                                                          "object": ob, "end_state": _end_state(res, e_, p, ob)})
                 sp["kinds"].add(kind)
     order = sorted(spans.values(), key=lambda x: (x["s"] + x["e"]) / 2)
     recs = []
@@ -533,7 +606,8 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
         cs = None if a.get("approx_start_frame") is None else int(fmap(a["approx_start_frame"]))
         ce = None if a.get("approx_end_frame") is None else int(fmap(a["approx_end_frame"]))
         recs.append({"id": a["id"], "action": a["action"], "coarse_arm": a.get("active_arm"),
-                     "object": a.get("manipulated_object"), "coarse_start_frame": cs, "coarse_end_frame": ce})
+                     "object": a.get("manipulated_object"), "coarse_start_frame": cs, "coarse_end_frame": ce,
+                     "coarse_object_actor": match_object(a.get("manipulated_object"), actor_tokens or {})})
 
     def cost(r, sp):
         if r["action"] not in sp["kinds"]:
@@ -545,6 +619,8 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
         if (r["action"] == "place" and sp["end_state"] == "on_target") or \
                 (r["action"] in ("hang", "insert") and sp["end_state"] == "supported"):
             c += p.type_cost
+        if r["coarse_object_actor"] is not None and sp["object"] is not None and r["coarse_object_actor"] != sp["object"]:
+            c += p.object_cost
         return c
 
     n, m = len(recs), len(order)
@@ -588,7 +664,8 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
                "start_shift_frames": None if shift is None else s_ - r["coarse_start_frame"],
                "end_shift_frames": None if shift is None else e_ - r["coarse_end_frame"],
                "time_agreement": None if shift is None else round(max(0.0, 1 - shift / skip), 3),
-               "primitives": [g["label"] for g in sp["sel"]],
+               "primitives": [g["label"] for g in sp["sel"]], "matched_object": sp["object"],
+               "object_mismatch": bool(r["coarse_object_actor"] and sp["object"] and r["coarse_object_actor"] != sp["object"]),
                "confidence": round(float(np.mean([g["confidence"] for g in sp["sel"]])), 3)}
         if r["action"] in PLACE_LIKE:
             rec["end_object_state"] = sp["end_state"]
@@ -610,7 +687,8 @@ def refine_coarse(coarse_actions: Sequence[Dict[str, Any]], arms: Dict[str, ArmR
                 cov[r["start_frame"]:r["end_frame"] + 1] = True
         for g in res.segments:
             if g["phase"] == "manipulation" and not cov[g["start_frame"]:g["end_frame"] + 1].any():
-                unexplained.append({"arm": arm, **{k: g[k] for k in ("label", "start_frame", "end_frame", "confidence")}})
+                unexplained.append({"arm": arm, **{k: g[k] for k in ("label", "object", "start_frame", "end_frame",
+                                                                     "confidence")}})
     return {"actions": out, "unexplained": unexplained, "cooperative": cooperative_overlaps(arms)}
 
 
@@ -627,7 +705,8 @@ def cooperative_overlaps(arms: Dict[str, ArmResult]) -> List[Dict[str, Any]]:
             both = np.array([PHASE.get(a.labels[t]) == "manipulation" and PHASE.get(b.labels[t]) == "manipulation"
                              for t in range(T)])
             for s, e in runs(both):
-                same = a.object is not None and a.object == b.object
+                same = any(a.owner[t] is not None and a.owner[t] == b.owner[t] for t in range(s, e + 1)) \
+                    if a.owner and b.owner else (a.object is not None and a.object == b.object)
                 out.append({"arms": [a.arm, b.arm], "start_frame": s, "end_frame": e, "same_object": same,
                             "labels": {a.arm: sorted(set(a.labels[s:e + 1])), b.arm: sorted(set(b.labels[s:e + 1]))}})
     return out

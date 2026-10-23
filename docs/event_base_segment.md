@@ -231,7 +231,7 @@ needs:
 |---|---|
 | idle | none (confidence 1) |
 | approach, retreat, touch | contact: mean of m_c over the segment |
-| grasp, release | contact; gripper = clip(Δg / 0.5, 0, 1) × cap(gripper), where Δg is the closing g(s−1) − g(e) for grasp and the opening g(e+1) − g(s) for release |
+| grasp, release | contact; gripper = clip(Δg / (2 · `open_delta`), 0, 1) × cap(gripper), where Δg is the total change of the closing (grasp) or opening (release) events that start inside the segment |
 | lift, transport, place | contact; gripper = mean of m_g; object = cap(object source) |
 | push | contact; object |
 

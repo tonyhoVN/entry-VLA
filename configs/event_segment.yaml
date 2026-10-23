@@ -6,7 +6,8 @@ robotwin:
   finger_max_opening_m: 0.04     # per finger (FR3 hand); aperture = sum of both fingers / (2 * this)
   closed_empty_aperture: 0.0     # normalised opening of an empty full closure
   support_actors: [table]
-  ignore_actors: [ground, wall]  # never targets; other non-object actors are attachment targets
+  ignore_actors: [ground, wall]  # never objects or targets
+  moving_actor_m: 0.01           # actors that move more than this are candidate objects; static ones are targets
   contact_impulse_eps: 1.0e-6    # N s; a PhysX contact pair counts when impulse > eps or separation <= sep_eps
   contact_separation_eps: 1.0e-3 # m
 params:                          # entry_vla.perception.event_segment.EventParams

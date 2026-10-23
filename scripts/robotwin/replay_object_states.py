@@ -105,6 +105,7 @@ class Recorder:
             self.finger_joints[arm] = (ent, [i for i, n in enumerate(names) if n.startswith(f"{arm}_") and "finger" in n],
                                        [n for n in names if n.startswith(f"{arm}_") and "finger" in n])
         self.actors = [a for a in env.scene.get_all_actors() if a.get_name()]
+        self.uid, self.actor_info = self._unique_names(env)
         self.robot_names = set(l.get_name() for e in ents.values() for l in e.get_links())
         self.geometry = {n: body_points(l, spacing, self.rng) for n, l in self.links.items()}
         for a in self.actors:
@@ -112,7 +113,7 @@ class Recorder:
                 continue
             comp = a.find_component_by_type(sapien.physx.PhysxRigidBaseComponent)
             if comp is not None:
-                self.geometry[a.get_name()] = body_points(comp, spacing, self.rng)
+                self.geometry[self.uid[a.per_scene_id]] = body_points(comp, spacing, self.rng)
         self.dt = float(env.scene.get_timestep())
         scene, rec = env.scene, self
         step = scene.step
@@ -125,6 +126,34 @@ class Recorder:
         except (AttributeError, TypeError) as e:
             raise RuntimeError("cannot wrap scene.step to count physics steps") from e
 
+    def _unique_names(self, env):
+        """Actor ids that stay unique when entity names repeat (three 'box', two '041_shoe'): the task attribute that
+        holds the actor (block1, left_shoe, ...), else the entity name, with '#k' for remaining duplicates. Also the
+        render base colour when the actor has one (diagnostic metadata for matching object descriptions)."""
+        attr = {}
+        for k, v in vars(env).items():
+            ent = getattr(v, "actor", None)
+            if ent is not None and hasattr(ent, "per_scene_id") and not k.startswith("_"):
+                attr.setdefault(ent.per_scene_id, k)
+        uid, info, seen = {}, {}, {}
+        for a in self.actors:
+            name = attr.get(a.per_scene_id) or a.get_name()
+            if name in seen:
+                seen[name] += 1
+                name = f"{name}#{seen[name]}"
+            else:
+                seen[name] = 0
+            uid[a.per_scene_id] = name
+            color = None
+            try:
+                import sapien
+                rb = a.find_component_by_type(sapien.render.RenderBodyComponent)
+                color = [round(float(c), 3) for c in rb.render_shapes[0].material.base_color]
+            except Exception:
+                pass
+            info[name] = {"entity_name": a.get_name(), "task_attribute": attr.get(a.per_scene_id), "base_color": color}
+        return uid, info
+
     def capture(self):
         env, robot = self.env, self.env.robot
         f = {"sim_step": self.steps, "arm_pose": {}, "tcp_pose": {}, "gripper_cmd": {}, "finger_qpos": {}}
@@ -135,10 +164,10 @@ class Recorder:
             ent, idx, _ = self.finger_joints[arm]
             f["finger_qpos"][arm] = [float(v) for v in np.asarray(ent.get_qpos())[idx]]
         f["link_pose"] = {n: pose7(l.get_pose()) for n, l in self.links.items()}
-        f["actor_pose"] = {a.get_name(): pose7(a.get_pose()) for a in self.actors}
+        f["actor_pose"] = {self.uid[a.per_scene_id]: pose7(a.get_pose()) for a in self.actors}
         contacts = []
         for c in env.scene.get_contacts():
-            n0, n1 = c.bodies[0].entity.name, c.bodies[1].entity.name
+            n0, n1 = (self.uid.get(b.entity.per_scene_id, b.entity.name) for b in c.bodies)
             if n0 in self.robot_names and n1 in self.robot_names:
                 continue
             pts = list(c.points)
@@ -162,7 +191,8 @@ class Recorder:
         np.savez_compressed(os.path.join(out, "states.npz"), **arr)
         with open(os.path.join(out, "states.json"), "w") as fh:
             json.dump({**meta, "num_frames": len(F), "timestep_s": self.dt, "quat_order": QUAT_ORDER,
-                       "gripper_links": sorted(self.links), "actors": [a.get_name() for a in self.actors],
+                       "gripper_links": sorted(self.links), "actors": [self.uid[a.per_scene_id] for a in self.actors],
+                       "actor_info": self.actor_info,
                        "finger_joints": {a: v[2] for a, v in self.finger_joints.items()},
                        "geometry_points": {n: len(p) for n, p in self.geometry.items()},
                        "contacts": [f["contacts"] for f in F]}, fh)

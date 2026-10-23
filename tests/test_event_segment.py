@@ -227,3 +227,38 @@ def test_moving_arm_without_contact_evidence_is_not_idle():
     moving = [g for g in res.segments if g["end_frame"] >= 10 and g["start_frame"] <= 99]
     assert moving and all(g["label"] == "unknown" for g in moving)
     assert res.segments[0]["label"] == "idle" and res.segments[0]["end_frame"] <= 9
+
+
+def test_one_arm_two_objects_in_sequence():
+    # like blocks_ranking: the right arm moves block A (frames 0-119) and then block B (120-239)
+    n = 250
+    a_arm, a_obj = pick_place(T=n)
+    b_arm, b_obj = pick_place(T=n, x0=0.4, start=120)
+    arm = es.ArmSignals("right", a_arm.t, np.where((np.arange(n) < 120)[:, None], a_arm.ee_pos, b_arm.ee_pos),
+                        np.minimum(a_arm.aperture, b_arm.aperture), "measured", 0.0, None, None, "sim_contact",
+                        a_arm.ee_rot)
+    a_obj.name, b_obj.name = "block1", "block2"
+    res = es.label_arm_multi(arm, {"block1": (a_obj, a_arm.distance, a_arm.contact),
+                                   "block2": (b_obj, b_arm.distance, b_arm.contact)})
+    grasps = [(g["object"], g["start_frame"]) for g in res.segments if g["label"] == "grasp"]
+    assert grasps == [("block1", 30), ("block2", 150)]
+    assert [e["object"] for e in res.entries] == ["block1", "block2"]
+    toks = {"block1": {"block", "red"}, "block2": {"block", "green"}}
+    assert es.match_object("the red block", toks) == "block1" and es.match_object("block", toks) is None
+    coarse = [{"id": "A1", "action": "pick_up", "active_arm": "right", "manipulated_object": "green block",
+               "approx_start_frame": 140, "approx_end_frame": 170}]
+    out = es.refine_coarse(coarse, {"right": res}, actor_tokens=toks)
+    a = out["actions"][0]
+    assert a["matched_object"] == "block2" and a["start_frame"] == 150 and not a["object_mismatch"]
+    un = {(u["object"], u["label"]) for u in out["unexplained"]}
+    assert ("block1", "grasp") in un and ("block2", "transport") in un and ("block2", "grasp") not in un
+
+
+def test_wide_object_grasp_counts_as_closed():
+    # a block or shoe stops the fingers at 60 % opening: never below the absolute closed threshold
+    arm, obj = pick_place()
+    arm.aperture = np.where((np.arange(T) >= 30) & (np.arange(T) < 95), np.maximum(arm.aperture, 0.6), arm.aperture)
+    res = es.label_arm(arm, obj)
+    labs = [l for l in seq(res) if l != "idle"]
+    assert labs == ["approach", "grasp", "lift", "transport", "place", "release", "retreat"], seq(res)
+    assert next(g for g in res.segments if g["label"] == "transport")["confidence"] >= 0.7

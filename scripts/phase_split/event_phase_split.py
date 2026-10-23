@@ -23,8 +23,8 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
-from collections import Counter
 
 import numpy as np
 
@@ -64,35 +64,66 @@ def contact_flags(contacts, a_names, b_names, imp_eps, sep_eps):
     return out
 
 
-def signals_from_states(d, cfg, object_name):
+COLORS = {"red": (1, 0, 0), "green": (0, 1, 0), "blue": (0, 0, 1), "yellow": (1, 1, 0), "orange": (1, 0.5, 0),
+          "purple": (0.5, 0, 1), "pink": (1, 0.4, 0.7), "cyan": (0, 1, 1), "black": (0, 0, 0)}
+
+
+def actor_tokens(uid, info):
+    """Descriptor words of one actor: task attribute / unique id / entity name parts, and its render colour name
+    when the colour is clearly saturated (untextured primitives such as the RGB blocks)."""
+    toks = set()
+    for src in (uid, info.get("task_attribute") or "", info.get("entity_name") or ""):
+        toks |= {w for w in re.split(r"[^a-z]+", src.lower()) if len(w) > 1}
+    c = info.get("base_color")
+    if c and max(c[:3]) - min(c[:3]) > 0.5:
+        toks.add(min(COLORS, key=lambda k: sum((x - y) ** 2 for x, y in zip(c[:3], COLORS[k]))))
+    return toks
+
+
+def signals_from_states(d, cfg, object_name=None):
+    """Per arm: base ArmSignals and, for every candidate object, (ObjectSignals, distance, contact).
+    Candidates = actors that move during the episode (or --object); static non-support actors are targets."""
     S = np.load(os.path.join(d, "states.npz"))
     J = json.load(open(os.path.join(d, "states.json")))
     rc = cfg["robotwin"]
     actors = J["actors"]
-    obj = pick_actor(actors, object_name)
-    support = [a for a in actors if a in rc["support_actors"]]
-    targets = [a for a in actors if a not in support + rc["ignore_actors"] + [obj]]
+    info = J.get("actor_info", {a: {"entity_name": a} for a in actors})
+    ent = {a: info.get(a, {}).get("entity_name", a) for a in actors}
+    support = [a for a in actors if a in rc["support_actors"] or ent[a] in rc["support_actors"]]
+    ignore = [a for a in actors if a in rc["ignore_actors"] or ent[a] in rc["ignore_actors"]]
+    pos = {a: S[f"actor_pose/{a}"][:, :3] for a in actors}
+    moved = [a for a in actors if a not in support + ignore
+             and np.linalg.norm(pos[a] - pos[a][0], axis=1).max() > rc["moving_actor_m"]]
+    cands = [pick_actor(actors, object_name)] if object_name else moved
+    if not cands:
+        raise SystemExit(f"no moving actor among {actors}")
     t = S["sim_time_s"]
-    oT = to_T(S[f"actor_pose/{obj}"])
     contacts = J["contacts"]
     imp, sep = rc["contact_impulse_eps"], rc["contact_separation_eps"]
-    arms = {}
+    objs = {}
+    for o in cands:
+        oT = to_T(S[f"actor_pose/{o}"])
+        targets = [a for a in actors if a not in support + ignore + moved + [o]]
+        objs[o] = (oT, es.ObjectSignals(o, oT[:, :3, 3], oT[:, :3, :3],
+                                        contact_flags(contacts, {o}, set(support), imp, sep) if support else None,
+                                        contact_flags(contacts, {o}, set(targets), imp, sep) if targets else None))
+    arms, per_arm = {}, {}
     for arm in ARMS:
         links = rc["gripper_links"][arm]
         tcp = to_T(S[f"tcp_pose/{arm}"])
-        dist = es.gripper_object_distance({n: S[f"geometry/{n}"] for n in links},
-                                          {n: to_T(S[f"link_pose/{n}"]) for n in links},
-                                          S[f"geometry/{obj}"], oT)
         ap = S[f"finger_qpos/{arm}"].sum(1) / (2 * rc["finger_max_opening_m"])
         arms[arm] = es.ArmSignals(arm, t, tcp[:, :3, 3], np.clip(ap, 0, 1), "measured", rc["closed_empty_aperture"],
-                                  dist, contact_flags(contacts, set(links), {obj}, imp, sep), "sim_contact",
-                                  tcp[:, :3, :3])
-    ob = es.ObjectSignals(obj, oT[:, :3, 3], oT[:, :3, :3],
-                          contact_flags(contacts, {obj}, set(support), imp, sep) if support else None,
-                          contact_flags(contacts, {obj}, set(targets), imp, sep) if targets else None)
-    meta = {"source": "replay_states", "states": os.path.abspath(d), "object": obj, "support": support,
-            "targets": targets, "time": "sim time (s)", "replay_success": J.get("success"), "seed": J.get("seed")}
-    return arms, ob, meta
+                                  None, None, "sim_contact", tcp[:, :3, :3])
+        gp = {n: S[f"geometry/{n}"] for n in links}
+        lT = {n: to_T(S[f"link_pose/{n}"]) for n in links}
+        per_arm[arm] = {o: (ob, es.gripper_object_distance(gp, lT, S[f"geometry/{o}"], oT),
+                            contact_flags(contacts, set(links), {o}, imp, sep)) for o, (oT, ob) in objs.items()}
+    tokens = {a: actor_tokens(a, info.get(a, {})) for a in cands}
+    meta = {"source": "replay_states", "states": os.path.abspath(d), "objects": cands, "support": support,
+            "targets": sorted({a for a in actors if a not in support + ignore + moved}),
+            "object_tokens": {k: sorted(v) for k, v in tokens.items()}, "time": "sim time (s)",
+            "replay_success": J.get("success"), "seed": J.get("seed")}
+    return arms, per_arm, meta, tokens
 
 
 def signals_from_hdf5(path, object_name):
@@ -106,45 +137,46 @@ def signals_from_hdf5(path, object_name):
             arms[arm] = es.ArmSignals(arm, np.arange(n, dtype=float), T[:, :3, 3],
                                       np.clip(f[f"state/{arm}_ee_joint_states"][:, 0], 0, 1), "commanded", None,
                                       None, None, "estimated_contact", T[:, :3, :3])
-    meta = {"source": "hdf5_only", "hdf5": os.path.abspath(path), "object": object_name,
+    meta = {"source": "hdf5_only", "hdf5": os.path.abspath(path), "objects": [object_name or "object"],
             "time": "frame index (sim time not recorded in the HDF5)"}
-    return arms, es.ObjectSignals(object_name or "object"), meta
+    per_arm = {arm: {object_name or "object": (None, None, None)} for arm in ARMS}
+    return arms, per_arm, meta, {}
 
 
-def plot(path, arms, results, refined, video_t):
+def plot(path, arms, per_arm, results, refined):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     colors = {"idle": "#d9d9d6", "approach": "#9ec5e8", "grasp": "#eb6834", "lift": "#f2a65a", "transport": "#e3c567",
               "place": "#7cb87c", "release": "#b57edc", "retreat": "#5b8fb9", "push": "#c0504d", "touch": "#c9a0a0",
               "unknown": "#8c8c8c"}
+    series = ["#2a78d6", "#eb6834", "#2e9e6b", "#8a5cc7", "#c9a227"]
     fig, axes = plt.subplots(4, 2, figsize=(13, 8), sharex=True, facecolor="#fcfcfb")
     for j, arm in enumerate(ARMS):
         a, r = arms[arm], results[arm]
         x = np.arange(len(a.t))
-        ax = axes[0, j]
-        if a.distance is not None:
-            ax.plot(x, np.minimum(a.distance, 0.15), color="#2a78d6", lw=1.5)
-        ax.set_ylabel("gripper-object\ndistance (m, cap .15)")
-        ax.set_title(f"{arm} arm", loc="left", fontsize=10)
-        ax = axes[1, j]
-        ax.plot(x, r.masks["contact_prob"], color="#eb6834", lw=1.2, label="gripper-object contact")
-        for k, c in (("object_supported", "#52514e"), ("object_on_target", "#7cb87c")):
-            if k in r.masks:
-                ax.plot(x, r.masks[k] * 0.9, color=c, lw=1, ls="--", label=k.replace("object_", "obj "))
-        ax.legend(fontsize=7, loc="upper right", frameon=False)
-        ax.set_ylabel("contact")
-        ax = axes[2, j]
-        ax.plot(x, a.aperture, color="#5b8fb9", lw=1.5)
-        ax.set_ylabel(f"aperture\n({a.gripper_source})")
+        for k, (o, (_, dd, cc)) in enumerate(per_arm[arm].items()):
+            col = series[k % len(series)]
+            if dd is not None:
+                axes[0, j].plot(x, np.minimum(dd, 0.15), color=col, lw=1.4, label=o)
+            if cc is not None:
+                axes[1, j].plot(x, np.asarray(cc) * (1 - 0.06 * k), color=col, lw=1.2, label=o)
+        axes[0, j].set_ylabel("gripper-object\ndistance (m, cap .15)")
+        axes[0, j].set_title(f"{arm} arm", loc="left", fontsize=10)
+        axes[0, j].legend(fontsize=7, loc="upper right", frameon=False)
+        axes[1, j].set_ylabel("gripper-object\ncontact")
+        axes[2, j].plot(x, a.aperture, color="#5b8fb9", lw=1.5)
+        axes[2, j].set_ylabel(f"aperture\n({a.gripper_source})")
         ax = axes[3, j]
         for g in r.segments:
             ax.axvspan(g["start_frame"] - 0.5, g["end_frame"] + 0.5, ymin=0.55, ymax=1.0,
                        color=colors.get(g["label"], "#8c8c8c"), lw=0)
-            if g["end_frame"] - g["start_frame"] >= 6:
-                ax.text((g["start_frame"] + g["end_frame"]) / 2, 0.8, g["label"], ha="center", va="center", fontsize=7)
-        for k, rr in enumerate(x for x in refined if x.get("arm") == arm or x.get("coarse_arm") == arm):
-            y = 0.35 - 0.08 * (k % 4)
+            if g["end_frame"] - g["start_frame"] >= 8:
+                ax.text((g["start_frame"] + g["end_frame"]) / 2, 0.8, g["label"], ha="center", va="center", fontsize=6,
+                        rotation=90 if g["end_frame"] - g["start_frame"] < 25 else 0)
+        mine = [x_ for x_ in refined if x_.get("arm") == arm or x_.get("coarse_arm") == arm]
+        for k, rr in enumerate(mine):
+            y = 0.42 - 0.1 * (k % 4)
             if rr.get("coarse_start_frame") is not None and rr.get("coarse_arm") == arm:
                 ax.plot([rr["coarse_start_frame"], rr["coarse_end_frame"]], [y, y], color="#8c8c8c", lw=3)
             if rr.get("start_frame") is not None and rr.get("arm") == arm and rr["status"] != "unverified":
@@ -153,7 +185,7 @@ def plot(path, arms, results, refined, video_t):
         ax.set_ylim(0, 1)
         ax.set_yticks([])
         ax.set_ylabel("fine labels\ncoarse (grey) /\nrefined (black)", fontsize=8)
-        ax.set_xlabel("frame (data = mp4 index)")
+        ax.set_xlabel("frame")
     for ax in axes.flat:
         ax.set_facecolor("#fcfcfb")
         for sp in ("top", "right"):
@@ -182,8 +214,7 @@ def main():
     cfg = load_config(a.config, a.overrides)
     params = es.EventParams(**{**cfg["params"], "cap": es.EventParams().cap})
     coarse = json.load(open(a.coarse)) if a.coarse else None
-    obj_name = a.object or (Counter(c["manipulated_object"] for c in coarse["coarse_actions"]).most_common(1)[0][0]
-                            if coarse else None)
+    obj_name = a.object
     video = a.video or (coarse["metadata"]["video"]["path"] if coarse else None)
     if a.dry_run:
         for p_ in (a.states, a.hdf5, video):
@@ -191,16 +222,18 @@ def main():
                 raise SystemExit(f"missing: {p_}")
         print(json.dumps({"params": cfg["params"], "object": obj_name, "video": video, "out": a.out}, indent=1))
         return
-    arms, obj, meta = signals_from_states(a.states, cfg, obj_name) if a.states else signals_from_hdf5(a.hdf5, obj_name)
+    arms, per_arm, meta, tokens = signals_from_states(a.states, cfg, obj_name) if a.states else \
+        signals_from_hdf5(a.hdf5, obj_name)
     T = len(next(iter(arms.values())).t)
-    results = {arm: es.label_arm(arms[arm], obj if obj.pos is not None else None, params) for arm in ARMS}
+    results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in ARMS}
     vt = None
     if video and os.path.exists(video):
         from entry_vla.perception.video_segment import probe_video
         vt = probe_video(video).timestamps
-        if len(vt) not in (T, T + 1):
+        if len(vt) not in (T - 1, T, T + 1):  # HDF5-based multi-view video: T - 1 frames
             raise SystemExit(f"video has {len(vt)} frames, data {T}: frame maps differ, refusing to align")
-    refined = es.refine_coarse(coarse["coarse_actions"], results, params=params) if coarse else \
+        vt = np.concatenate([vt, vt[-1:] + (vt[-1] - vt[-2])]) if len(vt) < T else vt
+    refined = es.refine_coarse(coarse["coarse_actions"], results, params=params, actor_tokens=tokens) if coarse else \
         {"actions": [], "unexplained": [], "cooperative": es.cooperative_overlaps(results)}
     for r in refined["actions"]:
         if vt is not None and r.get("start_frame") is not None:
@@ -212,11 +245,16 @@ def main():
             for g in d["segments"]:
                 g["video_start_s"], g["video_end_s"] = round(float(vt[g["start_frame"]]), 3), round(float(vt[g["end_frame"]]), 3)
         out_arms[arm] = d
-    held = np.any([results[arm].masks["holding"] for arm in ARMS], axis=0)
+    obj_states = {}
+    for o in meta["objects"]:
+        ob = per_arm["left"][o][0]
+        if ob is not None and ob.pos is not None:
+            held = np.any([results[arm].object_masks[o]["holding"] for arm in ARMS], axis=0)
+            obj_states[o] = es.object_states(ob, params, held)
     res = {"format": "entry_vla.event_segment/1", "signals": meta, "num_frames": T, "params": cfg["params"],
            "coarse": os.path.abspath(a.coarse) if a.coarse else None,
            "coarse_instruction": coarse["task_instruction"] if coarse else None,
-           "arms": out_arms, "object_states": es.object_states(obj, params, held) if obj.pos is not None else [],
+           "arms": out_arms, "object_states": obj_states,
            "refined_coarse": refined["actions"], "unexplained_interactions": refined["unexplained"],
            "cooperative_overlaps": refined["cooperative"],
            "frame_map": "data frame == mp4 frame (RoboTwin: pkl frames -> mp4 all, HDF5 all but last)"}
@@ -225,23 +263,26 @@ def main():
         json.dump(res, f, indent=1)
     with open(os.path.join(a.out, "signals.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        cols = ["frame", "time_s"] + [f"{arm}_{k}" for arm in ARMS for k in
-                                      ("label", "distance_m", "contact_prob", "aperture", "holding")]
+        objs = meta["objects"]
+        cols = ["frame", "time_s"] + [f"{arm}_{k}" for arm in ARMS for k in ("label", "object", "aperture", "holding")]
+        cols += [f"{arm}_{k}_{o}" for arm in ARMS for o in objs for k in ("distance_m", "contact")]
         w.writerow(cols)
         for t in range(T):
             row = [t, round(float(arms["left"].t[t]), 4)]
             for arm in ARMS:
-                s_ = arms[arm]
-                row += [results[arm].labels[t], "" if s_.distance is None else round(float(s_.distance[t]), 5),
-                        "" if np.isnan(results[arm].masks["contact_prob"][t]) else round(float(results[arm].masks["contact_prob"][t]), 3),
-                        round(float(s_.aperture[t]), 4), int(results[arm].masks["holding"][t])]
+                row += [results[arm].labels[t], results[arm].owner[t] or "", round(float(arms[arm].aperture[t]), 4),
+                        int(results[arm].masks["holding"][t])]
+            for arm in ARMS:
+                for o in objs:
+                    _, dd, cc = per_arm[arm][o]
+                    row += ["" if dd is None else round(float(dd[t]), 5), "" if cc is None else int(cc[t])]
             w.writerow(row)
-    plot(os.path.join(a.out, "signals.png"), arms, results, refined["actions"], vt)
+    plot(os.path.join(a.out, "signals.png"), arms, per_arm, results, refined["actions"])
     if a.clips and vt is not None:
         from entry_vla.perception.video_segment import write_action_clips
         ff = None if a.ffmpeg in ("none", "") else a.ffmpeg
         fine = [{"id": f"{arm[0].upper()}{i:02d}", "action": g["label"], "active_arm": arm,
-                 "manipulated_object": f"conf{g['confidence']:.2f}", "approx_start_time": g["video_start_s"],
+                 "manipulated_object": f"{g['object'] or 'none'}_conf{g['confidence']:.2f}", "approx_start_time": g["video_start_s"],
                  "approx_end_time": g["video_end_s"]}
                 for arm in ARMS for i, g in enumerate(out_arms[arm]["segments"]) if g["label"] != "idle"]
         write_action_clips({"task_instruction": res["coarse_instruction"], "coarse_actions": fine}, video,
@@ -252,13 +293,15 @@ def main():
         write_action_clips({"task_instruction": res["coarse_instruction"], "coarse_actions": ref}, video,
                            os.path.join(a.out, "refined_clips"), ffmpeg=ff, codec=a.clip_codec)
     for arm in ARMS:
-        print(arm, " | ".join(f"{g['label']} {g['start_frame']}-{g['end_frame']} ({g['confidence']:.2f})"
+        print(arm, " | ".join(f"{g['label']}[{g['object']}] {g['start_frame']}-{g['end_frame']} ({g['confidence']:.2f})"
                                for g in out_arms[arm]["segments"]))
     for r in refined["actions"]:
         print(r["id"], r["action"], r.get("coarse_arm"), "->", r.get("arm"), r["status"],
               (r.get("coarse_start_frame"), r.get("coarse_end_frame")), "->", (r.get("start_frame"), r.get("end_frame")),
-              r.get("end_object_state", ""), "MISMATCH" if r.get("type_mismatch") else "")
-    print("unexplained:", [(u["arm"], u["label"], u["start_frame"], u["end_frame"]) for u in refined["unexplained"]])
+              r.get("matched_object", ""), r.get("end_object_state", ""), "MISMATCH" if r.get("type_mismatch") else "",
+              "OBJECT_MISMATCH" if r.get("object_mismatch") else "")
+    print("unexplained:", [(u["arm"], u["label"], u["object"], u["start_frame"], u["end_frame"])
+                           for u in refined["unexplained"]])
     print("cooperative:", [(c["start_frame"], c["end_frame"], c["same_object"]) for c in refined["cooperative"]])
 
 
