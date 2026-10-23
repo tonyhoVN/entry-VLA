@@ -103,7 +103,25 @@ Contact probability, in priority order:
 Each frame also gets an evidence strength `m_c(t) = |2 p_c − 1| × cap(source)`, with NaN counted as 0. So a
 certain "no contact" counts as much as a certain contact, and a value near 0.5 counts as nothing.
 
-Gripper strength: `m_g(t) = clip(2 |2 g − 1|, 0, 1) × cap(gripper source)` (measured 1.0, commanded 0.7).
+Gripper strength: `m_g(t) = clip(2 |2 g − 1|, 0, 1) × cap(gripper source)`.
+
+`cap(source)` is a fixed reliability ceiling for each kind of evidence source (`EventParams.cap`). It is the most
+that source can contribute to a confidence, however clear its signal. The values are set by hand, not calibrated:
+
+| Source | cap | Why |
+|---|---|---|
+| `sim_contact` | 1.0 | simulator contact pairs are exact |
+| `estimated_contact` | 0.8 | real force / tactile / vision estimate |
+| `distance` | 0.8 | point-sampled geometry; contact inferred from proximity |
+| `none` | 0.0 | no contact evidence at all |
+| `measured_gripper` | 1.0 | finger joints / width as reached |
+| `commanded_gripper` | 0.7 | drive target only: cannot tell closing on the object from closing on nothing |
+| `object_pose` | 1.0 | tracked object pose |
+| `ee_proxy` | 0.5 | TCP standing in for the held object |
+| `no_object` | 0.3 | no object information |
+
+The first factor of m_c and m_g says how clear the signal is at that frame. The cap says how far that source can be
+trusted.
 
 ### 3.2 Step 2: binary states
 
