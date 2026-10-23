@@ -119,9 +119,14 @@ def signals_from_states(d, cfg, object_name=None):
         per_arm[arm] = {o: (ob, es.gripper_object_distance(gp, lT, S[f"geometry/{o}"], oT),
                             contact_flags(contacts, set(links), {o}, imp, sep)) for o, (oT, ob) in objs.items()}
     tokens = {a: actor_tokens(a, info.get(a, {})) for a in cands}
+    names = {}
+    for a_ in cands:  # readable name: colour (when saturated) + task attribute words, e.g. "red block", "left shoe"
+        words = [w for w in re.split(r"[^a-z]+", (info.get(a_, {}).get("task_attribute") or a_).lower()) if w]
+        col = [c for c in COLORS if c in tokens[a_]]
+        names[a_] = " ".join(col[:1] + words)
     meta = {"source": "replay_states", "states": os.path.abspath(d), "objects": cands, "support": support,
             "targets": sorted({a for a in actors if a not in support + ignore + moved}),
-            "object_tokens": {k: sorted(v) for k, v in tokens.items()}, "time": "sim time (s)",
+            "object_tokens": {k: sorted(v) for k, v in tokens.items()}, "object_names": names, "time": "sim time (s)",
             "replay_success": J.get("success"), "seed": J.get("seed")}
     return arms, per_arm, meta, tokens
 

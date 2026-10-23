@@ -429,3 +429,117 @@ python scripts/phase_split/event_phase_split.py \
 Outputs: `event_segments.json`, `signals.csv`, `signals.png` (distance, contact, support/target, aperture, labels,
 coarse vs refined spans), `fine_clips/` (one labelled mp4 per fine segment) and `refined_clips/` (one per refined
 Stage 1 action).
+
+## 11. Full pipeline with one VLM (Qwen only)
+
+This is the benchmark setting: the only reasoning model is a Qwen video-language model, and no human or other
+model looks at the frames. Stages 1 and 3 call the VLM; Stage 2 uses physical signals only.
+
+`scripts/phase_split/run_decomposition.sh <task> ...` runs every step for RoboTwin episodes, with the VLM served
+by `serve_vlm.sh serve qwen38_27b`. `coarse_v2_arm` (section 11.1b) is the same prompt restricted to one arm, with
+the arm's name given.
+
+### 11.1 Inputs to the VLM
+
+`scripts/robotwin/make_multiview_video.py` tiles head, left-wrist and right-wrist RGB from the demo HDF5 into one
+video, frame i = HDF5 frame i, at 30 fps, so seconds match RoboTwin's mp4. Each panel is captioned. The sidecar JSON
+holds a camera description for the prompt; its facts come from calibration, not from looking at frames:
+- **Head view:** the side of the head image each arm's TCP projects to, using OpenGL camera-to-world extrinsics.
+  The left arm is on the left in all three tasks.
+- **Wrist views:** each one is mounted at its own gripper. The TCP is 4 mm from the camera in depth, so an object
+  held between that panel's fingers is held by that arm.
+
+### 11.1b Per-arm queries (default)
+
+With the single 3-panel video, Qwen3.8-27B named the wrong arm. In blocks_ranking_rgb the left arm never moves, yet
+it reported the left arm doing all six steps, overriding an instruction that said "right arm". Stage 3 then rejected
+16 of 16 items, including the ones confirmed by physics, citing the "LEFT WRIST panel".
+
+The camera description was checked without looking at frames, by pixel motion energy. While only the right arm moves:
+- the right-wrist panel changes by a mean of 8.7 grey levels per frame and the left-wrist panel by 0.45;
+- head-view motion is centred at 0.74 of the image width.
+
+So the error was the model's, not the layout's.
+
+The default is therefore one video per arm (`make_multiview_video.py --arm left|right`): HEAD plus only that arm's
+wrist camera, captioned just "WRIST". Every question names "the arm carrying the WRIST camera". The arm label
+comes from which video was sent, so the model never has to tell the robot's left from its right.
+- **Stage 1** runs `coarse_v2_arm` once per arm and merges the actions in time order
+  (`video_segment.segment_video_per_arm`).
+- **Stage 3** asks each claim on the claimed arm's video. The wrong-arm control asks the same claim on the other
+  arm's video, and the description is asked on both.
+
+`MODE=multiview` in the runner keeps the 3-panel variant for comparison.
+
+### 11.2 Stage 1 prompt `coarse_v2`
+
+`coarse_v2` is task-agnostic and evidence-first (`video_segment.PROMPT_V2`):
+- The instruction is labelled a hint that may be incomplete or wrong.
+- The model first writes a per-arm timeline: about one entry per second, plus one at every change, saying whether
+  each gripper is empty or holding (checked in that arm's wrist view) and which objects move.
+- It then derives actions from the timeline only, with these rules:
+  - one arm and one main object per action; simultaneous arms give overlapping actions;
+  - a pick-and-place is two actions;
+  - repeated steps on different objects stay separate, with distinguishing names;
+  - no low-level motions.
+- Each action cites its `evidence`.
+- Instructed steps that are not visible, or that the video shows differently, go to `instruction_discrepancies`.
+
+The v1 field-value block (action vocabulary, arms, results, ordering) is appended. Frames are sampled at 3 fps and
+kept at the full 960 px multi-view width.
+
+### 11.3 Stage 2 with several objects
+
+`label_arm_multi` labels each arm against every candidate object:
+- **Candidates:** actors that move more than 1 cm during the replay. Static non-support actors are targets (rack,
+  shoe box), and the table is the support.
+- **Per-object interactions:** each object's interactions are found with the rules of section 3. Where two overlap
+  on the same arm, the one with more held frames wins.
+- **Merged result:** free motion, confidence and entries are computed on the merged labels. Every segment and entry
+  carries its object.
+- **Closed state:** the gripper also counts as closed from the end of a closing event to the next opening. Wide
+  objects (blocks, shoes) stop the fingers above the absolute threshold.
+- **Gripper evidence** for grasp and release is the change of the events that start inside the segment, over
+  2 × `open_delta`.
+- **Object matching:** Stage 1 object text is matched to actors by descriptor tokens (task attribute, entity name,
+  render colour, e.g. block1 = {block, box, red}). A span on another actor costs `object_cost` in the alignment.
+- **Replay ids:** the replay names actors by the task attribute that holds them, so repeated entity names (three
+  `box`, two `041_shoe`) stay distinct.
+
+### 11.4 Stage 3: VLM verification (`segment_verify.py`, `verify_segments_vlm.py`)
+
+**Items verified:**
+- Stage 1 actions refined by Stage 2 (Stage 2 arm and frames, Stage 1 action and object words);
+- Stage 1 actions Stage 2 could not place (Stage 1 arm and frames);
+- Stage 2 interactions no Stage 1 action covers, split into a pick part (grasp…lift) and a place part
+  (transport…release), named from the replay ("red block", "left shoe").
+
+Each item's clip is the segment ± 0.5 s on the real timestamps: up to 12 timestamped multi-view frames, with the
+same camera context as Stage 1. Greedy decoding.
+
+**Questions per item:**
+1. **describe:** per arm, the activity (vocabulary or none), the object, and whether the gripper holds something
+   at the end. No claim is shown.
+2. **claim:** "The \<arm\> arm \<verb\> the \<object\>." → yes / no / unclear.
+3. **controls**, the same question for false claims:
+   - the contrasting action (pick_up ↔ place, …);
+   - the other arm, only when Stage 2 shows that arm doing no same-kind action within ±15 frames, so the control
+     is really false.
+
+**Status:** `verified` = claim yes and every control no or unclear; `inconclusive` = a control was also accepted
+(the answer does not depend on the claim); `rejected` = claim no; `unclear` otherwise. Every raw answer is kept in
+`verification.json`. The control acceptance rate is the verifier's false-claim rate.
+
+**Benchmark labels** in `annotation.json`:
+
+| Item | Condition | Label |
+|---|---|---|
+| refined | Stage 2 confidence ≥ 0.8 and VLM verified | `accepted` |
+| refined | otherwise | `needs_review` |
+| unexplained | VLM verified | `added` (a step Stage 1 missed, grounded physically and confirmed) |
+| unexplained | otherwise | `needs_review` |
+| Stage 1 only | VLM rejected | `dropped` |
+| Stage 1 only | otherwise | `needs_review` |
+
+`annotation.json` also carries the Stage 1 timeline and discrepancies, and the Stage 2 segments, entries and
+cooperative overlaps.

@@ -1,6 +1,7 @@
 # Stage 1 coarse video-language segmentation (scripts/phase_split/video_language_segment.py).
 # CLI flags override these; key=value overrides use the repo's dotted syntax (e.g. sampling.fps=4).
 backend: cosmos3            # cosmos3 | qwen38 | vllm | qwen3vl
+prompt_version: coarse_v1   # coarse_v1 (spec prompt) | coarse_v2 (evidence-first, task-agnostic)
 input_mode: frames          # frames (timestamped images, all backends) | video (OpenAI-compatible backends only)
 sampling:
   fps: 2.0                  # target sampling rate on the real frame timestamps; null = every frame

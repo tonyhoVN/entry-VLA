@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Multi-view video of one RoboTwin demo for video-language segmentation: head | left wrist | right wrist RGB from the
+demo HDF5, tiled per frame with a caption per panel. Frame i of the output is HDF5 frame i (= mp4 / replay frame i),
+written at --fps (default 30, the rate RoboTwin writes its own mp4 at, so seconds match that video).
+
+--arm left|right writes the per-arm layout instead: HEAD | that arm's wrist camera, captioned just "WRIST", so the
+model annotates "the arm carrying the WRIST camera" and never has to tell left from right itself.
+
+The sidecar JSON (<out>.json) holds the frame map and a camera description for the prompt. Which side of the head
+image each arm appears on is computed from the recorded calibration (TCP projected into the head camera, OpenGL
+camera-to-world extrinsics), not assumed.
+
+  python scripts/robotwin/make_multiview_video.py \\
+      --hdf5 data/raw/robotwin/demo_robodojo_fr3duo/hanging_mug/fr3_duo/data/episode_0000000.hdf5 \\
+      --out data/entry_process/robotwin_views/hanging_mug/episode_0000000/multiview.mp4
+"""
+
+import argparse
+import json
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+from entry_vla.perception.video_segment import _ClipWriter, shutil_which_ffmpeg  # noqa: E402
+
+VIEWS = {"head": ("cam_head", "HEAD"), "left_wrist": ("cam_left_wrist", "LEFT WRIST"),
+         "right_wrist": ("cam_right_wrist", "RIGHT WRIST")}
+
+
+def head_side(f, arm, stride=10):
+    """Median image column of the arm's TCP projected into the head camera (in front of it), as a fraction of the
+    width; None if never in front. Extrinsics are OpenGL camera-to-world (x right, y up, looking along -z)."""
+    W = int(f["vision/cam_head/shape"][1])
+    us = []
+    for i in range(0, len(f[f"state/{arm}_ee_poses"]), stride):
+        K, T = f["vision/cam_head/intrinsic_matrix"][i], f["vision/cam_head/extrinsics_matrix"][i]
+        x, y, z = (np.linalg.inv(T) @ np.r_[f[f"state/{arm}_ee_poses"][i, :3], 1])[:3]
+        if -z <= 0:
+            continue
+        us.append((K[0, 0] * x / -z + K[0, 2]) / W)  # outside [0, 1] = beyond that image edge, still that side
+    return float(np.median(us)) if us else None
+
+
+def main():
+    import cv2
+    import h5py
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--hdf5", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--views", default="head,left_wrist,right_wrist")
+    ap.add_argument("--arm", choices=["left", "right"], default=None,
+                    help="per-arm video: head + this arm's wrist (overrides --views)")
+    ap.add_argument("--fps", type=float, default=30.0)
+    ap.add_argument("--height", type=int, default=240, help="panel height (px)")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    views = ["head", f"{a.arm}_wrist"] if a.arm else a.views.split(",")
+    with h5py.File(a.hdf5, "r") as f:
+        n = len(f["state/left_ee_poses"])
+        if a.dry_run:
+            print(json.dumps({"frames": n, "views": views, "out": a.out}))
+            return
+        sides = {arm: head_side(f, arm) for arm in ("left", "right")}
+
+    def side_text(arm):
+        s_ = sides[arm]
+        return None if s_ is None else ("left" if s_ < 0.45 else "right" if s_ > 0.55 else "middle")
+    with h5py.File(a.hdf5, "r") as f:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        w = None
+        for i in range(n):
+            tiles = []
+            for v in views:
+                key, cap = VIEWS[v]
+                cap = "WRIST" if a.arm and v.endswith("_wrist") else cap
+                img = cv2.imdecode(np.frombuffer(f[f"vision/{key}/colors"][i], np.uint8), cv2.IMREAD_COLOR)
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                img = cv2.resize(img, (round(img.shape[1] * a.height / img.shape[0]), a.height),
+                                 interpolation=cv2.INTER_AREA)
+                cv2.rectangle(img, (0, 0), (8 * len(cap) + 10, 18), (0, 0, 0), -1)
+                cv2.putText(img, cap, (4, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+                tiles.append(img)
+            frame = np.ascontiguousarray(np.concatenate(tiles, 1))
+            if w is None:
+                w = _ClipWriter(a.out, a.fps, (frame.shape[1], frame.shape[0]), shutil_which_ffmpeg(), "h264")
+            w.write(frame)
+        w.close()
+
+    if a.arm:
+        side = side_text(a.arm)
+        ctx = ["The video shows 2 camera panels side by side: HEAD (left panel), a fixed camera looking at the robot "
+               "workspace, and WRIST (right panel), a camera mounted on the gripper of ONE robot arm: the arm you "
+               "annotate. Each panel has its name in its top-left corner.",
+               "The WRIST camera moves with that arm; its fingers are near the bottom of the WRIST panel, and an object "
+               "held between them is held by that arm."]
+        if side:
+            ctx.append(f"In the HEAD image, the arm you annotate is on the {side} side. The robot has a second arm; "
+                       "ignore what it does.")
+        meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
+                "views": views, "arm": a.arm, "frame_map": "video frame i == HDF5 frame i == replay frame i",
+                "head_tcp_column_fraction": sides, "camera_context": " ".join(ctx)}
+        with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
+            json.dump(meta, fh, indent=1)
+        print(json.dumps({k: meta[k] for k in ("frames", "arm", "camera_context")}, indent=1))
+        return
+    panels = ", ".join(VIEWS[v][1] for v in views)
+    ctx = [f"The video shows {len(views)} camera panels side by side, left to right: {panels}. "
+           "Each panel has its name written in its top-left corner."]
+    if "head" in views:
+        hs = {arm: side_text(arm) for arm in ("left", "right")}
+        if hs["left"] and hs["right"] and hs["left"] != hs["right"]:
+            ctx.append(f"HEAD is a fixed camera looking at the robot: the robot's LEFT arm appears on the "
+                       f"{hs['left']} side of the HEAD image and its RIGHT arm on the {hs['right']} side.")
+    for arm in ("left", "right"):
+        if f"{arm}_wrist" in views:
+            ctx.append(f"{arm.upper()} WRIST is mounted on the robot's {arm} gripper: its fingers are near the bottom "
+                       f"of that panel, and an object held between them is held by the {arm} arm.")
+    meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
+            "views": views, "frame_map": "video frame i == HDF5 frame i == replay frame i",
+            "head_tcp_column_fraction": sides, "camera_context": " ".join(ctx)}
+    with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
+        json.dump(meta, fh, indent=1)
+    print(json.dumps({k: meta[k] for k in ("frames", "head_tcp_column_fraction", "camera_context")}, indent=1))
+
+
+if __name__ == "__main__":
+    main()

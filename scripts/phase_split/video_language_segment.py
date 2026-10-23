@@ -70,7 +70,10 @@ def write_clips(a, res, out_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=DEFAULT_CONFIG)
-    ap.add_argument("--video", required=True)
+    ap.add_argument("--video", default=None, help="video to segment (or --arm-video per arm)")
+    ap.add_argument("--arm-video", action="append", default=[], metavar="ARM=PATH",
+                    help="per-arm mode (prompt coarse_v2_arm): one video per arm, fixed view + that arm's wrist view; "
+                         "the context comes from PATH's sidecar .json (camera_context). Repeat for each arm.")
     ap.add_argument("--instruction", default=None, help="task instruction text")
     ap.add_argument("--instruction-json", default=None, help="RoboTwin instruction file (instead of --instruction)")
     ap.add_argument("--instruction-key", default="seen")
@@ -85,6 +88,10 @@ def main():
     ap.add_argument("--base-url", default=None, help="OpenAI-compatible backends")
     ap.add_argument("--device", default=None, help="qwen3vl backend")
     ap.add_argument("--seed", type=int, default=None, help="sampling seed (OpenAI-compatible backends)")
+    ap.add_argument("--prompt-version", choices=vs.PROMPT_VERSIONS, default=None, help="default: config 'prompt_version'")
+    ap.add_argument("--context", default=None, help="camera / scene description inserted into coarse_v2")
+    ap.add_argument("--context-file", default=None,
+                    help="JSON with a 'camera_context' string, e.g. the sidecar of scripts/robotwin/make_multiview_video.py")
     ap.add_argument("--clips", action="store_true",
                     help="also write one labelled mp4 per coarse action (for checking against the demo)")
     ap.add_argument("--clips-dir", default=None, help="default: <output stem>_clips/ beside the output JSON")
@@ -99,6 +106,12 @@ def main():
                     help="validate the config and print the prompt; no video decode, model or network call")
     ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides, e.g. sampling.max_frames=32")
     a = ap.parse_args()
+    arm_videos = dict(x.split("=", 1) for x in a.arm_video)
+    if bool(arm_videos) == bool(a.video):
+        ap.error("give exactly one of --video or --arm-video ARM=PATH")
+    if arm_videos and (set(arm_videos) - {"left", "right"}):
+        ap.error("--arm-video arms must be left / right")
+    a.video = a.video or next(iter(arm_videos.values()))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if a.clips_from:
@@ -126,6 +139,11 @@ def main():
                 actions=tuple(cfg.get("action_vocabulary") or vs.DEFAULT_ACTIONS),
                 time_tolerance=float(cfg.get("time_tolerance_s", 0.25)), video_reader=cfg.get("video_reader", "auto"))
     instruction, instr_meta = read_instruction(a)
+    opts["prompt_version"] = a.prompt_version or cfg.get("prompt_version", "coarse_v1")
+    opts["context"] = a.context
+    if a.context_file:
+        with open(a.context_file) as f:
+            opts["context"] = json.load(f)["camera_context"]
     out_path = a.output or vs.default_output_path(a.video)
 
     backend = vs.make_backend(name, **bopts)  # constructors load nothing
@@ -133,14 +151,25 @@ def main():
         raise SystemExit(f"error: backend {name} does not support input_mode={opts['input_mode']}")
     if a.dry_run:
         print(vs.build_prompt(instruction, duration=float("nan"), input_mode=opts["input_mode"],
-                              n_frames=opts["max_frames"], actions=opts["actions"]))
+                              n_frames=opts["max_frames"], actions=opts["actions"], version=opts["prompt_version"],
+                              context=opts["context"]))
         print(json.dumps({"backend": backend.describe(), "options": {**opts, "actions": list(opts["actions"])},
                           "instruction": instr_meta, "video": a.video, "output": out_path,
-                          "prompt_version": vs.PROMPT_VERSION}, indent=2))
+                          "prompt_version": opts["prompt_version"]}, indent=2))
         return
 
     try:
-        res = vs.segment_video(a.video, instruction, backend, **opts)
+        if arm_videos:
+            ctx = {}
+            for arm_, pth in arm_videos.items():
+                side = os.path.splitext(pth)[0] + ".json"
+                if os.path.exists(side):
+                    with open(side) as f:
+                        ctx[arm_] = json.load(f)["camera_context"]
+            o2 = {k: v for k, v in opts.items() if k not in ("prompt_version", "context")}
+            res = vs.segment_video_per_arm(arm_videos, instruction, backend, contexts=ctx, **o2)
+        else:
+            res = vs.segment_video(a.video, instruction, backend, **opts)
     except vs.SegmentationFailed as e:
         e.record["metadata"]["instruction_source"] = instr_meta
         p = vs.save_json(e.record, os.path.splitext(out_path)[0] + ".failed.json")
@@ -151,7 +180,14 @@ def main():
     logging.info("wrote %s (%d coarse actions)", out_path, len(res["coarse_actions"]))
     print(json.dumps({k: res[k] for k in ("task_instruction", "coarse_actions")}, indent=2))
     if a.clips:
-        write_clips(a, res, a.clips_dir or os.path.splitext(out_path)[0] + "_clips")
+        cdir = a.clips_dir or os.path.splitext(out_path)[0] + "_clips"
+        if arm_videos:  # each arm's actions from its own video, one subfolder per arm
+            for arm_, pth in arm_videos.items():
+                sub = {**res, "coarse_actions": [x for x in res["coarse_actions"] if x["active_arm"] == arm_]}
+                a.video = pth
+                write_clips(a, sub, os.path.join(cdir, arm_))
+        else:
+            write_clips(a, res, cdir)
 
 
 if __name__ == "__main__":

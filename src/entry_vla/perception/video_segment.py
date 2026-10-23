@@ -102,6 +102,114 @@ TIMING_FRAMES = ("The video is given as {n} frames sampled from it; each frame i
                  "in seconds, written as t=<seconds>s.")
 TIMING_VIDEO = "The video is given as a single clip; use its playback time in seconds."
 
+# coarse_v2: task-agnostic, evidence-first. The instruction is a hint; a per-arm timeline is written before the
+# actions and every action cites it; instructed steps that are not visible go to instruction_discrepancies.
+PROMPT_V2 = """You are annotating a robot demonstration video for a benchmark on long-horizon task decomposition.
+Your annotation must describe what the video shows, not what the instruction says.
+
+SETUP:
+{context}
+The robot's arms are called "left" and "right" from the robot's own point of view.
+
+TASK INSTRUCTION (a hint about the goal only: it may be incomplete, name the wrong arm or object, or list steps that do not happen):
+"{task_instruction}"
+
+VIDEO:
+- {timing}
+- The video spans 0.00 to {duration} seconds.
+
+PROCEDURE:
+Step 1, timeline. Go through the frames in order. About every second, and whenever something changes, write one timeline entry with the time and, for EACH arm separately: is its gripper empty or holding an object (look at that arm's own wrist view if there is one), what the arm is doing, and which objects move.
+Step 2, actions. Using only the timeline, list the object-level actions. An action is one arm changing the state of one object toward a goal, for example picking an object up (from first touch until it is lifted), placing it (from carrying it until it is released at its new location), hanging, inserting, stacking, pushing, opening, pouring.
+Rules:
+- One action = one arm and one main object. When both arms act at the same time, list one action per arm, with overlapping times.
+- A pick-and-place is two actions: pick_up, then place (or hang / insert / stack).
+- Repeated steps on different objects are separate actions. Name each object so it can be told apart from similar ones (colour, side, position).
+- Do not list low-level motions: reaching, approaching, retreating, or opening / closing the gripper by itself.
+- Do not list an instructed step that the timeline does not show. Put it in "instruction_discrepancies" instead, together with every step the video shows differently from the instruction (other arm, other object, other order, missing).
+- Take times from the timeline; use null when the frames do not show when it happens.
+- observed_result is "success" only when the resulting object state is visible.
+Step 3. Return one JSON object and nothing else.
+
+OUTPUT SCHEMA:
+{
+  "task_instruction": "...",
+  "timeline": [
+    {"t": 0.0, "left_arm": "empty, not moving", "right_arm": "empty, moving toward the cup", "objects": "cup and tray on the table"}
+  ],
+  "coarse_actions": [
+    {
+      "id": "A1",
+      "action": "pick_up",
+      "description": "The right arm grasps the cup and lifts it.",
+      "active_arm": "right",
+      "manipulated_object": "cup",
+      "interacting_objects": ["table"],
+      "approx_start_time": 1.5,
+      "approx_end_time": 3.0,
+      "expected_object_state_change": "cup goes from resting on the table to held above it",
+      "observed_result": "success",
+      "evidence": "t=1.5-3.0: the right wrist view shows the cup between the fingers; the fixed view shows it rising"
+    }
+  ],
+  "instruction_discrepancies": ["..."]
+}"""
+
+# coarse_v2_arm: one query per arm, on a video with the fixed view and only that arm's wrist camera. The arm's name
+# is given by the caller (which video was sent), so the model never has to tell the robot's left from its right.
+PROMPT_V2_ARM = """You are annotating ONE robot arm in a demonstration video, for a benchmark on long-horizon task decomposition.
+Your annotation must describe what the video shows, not what the instruction says.
+
+SETUP:
+{context}
+
+TASK INSTRUCTION (a hint about the goal of the whole robot only: it may be incomplete or wrong, and some of its steps may be done by the other arm, which you do not annotate):
+"{task_instruction}"
+
+VIDEO:
+- {timing}
+- The video spans 0.00 to {duration} seconds.
+
+PROCEDURE:
+Step 1, timeline. Go through the frames in order. About every second, and whenever something changes, write one timeline entry: the time; whether THIS arm's gripper is empty or holding an object, and which object (look at the WRIST panel); what THIS arm is doing; which objects move.
+Step 2, actions of THIS arm only, using only the timeline. An action is this arm changing the state of one object toward a goal, for example picking an object up (from first touch until it is lifted), placing it (from carrying it until it is released at its new location), hanging, inserting, stacking, pushing, opening, pouring.
+Rules:
+- A pick-and-place is two actions: pick_up, then place (or hang / insert / stack).
+- Repeated steps on different objects are separate actions. Name each object so it can be told apart from similar ones (colour, side, position).
+- Do not list low-level motions: reaching, approaching, retreating, or opening / closing the gripper by itself.
+- Use "active_arm": "{arm}" for every action; "{arm}" is the name of the arm you annotate.
+- If this arm changes no object, return an empty "coarse_actions" list.
+- In "instruction_discrepancies", list instructed steps that this arm should do according to the instruction but that the video shows differently or not at all. Steps done by the other arm are not discrepancies.
+- Take times from the timeline; use null when the frames do not show when it happens.
+- observed_result is "success" only when the resulting object state is visible.
+Step 3. Return one JSON object and nothing else.
+
+OUTPUT SCHEMA:
+{
+  "task_instruction": "...",
+  "timeline": [
+    {"t": 0.0, "gripper": "empty", "arm": "moving toward the cup", "objects": "cup and tray on the table"}
+  ],
+  "coarse_actions": [
+    {
+      "id": "A1",
+      "action": "pick_up",
+      "description": "The arm grasps the cup and lifts it.",
+      "active_arm": "{arm}",
+      "manipulated_object": "cup",
+      "interacting_objects": ["table"],
+      "approx_start_time": 1.5,
+      "approx_end_time": 3.0,
+      "expected_object_state_change": "cup goes from resting on the table to held above it",
+      "observed_result": "success",
+      "evidence": "t=1.5-3.0: the WRIST panel shows the cup between the fingers; HEAD shows it rising"
+    }
+  ],
+  "instruction_discrepancies": ["..."]
+}"""
+
+PROMPT_VERSIONS = ("coarse_v1", "coarse_v2", "coarse_v2_arm")
+
 CORRECTION_TEMPLATE = """Your previous answer could not be used:
 {errors}
 
@@ -247,11 +355,24 @@ def read_frames(info: VideoInfo, indices: Sequence[int], max_side: Optional[int]
 # ---------------------------------------------------------------------------------------------- prompt
 
 def build_prompt(instruction: str, duration: float, input_mode: str, n_frames: int = 0,
-                 actions: Sequence[str] = DEFAULT_ACTIONS) -> str:
+                 actions: Sequence[str] = DEFAULT_ACTIONS, version: str = "coarse_v1",
+                 context: Optional[str] = None, arm: Optional[str] = None) -> str:
+    """Stage 1 prompt. coarse_v1 = the spec prompt + timing / field-value block; coarse_v2 = evidence-first prompt
+    with a camera/scene ``context`` (e.g. which panel shows which arm) and the same field-value block."""
     timing = TIMING_FRAMES.format(n=n_frames) if input_mode == "frames" else TIMING_VIDEO
-    return (PROMPT_TEMPLATE.replace("{task_instruction}", instruction)
-            + CONSTRAINTS_TEMPLATE.format(timing=timing, duration=duration, actions=", ".join(actions),
-                                          arms=", ".join(ARMS), results=", ".join(RESULTS)))
+    values = CONSTRAINTS_TEMPLATE.format(timing=timing, duration=duration, actions=", ".join(actions),
+                                         arms=", ".join(ARMS), results=", ".join(RESULTS))
+    if version == "coarse_v1":
+        return PROMPT_TEMPLATE.replace("{task_instruction}", instruction) + values
+    if version not in ("coarse_v2", "coarse_v2_arm"):
+        raise ValueError(f"unknown prompt version {version!r}; available {PROMPT_VERSIONS}")
+    if version == "coarse_v2_arm" and arm not in ("left", "right"):
+        raise ValueError("coarse_v2_arm needs arm='left' or 'right'")
+    fields = values[values.index("FIELD VALUES:"):]
+    template = PROMPT_V2_ARM.replace("{arm}", arm) if version == "coarse_v2_arm" else PROMPT_V2
+    return (template.replace("{context}", context or "One or more camera views of a robot workspace.")
+            .replace("{task_instruction}", instruction).replace("{timing}", timing)
+            .replace("{duration}", f"{duration:.2f}") + "\n\n" + fields)
 
 
 # A conversation is a list of turns {"role": "user"|"assistant", "parts": [part, ...]}, where a part is
@@ -313,6 +434,7 @@ class CoarseAction:
     approx_end_time: Optional[float]
     expected_object_state_change: str
     observed_result: str
+    evidence: Optional[str] = None           # coarse_v2: timeline citation
 
 
 @dataclass
@@ -320,9 +442,11 @@ class CoarseSegmentation:
     task_instruction: str
     coarse_actions: List[CoarseAction]
     warnings: List[str] = field(default_factory=list)
+    extra: Dict[str, Any] = field(default_factory=dict)  # coarse_v2: timeline, instruction_discrepancies
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"task_instruction": self.task_instruction, "coarse_actions": [asdict(a) for a in self.coarse_actions]}
+        return {"task_instruction": self.task_instruction, "coarse_actions": [asdict(a) for a in self.coarse_actions],
+                **self.extra}
 
 
 def _norm_name(v: str) -> str:
@@ -342,7 +466,12 @@ def validate_segmentation(obj: Any, instruction: str, duration: float,
         raise SegmentationValidationError([f"top level must be a JSON object, got {type(obj).__name__}"])
     if "task_instruction" in obj and not isinstance(obj["task_instruction"], str):
         errs.append("task_instruction must be a string")
-    extra_top = sorted(set(obj) - {"task_instruction", "coarse_actions"})
+    extra = {}
+    if isinstance(obj.get("timeline"), list):
+        extra["timeline"] = obj["timeline"]
+    if isinstance(obj.get("instruction_discrepancies"), list):
+        extra["instruction_discrepancies"] = [str(x) for x in obj["instruction_discrepancies"]]
+    extra_top = sorted(set(obj) - {"task_instruction", "coarse_actions", "timeline", "instruction_discrepancies"})
     if extra_top:
         warns.append(f"ignored top-level keys: {extra_top}")
     raw = obj.get("coarse_actions")
@@ -362,9 +491,9 @@ def validate_segmentation(obj: Any, instruction: str, duration: float,
         if missing:
             errs.append(f"{where} missing keys {missing}")
             continue
-        extra = sorted(set(a) - set(FIELDS))
-        if extra:
-            warns.append(f"{where}: ignored keys {extra}")
+        extra_k = sorted(set(a) - set(FIELDS) - {"evidence"})
+        if extra_k:
+            warns.append(f"{where}: ignored keys {extra_k}")
         ok = True
 
         def text(k, enum=None):
@@ -415,14 +544,16 @@ def validate_segmentation(obj: Any, instruction: str, duration: float,
             errs.append(f"{where}: approx_start_time {t0} > approx_end_time {t1}")
             ok = False
         if ok:
-            out.append(CoarseAction(aid, act, desc, arm, obj_name, [s.strip() for s in inter], t0, t1, change, result))
+            ev_ = a.get("evidence")
+            out.append(CoarseAction(aid, act, desc, arm, obj_name, [s.strip() for s in inter], t0, t1, change, result,
+                                    ev_.strip() if isinstance(ev_, str) and ev_.strip() else None))
     starts = [(a.id, a.approx_start_time) for a in out if a.approx_start_time is not None]
     for (ia, ta), (ib, tb) in zip(starts, starts[1:]):
         if tb < ta:
             errs.append(f"actions not in chronological order: {ib} starts at {tb} before {ia} at {ta}")
     if errs:
         raise SegmentationValidationError(errs)
-    return CoarseSegmentation(instruction, out, warns)
+    return CoarseSegmentation(instruction, out, warns, extra)
 
 
 # ---------------------------------------------------------------------------------------------- backends
@@ -571,7 +702,8 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
                   input_mode: str = "frames", sample_fps: Optional[float] = 2.0, max_frames: int = 48,
                   max_side: Optional[int] = 640, retries: int = 1, actions: Sequence[str] = DEFAULT_ACTIONS,
                   time_tolerance: float = 0.25, video_reader: str = "auto",
-                  backend_options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  backend_options: Optional[Dict[str, Any]] = None, prompt_version: str = "coarse_v1",
+                  context: Optional[str] = None, arm: Optional[str] = None) -> Dict[str, Any]:
     """Coarse actions of one demonstration video, validated. Returns
     ``{"task_instruction", "coarse_actions", "metadata"}``; raises SegmentationFailed (with the attempts in
     ``.record``) when no attempt validates. ``retries`` extra attempts reuse the conversation plus a
@@ -591,9 +723,9 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
     else:
         idx, frames, times = np.array([], int), [], []
         sampling = {"input_mode": "video", "note": "original file sent; frame sampling done by the server"}
-    prompt = build_prompt(instruction, info.duration, input_mode, len(idx), actions)
+    prompt = build_prompt(instruction, info.duration, input_mode, len(idx), actions, prompt_version, context, arm)
     turns = [first_turn(prompt, input_mode, frames, times, video_path)]
-    log.info("segment %s | backend %s | prompt %s | %s", video_path, be.name, PROMPT_VERSION,
+    log.info("segment %s | backend %s | prompt %s | %s", video_path, be.name, prompt_version,
              {k: v for k, v in sampling.items() if k not in ("frame_indices", "frame_times_s")})
 
     attempts: List[Dict[str, Any]] = []
@@ -619,7 +751,7 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
                          {"role": "user", "parts": [("text", CORRECTION_TEMPLATE.format(
                              errors="\n".join(f"- {e}" for e in att["errors"][:20])))]}]
 
-    metadata = {"stage": "coarse", "prompt_version": PROMPT_VERSION, "prompt": prompt,
+    metadata = {"stage": "coarse", "prompt_version": prompt_version, "prompt": prompt, "context": context,
                 "backend": be.describe(), "video": info.meta(), "sampling": sampling,
                 "time_convention": "seconds on the video container timebase, relative to the first frame PTS",
                 "action_vocabulary": list(actions), "time_tolerance_s": time_tolerance,
@@ -629,6 +761,13 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
                                  {"task_instruction": instruction, "coarse_actions": None, "metadata": metadata})
     metadata["warnings"] = result.warnings
     out = result.to_dict()
+    if arm is not None:  # per-arm query: the arm is the one whose video was sent
+        for a in out["coarse_actions"]:
+            if a["active_arm"] != arm:
+                a["model_active_arm"] = a["active_arm"]
+                metadata["warnings"].append(f"{a['id']}: model wrote active_arm={a['active_arm']!r}; set to {arm!r}")
+            a["active_arm"] = arm
+        metadata["arm"] = arm
     for a in out["coarse_actions"]:  # nearest real frame to each time (derived, for Stage 2)
         a["approx_start_frame"] = _nearest_frame(info.timestamps, a["approx_start_time"])
         a["approx_end_frame"] = _nearest_frame(info.timestamps, a["approx_end_time"])
@@ -771,6 +910,41 @@ def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, la
              "codec": sorted(codecs), "ffmpeg": ff, "task_instruction": result.get("task_instruction"), "clips": entries}
     save_json(index, os.path.join(out_dir, "index.json"))
     return index
+
+
+def segment_video_per_arm(arm_videos: Dict[str, str], instruction: str, backend: Union[str, Any] = "qwen38", *,
+                          contexts: Optional[Dict[str, str]] = None, **options) -> Dict[str, Any]:
+    """One coarse_v2_arm query per arm (``arm_videos[arm]`` = fixed view + that arm's wrist view, same frame
+    timeline for every arm). Actions are merged in time order and renumbered; each arm's timeline, discrepancies and
+    metadata are kept under ``per_arm``. Raises SegmentationFailed if any arm fails (record holds both)."""
+    be = make_backend(backend, **(options.pop("backend_options", None) or {})) if isinstance(backend, str) else backend
+    options["prompt_version"] = "coarse_v2_arm"
+    per, failed = {}, {}
+    for arm, path in arm_videos.items():
+        try:
+            per[arm] = segment_video(path, instruction, be, context=(contexts or {}).get(arm), arm=arm, **options)
+        except SegmentationFailed as e:
+            failed[arm] = e.record
+    if failed:
+        raise SegmentationFailed(f"per-arm segmentation failed for {sorted(failed)}",
+                                 {"task_instruction": instruction, "coarse_actions": None,
+                                  "metadata": {"per_arm": {**{a: r["metadata"] for a, r in per.items()},
+                                                           **{a: r["metadata"] for a, r in failed.items()}}}})
+    acts = [dict(a, stage1_arm_query=arm, stage1_id=a["id"]) for arm, r in per.items() for a in r["coarse_actions"]]
+    acts.sort(key=lambda a: (a["approx_start_time"] if a["approx_start_time"] is not None else float("inf"),
+                             a["active_arm"]))
+    for k, a in enumerate(acts, 1):
+        a["id"] = f"A{k}"
+    first = next(iter(per.values()))["metadata"]
+    meta = {"stage": "coarse", "prompt_version": "coarse_v2_arm", "backend": first["backend"],
+            "video": first["video"], "arm_videos": {a: os.path.abspath(p) for a, p in arm_videos.items()},
+            "contexts": contexts or {}, "context": None,
+            "per_arm": {a: r["metadata"] for a, r in per.items()}, "created_unix": round(time.time(), 3)}
+    return {"task_instruction": instruction, "coarse_actions": acts,
+            "timeline": {a: r.get("timeline") for a, r in per.items()},
+            "instruction_discrepancies": [f"[{a} arm] {d}" for a, r in per.items()
+                                          for d in r.get("instruction_discrepancies") or []],
+            "metadata": meta}
 
 
 def save_json(obj: Dict[str, Any], path: str) -> str:

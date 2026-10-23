@@ -1,0 +1,10 @@
+# Stage 3 VLM verification of refined segments (scripts/phase_split/verify_segments_vlm.py).
+backend: qwen38
+backend_options:                 # merged over configs/video_segment.yaml backends.<backend>
+  temperature: 0.0               # short JSON answers: greedy
+  max_tokens: 1024
+pad_s: 0.5                       # clip = segment +- pad on the real timestamps
+max_frames: 12                   # frames per clip (uniform, ends kept)
+max_side: 960                    # keep the 3-panel multi-view frames at full width
+retries: 1                       # one format-correction retry per question
+accept_min_confidence: 0.8       # Stage 2 confidence needed for an "accepted" benchmark label
