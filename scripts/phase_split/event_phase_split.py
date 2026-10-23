@@ -10,7 +10,7 @@ Signal sources (pick one):
                 interaction segments come out low-confidence / unknown (by design).
 Frames: replay frame i == mp4 frame i == HDF5 frame i (RoboTwin's HDF5 drops the last frame), so Stage 1 frame
 indices (nearest real mp4 PTS) are data frames. Outputs in --out: event_segments.json, signals.csv, signals.png,
-and with --clips one labelled mp4 per fine segment (fine_clips/) and per refined coarse action (refined_clips/).
+and with --clips one labelled clip (VP9 .webm) per fine segment (fine_clips/) and per refined coarse action (refined_clips/).
 
   python scripts/phase_split/event_phase_split.py \\
       --coarse data/entry_process/robotwin_coarse/hanging_mug/episode_0000000/qwen38_27b_frames_instr2.json \\
@@ -174,7 +174,8 @@ def main():
     ap.add_argument("--video", default=None, help="mp4 for video times and clips; default: Stage 1 metadata")
     ap.add_argument("--out", required=True)
     ap.add_argument("--clips", action="store_true")
-    ap.add_argument("--ffmpeg", default="auto")
+    ap.add_argument("--ffmpeg", default="auto", help="auto = PATH, then the running env's bin/; none = OpenCV")
+    ap.add_argument("--clip-codec", choices=["vp9", "h264"], default="vp9", help="vp9 = .webm (plays in VS Code)")
     ap.add_argument("--dry-run", action="store_true", help="validate config and inputs exist; no computation")
     ap.add_argument("overrides", nargs="*")
     a = ap.parse_args()
@@ -244,12 +245,12 @@ def main():
                  "approx_end_time": g["video_end_s"]}
                 for arm in ARMS for i, g in enumerate(out_arms[arm]["segments"]) if g["label"] != "idle"]
         write_action_clips({"task_instruction": res["coarse_instruction"], "coarse_actions": fine}, video,
-                           os.path.join(a.out, "fine_clips"), ffmpeg=ff)
+                           os.path.join(a.out, "fine_clips"), ffmpeg=ff, codec=a.clip_codec)
         ref = [{"id": r["id"], "action": r["action"], "active_arm": r["arm"],
                 "manipulated_object": r["status"], "approx_start_time": r.get("video_start_s"),
                 "approx_end_time": r.get("video_end_s")} for r in refined["actions"]]
         write_action_clips({"task_instruction": res["coarse_instruction"], "coarse_actions": ref}, video,
-                           os.path.join(a.out, "refined_clips"), ffmpeg=ff)
+                           os.path.join(a.out, "refined_clips"), ffmpeg=ff, codec=a.clip_codec)
     for arm in ARMS:
         print(arm, " | ".join(f"{g['label']} {g['start_frame']}-{g['end_frame']} ({g['confidence']:.2f})"
                                for g in out_arms[arm]["segments"]))

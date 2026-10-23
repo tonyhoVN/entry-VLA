@@ -638,25 +638,39 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
 
 # ---------------------------------------------------------------------------------------------- clips
 
-class _ClipWriter:
-    """H.264 through ffmpeg when found (plays in browsers / VS Code), else OpenCV mp4v."""
+CLIP_CODECS = {  # codec -> (container extension, ffmpeg encoder arguments)
+    # VP9/WebM plays in VS Code's built-in media preview and in browsers; H.264 needs proprietary codecs there
+    "vp9": (".webm", ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "realtime", "-cpu-used", "8"]),
+    "h264": (".mp4", ["-c:v", "libx264", "-preset", "veryfast"]),
+}
 
-    def __init__(self, path: str, fps: float, size: Tuple[int, int], ffmpeg: Optional[str]):
+
+class _ClipWriter:
+    """ffmpeg (``codec`` in CLIP_CODECS) when available; else OpenCV VP9 WebM, else OpenCV mp4v (MPEG-4 Part 2,
+    which VS Code cannot play). ``self.codec`` records what was written."""
+
+    def __init__(self, path: str, fps: float, size: Tuple[int, int], ffmpeg: Optional[str], codec: str = "vp9"):
         self.path, self.proc, self.cv = path, None, None
         w, h = size
         if ffmpeg:
             import subprocess
-            self.codec = "h264"
+            self.codec = codec
             self.proc = subprocess.Popen(
                 [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-                 "-r", f"{fps:.6f}", "-i", "-", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                 "-r", f"{fps:.6f}", "-i", "-", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *CLIP_CODECS[codec][1],
                  "-pix_fmt", "yuv420p", path], stdin=subprocess.PIPE)
-        else:
-            import cv2
-            self.codec = "mp4v"
-            self.cv = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-            if not self.cv.isOpened():
-                raise RuntimeError(f"cannot open {path} for writing")
+            return
+        import cv2
+        for fourcc, name in (("VP90", "vp9"), ("mp4v", "mp4v")):
+            if name == "vp9" and not path.endswith(".webm"):
+                continue
+            if name == "mp4v" and path.endswith(".webm"):
+                path = self.path = path[:-5] + ".mp4"
+            self.cv = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*fourcc), fps, (w, h))
+            if self.cv.isOpened():
+                self.codec = name
+                return
+        raise RuntimeError(f"cannot open {path} for writing (no ffmpeg, OpenCV has no VP9 / mp4v writer)")
 
     def write(self, rgb: np.ndarray):
         if self.proc:
@@ -675,8 +689,10 @@ class _ClipWriter:
 
 
 def shutil_which_ffmpeg() -> Optional[str]:
+    """ffmpeg on PATH, else the one installed next to the running Python (conda env bin/)."""
     import shutil
-    return shutil.which("ffmpeg")
+    import sys
+    return shutil.which("ffmpeg") or shutil.which("ffmpeg", path=os.path.dirname(sys.executable))
 
 
 def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
@@ -691,8 +707,8 @@ def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
 
 
 def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, label: bool = True,
-                       ffmpeg: Optional[str] = "auto", video_reader: str = "auto") -> Dict[str, Any]:
-    """One mp4 per coarse action: the original frames whose real timestamps lie in [start, end], at the
+                       ffmpeg: Optional[str] = "auto", video_reader: str = "auto", codec: str = "vp9") -> Dict[str, Any]:
+    """One clip (VP9 WebM by default, ``codec``) per coarse action: the original frames whose real timestamps lie in [start, end], at the
     video's own frame rate (1 / median frame interval), so a clip plays at the demo's speed. Overlapping
     actions share frames; actions with an unknown start or end are listed as skipped, not guessed.
     With ``label``, each frame shows the action id/name/arm/object, its interval and the frame's time.
@@ -719,7 +735,7 @@ def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, la
         idx = np.flatnonzero((info.timestamps >= t0 - 1e-6) & (info.timestamps <= t1 + 1e-6))
         if len(idx) == 0:  # interval shorter than a frame: nearest frame
             idx = np.array([int(np.argmin(np.abs(info.timestamps - 0.5 * (t0 + t1))))])
-        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{a['id']}_{a['action']}_{a['manipulated_object']}") + ".mp4"
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{a['id']}_{a['action']}_{a['manipulated_object']}") + CLIP_CODECS[codec][0]
         e.update({"clip": name, "first_frame": int(idx[0]), "last_frame": int(idx[-1]), "num_frames": len(idx),
                   "first_frame_time_s": round(float(info.timestamps[idx[0]]), 4),
                   "last_frame_time_s": round(float(info.timestamps[idx[-1]]), 4)})
@@ -740,14 +756,19 @@ def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, la
             img = f.to_ndarray(format="rgb24") if source == "pyav_pts" else cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
             for j in live:
                 if j["writer"] is None:
-                    j["writer"] = _ClipWriter(j["path"], fps, (img.shape[1], img.shape[0]), ff)
+                    j["writer"] = _ClipWriter(j["path"], fps, (img.shape[1], img.shape[0]), ff, codec)
                 j["writer"].write(_label(img, j["head"] + [f"t={info.timestamps[k]:.2f}s  frame {k}"]) if label else img)
     finally:
         for j in jobs:
             if j["writer"] is not None:
                 j["writer"].close()
+    codecs = set()
+    for j, e in zip(jobs, [e for e in entries if e.get("clip")]):  # a fallback writer may change the extension
+        if j["writer"] is not None:
+            e["clip"], e["codec"] = os.path.basename(j["writer"].path), j["writer"].codec
+            codecs.add(j["writer"].codec)
     index = {"video": info.meta(), "clip_fps": round(fps, 4), "labelled": label,
-             "codec": "h264" if ff else "mp4v", "task_instruction": result.get("task_instruction"), "clips": entries}
+             "codec": sorted(codecs), "ffmpeg": ff, "task_instruction": result.get("task_instruction"), "clips": entries}
     save_json(index, os.path.join(out_dir, "index.json"))
     return index
 

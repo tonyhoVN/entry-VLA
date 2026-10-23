@@ -6,7 +6,7 @@ Library: src/entry_vla/perception/video_segment.py. Stage 2 (keyframe refinement
 The instruction comes from --instruction, or from a RoboTwin instruction JSON (--instruction-json, key
 --instruction-key, entry --instruction-index; default: the first "seen" instruction).
 Output: --output, else <video stem>.coarse_actions.json beside the video. --clips also writes one labelled
-mp4 per action (<output stem>_clips/, index.json); --clips-from <result.json> cuts clips without a model call. A failed run writes
+clip per action (VP9 .webm by default; <output stem>_clips/, index.json); --clips-from <result.json> cuts clips without a model call. A failed run writes
 <output>.failed.json with every raw answer and validation error, and exits 1.
 
   # Cosmos 3 served by vLLM on the server (tunnel or local); RoboTwin hanging_mug episode 0
@@ -61,7 +61,7 @@ def read_instruction(a):
 
 def write_clips(a, res, out_dir):
     idx = vs.write_action_clips(res, a.video, out_dir, label=not a.no_label,
-                                ffmpeg=None if a.ffmpeg in ("none", "") else a.ffmpeg)
+                                ffmpeg=None if a.ffmpeg in ("none", "") else a.ffmpeg, codec=a.clip_codec)
     for c in idx["clips"]:
         logging.info("%s %s: %s", c["id"], c["action"], c["clip"] or c["skipped"])
     logging.info("clips (%s, %.2f fps) in %s", idx["codec"], idx["clip_fps"], out_dir)
@@ -91,7 +91,10 @@ def main():
     ap.add_argument("--clips-from", default=None, metavar="JSON",
                     help="only cut clips from an existing result JSON for --video (no model call)")
     ap.add_argument("--no-label", action="store_true", help="clips without the burned-in label")
-    ap.add_argument("--ffmpeg", default="auto", help="ffmpeg binary for H.264 clips (auto = PATH, else OpenCV mp4v)")
+    ap.add_argument("--ffmpeg", default="auto",
+                    help="ffmpeg binary (auto = PATH, then the running env's bin/; none = OpenCV writer)")
+    ap.add_argument("--clip-codec", choices=sorted(vs.CLIP_CODECS), default="vp9",
+                    help="vp9 = .webm (plays in VS Code), h264 = .mp4")
     ap.add_argument("--dry-run", action="store_true",
                     help="validate the config and print the prompt; no video decode, model or network call")
     ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides, e.g. sampling.max_frames=32")
