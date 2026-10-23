@@ -340,5 +340,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Demo content (1 fps head-camera stills, rough): image-left arm grasps the mug 0-3 s, rotates and sets it down by ~5 s;
   image-right arm grasps it ~6-8 s and hangs it ~8-12.5 s. Qwen3-VL-4B and Cosmos3 both miss the second arm and mirror the
   instruction's verbs.
-- Qwen/Qwen3.8-27B (bf16, 55.6 GB, `Qwen3_5ForConditionalGeneration`, supported by vllm 0.21.0): download started
-  2026-10-22 in tmux window `qwen38_dl` (~3.5 MB/s, ~4-5 h), log `logs/phase_split/download_qwen38_27b.log`. Not run yet.
+- Qwen/Qwen3.8-27B (bf16, 55.6 GB, `Qwen3_5ForConditionalGeneration`) downloaded to the server HF cache (1 h 38 min).
+  vLLM 0.21 serve needs `VLLM_USE_FLASHINFER_SAMPLER=0` (FlashInfer top-k JIT, no nvcc) and `--max-num-seqs 16` (hybrid
+  model: default 1024 > 654 Mamba cache blocks); both in serve_vlm.sh. Ready in ~140 s on GPU 1.
+- hanging_mug ep 0, second instruction "Use your left arm to pick the mug, place it in the middle, then use right hand to
+  pickup and hang it onto the rack." (2026-10-23; outputs `*_instr2.json` + clips): Qwen3.8 frames 4 actions left pick
+  0-4 / place 4-6.5 / right pick 7-9 / right hang 9-12.4 (closest to the stills); Qwen3.8 video merges right pick into hang;
+  Qwen3-VL-4B same 4-step structure; Cosmos3 video 3 actions (pick, "lift", right hang), Cosmos3 frames rejected twice
+  (`place_in_middle`, `hang_onto_rack`). With the original instruction every model reported left arm only + "rotate".
+  Same video, structure follows the instruction: arm assignment and step list are largely instruction-driven, not
+  video-grounded. observed_result is "success" in every answer. Video mode uses ~1.7k prompt tokens vs ~3k for 26 frames.

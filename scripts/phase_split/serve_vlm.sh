@@ -30,9 +30,11 @@ case "$CMD:$MODEL" in
       --tensor-parallel-size 1 --mm-encoder-tp-mode data --async-scheduling \
       --allowed-local-media-path / --media-io-kwargs '{"video": {"num_frames": -1}}' \
       --limit-mm-per-prompt "$LIMITS" --host 127.0.0.1 --port "$PORT" ;;
-  serve:qwen38_27b)  # bf16 dense 27B on one 96 GB GPU; no reasoning parser (the client strips <think>)
-    CUDA_VISIBLE_DEVICES=$GPU exec vllm serve Qwen/Qwen3.8-27B \
-      --tensor-parallel-size 1 --max-model-len 65536 --mm-encoder-tp-mode data \
+  serve:qwen38_27b)  # bf16 dense 27B on one 96 GB GPU; no reasoning parser (the client strips <think>);
+    # FlashInfer top-k sampler JIT-compiles (no nvcc in the env) -> PyTorch sampler; hybrid (Mamba-cache) model:
+    # the default max_num_seqs 1024 exceeds the cache blocks, one client needs few
+    VLLM_USE_FLASHINFER_SAMPLER=0 CUDA_VISIBLE_DEVICES=$GPU exec vllm serve Qwen/Qwen3.8-27B \
+      --tensor-parallel-size 1 --max-model-len 65536 --max-num-seqs 16 --mm-encoder-tp-mode data \
       --media-io-kwargs '{"video": {"num_frames": -1}}' \
       --limit-mm-per-prompt "$LIMITS" --host 127.0.0.1 --port "$PORT" ;;
   *) echo "unknown: $CMD $MODEL" >&2; exit 2 ;;
