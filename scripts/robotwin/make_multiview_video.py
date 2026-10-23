@@ -29,6 +29,27 @@ VIEWS = {"head": ("cam_head", "HEAD"), "left_wrist": ("cam_left_wrist", "LEFT WR
          "right_wrist": ("cam_right_wrist", "RIGHT WRIST")}
 
 
+WRIST_HINT = ("While this arm holds and moves an object, the object stays still in the WRIST image and the background "
+              "moves; after it releases an object and moves away, the object shifts away from the fingers.")
+
+
+def arm_context(side_phrase, wrist_only, fixed="HEAD"):
+    """Camera description for one arm's video. side_phrase: where that arm is in the fixed view, e.g. "the arm you
+    annotate is on the right side" (from calibration), or None."""
+    if wrist_only:
+        return ("The video shows one camera, WRIST, mounted on the gripper of ONE robot arm: the arm you annotate. "
+                "The camera moves with that arm; its fingers are near the bottom of the image, and an object held "
+                "between them is held by that arm. " + WRIST_HINT)
+    ctx = [f"The video shows 2 camera panels side by side: {fixed} (left panel), a fixed camera looking at the robot "
+           "workspace, and WRIST (right panel), a camera mounted on the gripper of ONE robot arm: the arm you "
+           "annotate. Each panel has its name in its top-left corner.",
+           "The WRIST camera moves with that arm; its fingers are near the bottom of the WRIST panel, and an object "
+           "held between them is held by that arm. " + WRIST_HINT]
+    if side_phrase:
+        ctx.append(f"In the {fixed} image, {side_phrase}. The robot has a second arm; ignore what it does.")
+    return " ".join(ctx)
+
+
 def head_side(f, arm, stride=10):
     """Median image column of the arm's TCP projected into the head camera (in front of it), as a fraction of the
     width; None if never in front. Extrinsics are OpenGL camera-to-world (x right, y up, looking along -z)."""
@@ -89,25 +110,13 @@ def main():
             w.write(frame)
         w.close()
 
-    if a.arm and a.wrist_only:
-        ctx = ["The video shows one camera, WRIST, mounted on the gripper of ONE robot arm: the arm you annotate. "
-               "The camera moves with that arm; its fingers are near the bottom of the image, and an object held "
-               "between them is held by that arm. While this arm holds and moves an object, the object stays still in the WRIST image and the background moves; "
-               "after it releases an object and moves away, the object shifts away from the fingers."]
     if a.arm:
         side = side_text(a.arm)
-        ctx = ctx if a.wrist_only else ["The video shows 2 camera panels side by side: HEAD (left panel), a fixed camera looking at the robot "
-               "workspace, and WRIST (right panel), a camera mounted on the gripper of ONE robot arm: the arm you "
-               "annotate. Each panel has its name in its top-left corner.",
-               "The WRIST camera moves with that arm; its fingers are near the bottom of the WRIST panel, and an object "
-               "held between them is held by that arm. While this arm holds and moves an object, the object stays still in the WRIST image and the background moves; "
-               "after it releases an object and moves away, the object shifts away from the fingers."]
-        if side and not a.wrist_only:
-            ctx.append(f"In the HEAD image, the arm you annotate is on the {side} side. The robot has a second arm; "
-                       "ignore what it does.")
+        ctx = arm_context(None if a.wrist_only else (f"the arm you annotate is on the {side} side" if side else None),
+                          a.wrist_only)
         meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
                 "views": views, "arm": a.arm, "frame_map": "video frame i == HDF5 frame i == replay frame i",
-                "head_tcp_column_fraction": sides, "camera_context": " ".join(ctx)}
+                "head_tcp_column_fraction": sides, "camera_context": ctx}
         with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
             json.dump(meta, fh, indent=1)
         print(json.dumps({k: meta[k] for k in ("frames", "arm", "camera_context")}, indent=1))

@@ -134,6 +134,26 @@ def signals_from_states(d, cfg, object_name=None):
     return arms, per_arm, meta, tokens
 
 
+def signals_from_cache(d, cfg, object_name=None):
+    """Generic precomputed Stage 2 signals (signals.npz / signals.json, e.g. scripts/phase_split/extract_rlbench_signals.py):
+    t, tcp/<arm> (T,4,4), aperture/<arm>, object_pos/<obj>, distance/<arm>/<obj>, contact/<arm>/<obj> (NaN = no
+    evidence). Object positions are partial-view centroids (object_cloud); no rotation or support signals."""
+    S = np.load(os.path.join(d, "signals.npz"))
+    J = json.load(open(os.path.join(d, "signals.json")))
+    objs = [o for o in J["objects"] if not object_name or object_name in o]
+    arms, per_arm = {}, {}
+    for arm in ARMS:
+        tcp = S[f"tcp/{arm}"]
+        arms[arm] = es.ArmSignals(arm, S["t"], tcp[:, :3, 3], S[f"aperture/{arm}"], "measured", 0.0, None, None,
+                                  "sim_contact", tcp[:, :3, :3])
+        per_arm[arm] = {o: (es.ObjectSignals(o, S[f"object_pos/{o}"], None, None, None, "object_cloud"),
+                            S[f"distance/{arm}/{o}"], S[f"contact/{arm}/{o}"]) for o in objs}
+    meta = {"source": J.get("source", "signal_cache"), "signals": os.path.abspath(d), "objects": objs,
+            "object_names": J.get("object_names", {}), "object_tokens": {}, "time": J.get("time"),
+            "frames": J.get("frames"), "note": J.get("note")}
+    return arms, per_arm, meta, {}
+
+
 def signals_from_hdf5(path, object_name):
     import h5py
     with h5py.File(path, "r") as f:
@@ -210,6 +230,7 @@ def main():
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--states", help="replay states dir (replay_object_states.py)")
     src.add_argument("--hdf5", help="RoboTwin demo HDF5 (gripper + TCP only)")
+    src.add_argument("--signals", help="precomputed signal cache dir (signals.npz/json), e.g. extract_rlbench_signals.py")
     ap.add_argument("--object", default=None, help="actor name or substring; default: most common Stage 1 object")
     ap.add_argument("--video", default=None, help="mp4 for video times and clips; default: Stage 1 metadata")
     ap.add_argument("--out", required=True)
@@ -225,13 +246,17 @@ def main():
     obj_name = a.object
     video = a.video or (coarse["metadata"]["video"]["path"] if coarse else None)
     if a.dry_run:
-        for p_ in (a.states, a.hdf5, video):
+        for p_ in (a.states, a.hdf5, a.signals, video):
             if p_ and not os.path.exists(p_):
                 raise SystemExit(f"missing: {p_}")
         print(json.dumps({"params": cfg["params"], "object": obj_name, "video": video, "out": a.out}, indent=1))
         return
-    arms, per_arm, meta, tokens = signals_from_states(a.states, cfg, obj_name) if a.states else \
-        signals_from_hdf5(a.hdf5, obj_name)
+    if a.states:
+        arms, per_arm, meta, tokens = signals_from_states(a.states, cfg, obj_name)
+    elif a.signals:
+        arms, per_arm, meta, tokens = signals_from_cache(a.signals, cfg, obj_name)
+    else:
+        arms, per_arm, meta, tokens = signals_from_hdf5(a.hdf5, obj_name)
     T = len(next(iter(arms.values())).t)
     results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in ARMS}
     vt = None
@@ -283,7 +308,8 @@ def main():
             for arm in ARMS:
                 for o in objs:
                     _, dd, cc = per_arm[arm][o]
-                    row += ["" if dd is None else round(float(dd[t]), 5), "" if cc is None else int(cc[t])]
+                    row += ["" if dd is None or not np.isfinite(dd[t]) else round(float(dd[t]), 5),
+                            "" if cc is None or not np.isfinite(cc[t]) else int(cc[t])]
             w.writerow(row)
     plot(os.path.join(a.out, "signals.png"), arms, per_arm, results, refined["actions"])
     if a.clips and vt is not None:

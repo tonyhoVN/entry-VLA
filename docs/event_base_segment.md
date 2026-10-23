@@ -18,6 +18,7 @@ Per arm, every frame gets one primitive. Each primitive belongs to one phase.
 |---|---|---|
 | `idle` | transit | arm still, before its first or after its last interaction |
 | `approach` | transit | free motion toward the next interaction |
+| `move` | transit | free motion of an arm that has no interaction in the whole episode |
 | `retreat` | transit | free motion away after an interaction |
 | `grasp` | manipulation | closing near the object, through contact, until lift-off |
 | `lift` | manipulation | held object leaves its support, until it rose `lift_height` |
@@ -161,7 +162,8 @@ Gripper events come from the aperture alone, independently of contact.
 For each contact run [c0, c1] of C, in time order. `prev_end` is the last frame of the previous interaction, −1 at
 the start.
 
-**4a. Non-prehensile.** H is never true inside [c0, c1].
+**4a. Non-prehensile.** H is never true inside [c0, c1], or no closing event belongs to this contact (a gripper
+closed beforehand that presses a button or pushes a door).
 - Label [c0, c1] `push` if the object moves anywhere inside (M), else `touch`.
 - Without object pose it is always `touch`, and its confidence is limited by the object cap.
 - A closed gripper is required for every grasp label, so a push can never become a grasp (test 3).
@@ -200,6 +202,7 @@ object height, or the TCP height when there is no object pose (the `ee_proxy` ca
    extend the stretch while ‖x_O(t) − x_rel‖ ≤ `place_radius` (5 cm). p0 is the first frame of that final
    stretch, never earlier than l1.
 4. **Labels:** [l0, l1) = `lift`, [l1, p0) = `transport`, [p0, r) = `place`. Frames [s0, l0) keep `grasp`.
+   With no opening event (the object is still held at the end, e.g. pick_up_cup), there is no `place`: p0 = r.
 
 Place therefore ends at release onset, and its end state (supported, on target, unknown) is read from S and A just
 after the interaction. This is what separates `place` from `hang` in section 4.
@@ -213,7 +216,7 @@ Each maximal run [s, e] of non-interaction frames is classified by its neighbour
 | yes | yes | `retreat` on [s, k), `approach` on [k, e] |
 | no | yes | `approach` |
 | yes | no | `retreat` |
-| no | no | `approach` (undecided; it falls to `unknown` in step 7 because it has no contact evidence) |
+| no | no | `move`: the arm has no interaction at all. Without contact evidence it falls to `unknown` in step 7 |
 
 The split k is the frame of maximum distance to the object. Without a distance, k is the frame farthest from both
 contact positions, i.e. the maximum of min(‖x_E(t) − x_E(s−1)‖, ‖x_E(t) − x_E(e+1)‖).

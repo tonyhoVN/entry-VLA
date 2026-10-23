@@ -40,7 +40,12 @@ for t in "$@"; do
       --output "$C/$TAG.json" --clips sampling.max_side=960 >> "$LOG" 2>&1 || { echo "stage 1 failed"; continue; }
   $PY scripts/phase_split/event_phase_split.py --coarse "$C/$TAG.json" --states "$ST" --out "$F" --clips >> "$LOG" 2>&1 \
       || { echo "stage 2 failed"; continue; }
-  $PY scripts/phase_split/verify_segments_vlm.py --event "$F/event_segments.json" --base-url "$BASE_URL" >> "$LOG" 2>&1 \
-      || { echo "stage 3 failed"; continue; }
+  for arm in left right; do  # Stage 3 on wrist-only clips (fewer arm / object confusions than HEAD + WRIST)
+    [ -f "$V/wrist_$arm.mp4" ] || $PY scripts/robotwin/make_multiview_video.py --hdf5 "$RAW/data/$E.hdf5" --arm $arm \
+        --wrist-only --out "$V/wrist_$arm.mp4" >> "$LOG" 2>&1
+  done
+  VER=(); [ "$MODE" = per_arm ] && VER=(--arm-video "left=$V/wrist_left.mp4" --arm-video "right=$V/wrist_right.mp4")
+  $PY scripts/phase_split/verify_segments_vlm.py --event "$F/event_segments.json" --base-url "$BASE_URL" "${VER[@]}" \
+      >> "$LOG" 2>&1 || { echo "stage 3 failed"; continue; }
   echo "=== $t done $(date)" | tee -a "$LOG"
 done

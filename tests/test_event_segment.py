@@ -193,8 +193,8 @@ def test_closing_before_contact_and_opening_after_belong_to_grasp_and_release():
     assert g["release"]["start_frame"] == 98 and g["release"]["end_frame"] == 104
     assert g["retreat"]["start_frame"] == 105
     arm.distance = np.where(arm.contact > 0, 0.0, 0.2)  # closing far from the object is not part of the grasp:
-    g2 = next(x for x in es.label_arm(arm, obj).segments if x["candidate"] == "grasp")  # closed gripper arrives,
-    assert g2["start_frame"] == 30 and g2["label"] == "unknown"                       # no closure evidence left
+    labs = {x["label"] for x in es.label_arm(arm, obj).segments}  # a gripper closed beforehand presses / pushes
+    assert "grasp" not in labs and labs & {"push", "touch"}
 
 
 def test_order_alignment_left_only_coarse_on_handover_demo():
@@ -275,3 +275,21 @@ def test_simultaneous_two_arm_actions_keep_their_arms():
     out = es.refine_coarse(coarse, res)
     assert [(a["id"], a["status"], a["arm"]) for a in out["actions"]] == [("A1", "refined", "right"),
                                                                         ("A2", "refined", "left")]
+
+
+def test_held_until_the_end_is_not_placed_and_lone_motion_is_move():
+    # pick_up_cup: the demo ends with the cup lifted and held (no opening); the other arm only moves
+    arm, obj = pick_place()
+    k = 60
+    for f in (arm.ee_pos, obj.pos):
+        f[k:] = f[k - 1] + np.linspace(0, 0.1, T - k)[:, None] * np.array([0, 0, 1])
+    arm.aperture[k:] = 0.2
+    arm.contact[k:] = 1.0
+    arm.distance[k:] = 0.0
+    obj.support_contact[k:] = 0.0
+    labs = [g["label"] for g in es.label_arm(arm, obj).segments]
+    assert "place" not in labs and "release" not in labs and labs[-1] in ("transport", "lift"), labs
+    other, _ = pick_place()
+    other.contact, other.distance = np.zeros(T), np.full(T, 0.3)
+    labs = {g["label"] for g in es.label_arm(other, None).segments}
+    assert labs <= {"move", "idle"} and "move" in labs

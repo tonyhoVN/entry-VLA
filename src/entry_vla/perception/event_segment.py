@@ -22,9 +22,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-PRIMITIVES = ("idle", "approach", "grasp", "lift", "transport", "place", "release", "retreat", "push", "touch",
-              "unknown")
-TRANSIT = ("idle", "approach", "retreat")
+PRIMITIVES = ("idle", "move", "approach", "grasp", "lift", "transport", "place", "release", "retreat", "push",
+              "touch", "unknown")
+TRANSIT = ("idle", "move", "approach", "retreat")
 PHASE = {**{k: "transit" for k in TRANSIT}, **{k: "manipulation" for k in PRIMITIVES if k not in TRANSIT}}
 PHASE["unknown"] = "unknown"
 
@@ -36,6 +36,7 @@ ACTION_SPANS = {"pick_up": ("grasp", "lift"), "lift": ("lift", "lift"),
                 "press": ("touch", "push"), "open": ("push", "push"), "close": ("push", "push"),
                 "wipe": ("push", "push"), "flip": ("push", "push")}
 PLACE_LIKE = ("place", "hang", "insert", "stack")
+PUSH_LIKE = ("push", "pull", "slide", "press", "open", "close", "wipe", "flip")
 
 
 @dataclass
@@ -74,7 +75,7 @@ class EventParams:
     cap: Dict[str, float] = field(default_factory=lambda: {
         "sim_contact": 1.0, "estimated_contact": 0.8, "distance": 0.8, "none": 0.0,
         "measured_gripper": 1.0, "commanded_gripper": 0.7,
-        "object_pose": 1.0, "ee_proxy": 0.5, "no_object": 0.3})
+        "object_pose": 1.0, "object_cloud": 0.8, "ee_proxy": 0.5, "no_object": 0.3})
 
 
 @dataclass
@@ -98,6 +99,7 @@ class ObjectSignals:
     rot: Optional[np.ndarray] = None             # (T, 3, 3)
     support_contact: Optional[np.ndarray] = None # (T,) object-support contact probability (table, ...)
     target_contact: Optional[np.ndarray] = None  # (T,) object-target contact probability (rack, ...), not support
+    pos_source: str = "object_pose"              # "object_pose" (tracked pose) | "object_cloud" (partial-view centroid)
 
 
 # ---------------------------------------------------------------------------------------------- primitives
@@ -258,10 +260,10 @@ def _object_interactions(arm: ArmSignals, obj: Optional[ObjectSignals], p: Event
     contact = hysteresis(prob, p.contact_on, p.contact_off, p.persist_on, p.persist_off)
     holding = contact & closed & on_object
     if obj is not None and obj.pos is not None:
-        opos, osrc = np.asarray(obj.pos, float), "object_pose"
+        opos, osrc = np.asarray(obj.pos, float), obj.pos_source
     else:
         opos, osrc = None, "no_object"
-    moving = _window_change(opos, w) > p.move_eps if opos is not None else None
+    moving = _window_change(opos, w) > p.move_eps if opos is not None else None  # NaN (unseen) -> not moving
     rotating = rotation_episodes(np.asarray(obj.rot, float), p) if (obj is not None and obj.rot is not None) else None
     rigid = None
     if opos is not None and arm.ee_rot is not None:
@@ -273,9 +275,20 @@ def _object_interactions(arm: ArmSignals, obj: Optional[ObjectSignals], p: Event
               if obj is not None and obj.target_contact is not None else None)
     lab = np.array([None] * T, dtype=object)
     intervals, prev_end = [], -1
+    def closing_for(c0, c1, prev_end):
+        """Closing runs that belong to this contact: they start after the previous interaction, no later than the
+        contact ends, end at most event_gap frames before it starts, and begin near the object when that is known."""
+        out_ = []
+        for a_, b_ in ev["closing"]:
+            near_obj = arm.distance is None or not np.isfinite(arm.distance[a_ - 1]) or arm.distance[a_ - 1] <= p.grasp_zone
+            if prev_end < a_ <= c1 + 1 and b_ >= c0 - p.event_gap and near_obj:
+                out_.append((a_, b_))
+        return out_
+
     for c0, c1 in runs(contact):
         held = np.flatnonzero(holding[c0:c1 + 1]) + c0
-        if len(held) == 0:  # contact without a closed grasp: non-prehensile
+        cl = closing_for(c0, c1, prev_end)
+        if len(held) == 0 or not cl:  # no closed grasp, or a gripper closed beforehand (pressing): non-prehensile
             mv = moving[c0:c1 + 1].any() if moving is not None else False
             lab[c0:c1 + 1] = "push" if mv else "touch"
             intervals.append({"s0": c0, "e0": c1, "priority": 0})
@@ -284,11 +297,7 @@ def _object_interactions(arm: ArmSignals, obj: Optional[ObjectSignals], p: Event
         h0, h1 = int(held[0]), int(held[-1])
         kmin = h0 + int(np.argmin(g[h0:h1 + 1]))  # gripper fully closed on the object
         # closing that leads into this contact (fingers often close before they touch)
-        s0 = c0
-        for a_, b_ in ev["closing"]:
-            near_obj = arm.distance is None or not np.isfinite(arm.distance[a_ - 1]) or arm.distance[a_ - 1] <= p.grasp_zone
-            if a_ <= c0 + 1 and b_ >= c0 - p.event_gap and a_ > prev_end and near_obj:
-                s0 = min(s0, a_)
+        s0 = min([c0] + [a_ for a_, b_ in cl if a_ <= c0 + 1])
         # opening that ends the hold, possibly continuing after the fingers lose contact
         op = [(a_, b_) for a_, b_ in ev["opening"] if kmin < a_ <= c1 + p.event_gap]
         rel_on, e0 = (min(op[0][0], h1 + 1), max(c1, op[0][1])) if op else (h1 + 1, c1)
@@ -298,20 +307,24 @@ def _object_interactions(arm: ArmSignals, obj: Optional[ObjectSignals], p: Event
         prev_end = e0
         # vertical / transport structure of the held part
         z = opos[:, 2] if opos is not None else arm.ee_pos[:, 2]
-        off = ~support if support is not None else z > z[c0] + p.lift_dz
+        z0 = z[c0] if np.isfinite(z[c0]) else (np.nanmean(z[c0:c0 + 5]) if np.isfinite(z[c0:c0 + 5]).any() else np.nan)
+        off = ~support if support is not None else z > z0 + p.lift_dz
         lo = [t for t in range(c0, rel_on) if off[t] and holding[t]]
         if not lo:
             continue
         liftoff = lo[0]
-        rise = np.flatnonzero(z[liftoff:rel_on] - z[c0] >= p.lift_height)
+        rise = np.flatnonzero(z[liftoff:rel_on] - z0 >= p.lift_height)
         lift_end = liftoff + int(rise[0]) if len(rise) else rel_on
         pos_src = opos if opos is not None else arm.ee_pos
-        final = pos_src[rel_on - 1]
-        near = np.linalg.norm(pos_src[lift_end:rel_on] - final, axis=1) <= p.place_radius
-        k = len(near)  # place = the final stretch that stays near the release position
-        while k > 0 and near[k - 1]:
-            k -= 1
-        place_start = lift_end + k
+        if op:  # place = the final stretch that stays near the release position
+            final = pos_src[rel_on - 1]
+            near = np.linalg.norm(pos_src[lift_end:rel_on] - final, axis=1) <= p.place_radius
+            k = len(near)
+            while k > 0 and near[k - 1]:
+                k -= 1
+            place_start = lift_end + k
+        else:  # never released (e.g. the demo ends holding it): no place
+            place_start = rel_on
         lab[liftoff:lift_end] = "lift"
         lab[lift_end:place_start] = "transport"
         lab[max(place_start, lift_end):rel_on] = "place"
@@ -401,19 +414,19 @@ def label_arm_multi(arm: ArmSignals, objects: Dict[str, Tuple[Optional[ObjectSig
         elif prev_inter:
             labels[s:e + 1] = "retreat"
             owner[s:e + 1] = [owner[s - 1]] * (e + 1 - s)
-        else:  # no interaction found at all: moving frames stay undecided (approach needs contact evidence)
-            labels[s:e + 1] = "approach"
+        else:  # no interaction in the whole episode: free motion toward nothing; needs contact evidence like approach
+            labels[s:e + 1] = "move"
         k = s  # still frames at the edges of free motion are idle
-        while k <= e and ee_still[k] and labels[k] in ("approach", "idle") and not prev_inter:
+        while k <= e and ee_still[k] and labels[k] in ("approach", "move", "idle") and not prev_inter:
             labels[k], owner[k] = "idle", None
             k += 1
         k = e
-        while k >= s and ee_still[k] and labels[k] in ("retreat", "approach", "idle") and not next_inter:
+        while k >= s and ee_still[k] and labels[k] in ("retreat", "approach", "move", "idle") and not next_inter:
             labels[k], owner[k] = "idle", None
             k -= 1
 
     # step 7: confidence per segment; low confidence -> unknown
-    need = {"approach": ("contact",), "retreat": ("contact",), "idle": (),
+    need = {"approach": ("contact",), "retreat": ("contact",), "move": ("contact",), "idle": (),
             "grasp": ("contact", "gripper"), "release": ("contact", "gripper"),
             "lift": ("contact", "gripper", "object"), "transport": ("contact", "gripper", "object"),
             "place": ("contact", "gripper", "object"), "push": ("contact", "object"), "touch": ("contact",)}
@@ -541,6 +554,8 @@ def _spans(res: ArmResult, kind: str) -> List[Tuple[int, int, List[Dict], Option
         if kind in PLACE_LIKE:
             starts = [i for i, c in enumerate(cands) if c in ("transport", "place")]
             ends = [i for i, c in enumerate(cands) if c == "release"]
+        elif kind in PUSH_LIKE:  # articulated / non-prehensile: the whole interaction, grasped handle or not
+            starts, ends = [0], [len(cands) - 1]
         else:
             starts = [i for i, c in enumerate(cands) if c == first]
             ends = [i for i, c in enumerate(cands) if c == last]
