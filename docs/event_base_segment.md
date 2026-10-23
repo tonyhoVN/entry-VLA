@@ -71,39 +71,224 @@ they touch (frames 44–50, contact from 51) and finish opening after they lose 
 distinguishes closing on the object from closing on nothing. It needs a measured width; with a commanded gripper it
 is assumed, at lower confidence.
 
-## 3. Labelling, per arm and target object
+## 3. Phase-split algorithm
 
-For each contact interval [c0, c1]:
+`label_arm(arm, object, params)` in `event_segment.py` runs once per arm, against that arm's target object. Every
+frame first gets exactly one primitive. The phases follow from the primitives, and the entry frames from the phases.
+The arm's segments never depend on the other arm or on Stage 1; Stage 1 is used only afterwards, in section 4.
 
-1. No holding inside: `push` if the object moves (pose available), else `touch`. A push without closure never
-   becomes a grasp (test 3).
-2. Holding from h0 to h1:
-   - The grasp starts at the closing run that ends within `event_gap` frames before c0. The gripper must be within
-     `grasp_zone` of the object when that run starts. Otherwise the grasp starts at c0, with no closure evidence.
-   - The release starts at the first opening after the gripper's minimum, and ends at max(c1, end of that opening).
-   - Inside the held part:
-     - lift-off = first held frame off support (support contact off, or object z > grasp z + `lift_dz`);
-     - lift = until the rise reaches `lift_height`;
-     - place = the final stretch within `place_radius` of the release position;
-     - transport = between lift and place.
+### 3.0 Notation
 
-   Contact stays on throughout, so grasp, lift and transport are separated by object state, not by contact
-   (test 2).
-3. Free runs between interactions are split at the frame farthest from the object (else farthest from both contact
-   positions): `retreat` before the split, `approach` after it. Still frames at the start or end become `idle`.
+| Symbol | Meaning |
+|---|---|
+| t = 0 … T−1 | data frames; [a, b] includes both ends, [a, b) excludes b |
+| p_c(t) | gripper–object contact probability (step 1) |
+| d(t) | gripper geometry ↔ object surface distance (m) |
+| g(t) | normalised aperture, 1 = open; g_empty = aperture of an empty full closure |
+| x_O(t), R_O(t) | object position / rotation (world); x_E(t), R_E(t) TCP pose |
+| C, G, H | binary contact, closed, holding states (step 2) |
+| S, A | object on its support (table), object on a target (rack) |
+| Δ_w f(t) | ‖f(t+w) − f(t−w)‖ with indices clamped to [0, T−1], w = `window` = 2 |
 
-Without object pose, the TCP stands in for the held object (`ee_proxy`, cap 0.5). Without contact and distance, the
-interaction structure cannot be decided, and those segments come out `unknown`.
+Default parameter values are in `configs/event_segment.yaml`; names below are the `EventParams` fields.
 
-**Confidence.** A segment's confidence is the minimum, over the evidence it needs, of:
-- contact: mean |2p − 1| × cap;
-- gripper:
-  - for grasp and release, the size of the closing or opening change (change / 0.5, capped) × cap;
-  - for held segments, how clearly closed the gripper is;
-- object: the source cap.
+### 3.1 Step 1: per-frame evidence
 
-Below `unknown_conf` (0.3) the label becomes `unknown`. A real contact estimate hovering near 0.5 or missing yields
-unknown or low confidence, never a confident grasp (test 4).
+Contact probability, in priority order:
+1. the contact signal where defined (simulator flag 0/1, or a real estimate);
+2. else, where the distance is defined, `p_c = clip((d_far − d) / (d_far − d_near), 0, 1)`
+   (d_near = 3 mm, d_far = 15 mm);
+3. else NaN.
+
+Each frame also gets an evidence strength `m_c(t) = |2 p_c − 1| × cap(source)`, with NaN counted as 0. So a
+certain "no contact" counts as much as a certain contact, and a value near 0.5 counts as nothing.
+
+Gripper strength: `m_g(t) = clip(2 |2 g − 1|, 0, 1) × cap(gripper source)` (measured 1.0, commanded 0.7).
+
+### 3.2 Step 2: binary states
+
+Every probability is turned into a state with a Schmitt trigger plus persistence. The state switches on at the
+first of `n_on` consecutive frames with p ≥ `on`, and off at the first of `n_off` consecutive frames with p ≤ `off`;
+otherwise it keeps its value. NaN frames never cause a switch.
+
+| State | Input | on / off | n_on / n_off |
+|---|---|---|---|
+| C contact | p_c | 0.6 / 0.4 | 2 / 2 |
+| G closed | 1 − g | 1 − 0.45 / 1 − 0.55 (closed when g ≤ 0.45, open again when g ≥ 0.55) | 1 / 1 |
+| S supported | object–support contact | 0.6 / 0.4 | 2 / 2 |
+| A on target | object–target contact | 0.6 / 0.4 | 2 / 2 |
+
+Derived states:
+- **On object** = g > g_empty + `empty_margin`: the closed fingers are blocked by the object, not closed on
+  nothing. This needs a measured aperture; with a commanded gripper it is assumed true.
+- **Holding** H = C ∧ G ∧ on-object.
+- **Moving** M = Δ_w x_O > `move_eps` (3 mm), with object pose only.
+- **Rigid** = Δ_w (R_Eᵀ (x_O − x_E)) < `rigid_dp` (5 mm), i.e. the object is still in the TCP frame. This is
+  reported as evidence only. `rigid_dr` is not used yet.
+- **Rotation episodes:** frames where the windowed angle between R_O(t−w) and R_O(t+w) exceeds `rot_eps`
+  (0.05 rad). Runs separated by ≤ `event_gap` frames are merged. A run is kept only if the object turns by
+  ≥ `rot_net` (15°) from its orientation at the run start.
+
+### 3.3 Step 3: gripper events
+
+Gripper events come from the aperture alone, independently of contact.
+1. Let dg(t) = g(t+1) − g(t). A frame is closing where dg < −`grip_vel` (0.005), and opening where
+   dg > `grip_vel`.
+2. Runs separated by ≤ 2 frames are merged. Recorders repeat frames, which gives dg = 0 inside a real motion.
+3. A run counts only if its total change is ≥ `open_delta` (0.05).
+4. A run [a, b] is reported with a = first frame showing the change and b = first frame at the new level.
+
+### 3.4 Step 4: interactions
+
+For each contact run [c0, c1] of C, in time order. `prev_end` is the last frame of the previous interaction, −1 at
+the start.
+
+**4a. Non-prehensile.** H is never true inside [c0, c1].
+- Label [c0, c1] `push` if the object moves anywhere inside (M), else `touch`.
+- Without object pose it is always `touch`, and its confidence is limited by the object cap.
+- A closed gripper is required for every grasp label, so a push can never become a grasp (test 3).
+
+**4b. Prehensile.** H holds on frames h0 … h1 inside [c0, c1].
+- **Full closure:** k_min = argmin of g over [h0, h1], the frame where the fingers are fully closed on the object.
+- **Grasp start s0.** Start from s0 = c0. Every closing run [a, b] that satisfies all of the following moves s0 to
+  min(s0, a):
+  - a ≤ c0 + 1 (the run starts before or at contact);
+  - b ≥ c0 − `event_gap` (it ends at most 10 frames before contact);
+  - a > prev_end (it does not belong to the previous interaction);
+  - d(a − 1) ≤ `grasp_zone` (5 cm) when the distance is known.
+
+  The fingers usually close before they touch. A closing that starts far from the object, such as pre-shaping
+  during transit, is not part of the grasp.
+- **Release.**
+  - The opening run is the first [a, b] with k_min < a ≤ c1 + `event_gap`.
+  - Release onset r = min(a, h1 + 1); interaction end e0 = max(c1, b), because the fingers often still touch the
+    object after they finish opening.
+  - With no opening run: r = h1 + 1 and e0 = c1.
+- **Labels:** [s0, r) = `grasp` and [r, e0] = `release`. Frames [s0, e0] are marked as interaction, and
+  prev_end = e0.
+
+### 3.5 Step 5: the held part (inside [c0, r))
+
+The held part is split by the object's state, not by contact, which stays on throughout (test 2). Here z is the
+object height, or the TCP height when there is no object pose (the `ee_proxy` case, cap 0.5).
+
+1. **Lift-off** l0 = the first frame in [c0, r) with H true and off support.
+   - Off support means S false when a support signal exists; otherwise z(t) > z(c0) + `lift_dz` (1 cm).
+   - With no lift-off, the whole held part stays `grasp`: the object was grasped and released without leaving its
+     support.
+2. **Lift end** l1 = the first frame in [l0, r) with z(t) − z(c0) ≥ `lift_height` (3 cm); l1 = r if the object
+   never rises that much.
+3. **Place start.** x_rel = x_O(r − 1), the object's position just before release. Walking backwards from r − 1,
+   extend the stretch while ‖x_O(t) − x_rel‖ ≤ `place_radius` (5 cm). p0 is the first frame of that final
+   stretch, never earlier than l1.
+4. **Labels:** [l0, l1) = `lift`, [l1, p0) = `transport`, [p0, r) = `place`. Frames [s0, l0) keep `grasp`.
+
+Place therefore ends at release onset, and its end state (supported, on target, unknown) is read from S and A just
+after the interaction. This is what separates `place` from `hang` in section 4.
+
+### 3.6 Step 6: free motion (frames not in any interaction)
+
+Each maximal run [s, e] of non-interaction frames is classified by its neighbours:
+
+| Interaction before | Interaction after | Label |
+|---|---|---|
+| yes | yes | `retreat` on [s, k), `approach` on [k, e] |
+| no | yes | `approach` |
+| yes | no | `retreat` |
+| no | no | `approach` (undecided; it falls to `unknown` in step 7 because it has no contact evidence) |
+
+The split k is the frame of maximum distance to the object. Without a distance, k is the frame farthest from both
+contact positions, i.e. the maximum of min(‖x_E(t) − x_E(s−1)‖, ‖x_E(t) − x_E(e+1)‖).
+
+Still frames (Δ_w x_E < `idle_eps`, 2 mm) at the start of a run with no interaction before it, and at the end of a
+run with no interaction after it, become `idle`. Idle needs no contact evidence, because a still TCP is observed
+directly.
+
+### 3.7 Step 7: confidence and `unknown`
+
+Consecutive equal labels form segments. A segment's confidence is the minimum of the evidence terms its label
+needs:
+
+| Label | Evidence terms |
+|---|---|
+| idle | none (confidence 1) |
+| approach, retreat, touch | contact: mean of m_c over the segment |
+| grasp, release | contact; gripper = clip(Δg / 0.5, 0, 1) × cap(gripper), where Δg is the closing g(s−1) − g(e) for grasp and the opening g(e+1) − g(s) for release |
+| lift, transport, place | contact; gripper = mean of m_g; object = cap(object source) |
+| push | contact; object |
+
+A segment with confidence < `unknown_conf` (0.3) is relabelled `unknown`; its original label is kept as
+`candidate`. Consequences:
+- Missing contact gives m_c = 0, so approach, grasp etc. become unknown.
+- A real estimate hovering near 0.5 gives m_c ≈ 0, with the same result (test 4).
+- A closed gripper that arrives at the object without a nearby closing has Δg ≈ 0, so its grasp becomes unknown.
+
+### 3.8 Step 8: phases and entry frames
+
+- Each label maps to a phase: idle, approach and retreat → `transit`; grasp through touch → `manipulation`;
+  unknown → `unknown`.
+- Each maximal manipulation run [m0, m1] is one manipulation episode, the VLA's part. Its entry frame is
+  `max(previous m1 + 1, m0 − pre_frames)` with `pre_frames` = 5, as in the earlier contact split.
+- The transit before m0 is the planner's part.
+
+### 3.9 Pseudocode
+
+```
+label_arm(arm, obj):
+    p_c, m_c   = contact_evidence(arm)                      # 3.1
+    C, G       = hyst(p_c), hyst(1 - g)                     # 3.2
+    H          = C & G & (g > g_empty + empty_margin)
+    S, A, M    = hyst(support), hyst(target), moving(x_O)
+    closing, opening = gripper_events(g)                    # 3.3
+    labels = unknown; prev_end = -1
+    for [c0, c1] in runs(C):                                # 3.4
+        if not any(H[c0..c1]): labels[c0..c1] = push if any(M[c0..c1]) else touch; continue
+        h0, h1 = first/last H in [c0, c1];  kmin = argmin g[h0..h1]
+        s0 = min(c0, start of closing runs near c0, after prev_end, within grasp_zone)
+        r, e0 = release onset / end from the first opening after kmin
+        labels[s0, r) = grasp;  labels[r, e0] = release;  prev_end = e0
+        l0 = first held frame off support in [c0, r)        # 3.5
+        if l0: l1 = first frame rising lift_height;  p0 = start of final stretch within place_radius
+               labels[l0, l1) = lift; labels[l1, p0) = transport; labels[p0, r) = place
+    for free run [s, e]:                                    # 3.6
+        approach / retreat / split at max distance; still edge frames = idle
+    segments = runs(labels); confidence = min(evidence terms); < unknown_conf -> unknown   # 3.7
+    phases, entries = transit/manipulation runs, entry = max(prev_end + 1, onset - pre_frames)  # 3.8
+```
+
+### 3.10 Edge cases
+
+- **Overlapping interactions of one arm:** grasp starts never reach back into the previous interaction (a > prev_end).
+- **Contact flicker:** dropouts shorter than `persist_off` frames are bridged by the hysteresis (frame 343 below).
+- **Repeated frames** (zero time step) are handled by working in frames and bridging ≤ 2-frame gaps in gripper events.
+- **Several objects:** one target object per call. Contacts with other objects do not count as gripper contact.
+- **Two arms** are labelled independently. Concurrent manipulation is reported as an overlap (section 4), never
+  merged.
+
+### 3.11 Worked example: hanging_mug episode 0, left arm
+
+Replay signals; times are sim seconds. Each row lists the evidence that set the boundary:
+
+| Step | Evidence | Result |
+|---|---|---|
+| 3.3 | closing run [41, 52]; opening run [117, 127] | |
+| 3.2 | C = [51, 117] (fingers touch the handle at 51, 2.70 s); H = [51, 117] | |
+| 3.4 | d(40) = 4.1 mm ≤ 5 cm and the closing ends after contact → s0 = 41 | grasp starts at 41 (2.10 s) |
+| 3.5 | S off from 62 | lift-off 62 (3.24 s) |
+| 3.5 | z(c0) = 0.7399 m; z(66) = 0.7693 (+2.9 cm), z(67) = 0.7800 (+4.0 cm) | lift = 62–66, transport from 67 |
+| 3.5 | ‖x_O(t) − x_O(116)‖: 5.16 cm at 102, 4.66 cm at 103 | place = 103–116 |
+| 3.4 | opening starts 117 (k_min < 117); contact ends 117; opening ends 127 | release = 117–127 (6.10–6.70 s) |
+| 3.6 | no later left-arm interaction; TCP still from 179 | retreat = 128–178, idle = 179–373 |
+| 3.8 | manipulation run [41, 127] | entry frame 36 (1.92 s) |
+
+The right arm follows the same steps:
+- closing [198, 209], contact from 208 (d = 4.5 mm when closing starts) → grasp from 198;
+- support off at 222 → lift 222–228;
+- the final stretch within 5 cm of the release position → place 328–338 (the mug already touches the rack, A from
+  327, so its end state is on target);
+- opening [339, 350] → release 339–362. The fingers still touch the hung mug until 362, and the one-frame contact
+  dropout at 343 is bridged;
+- entry frame 193.
 
 ## 4. Refining Stage 1
 
@@ -123,6 +308,13 @@ dynamic programming over coarse actions × candidate spans.
   - + `arm_cost` (60) for another arm than stated;
   - + `type_cost` (60) for a `place` ending on a target, or a `hang` / `insert` ending on the support;
   - skipping a coarse action costs max(`skip_cost`, T/2) and leaves it `unverified` with its coarse times.
+- **Recurrence.**
+  - Notation: coarse actions a_1 … a_n in Stage 1 order; candidate spans σ_1 … σ_m sorted by midpoint.
+  - D[i][j] = least cost with the first i actions decided and spans < j consumed. D[0][0] = 0.
+  - Skip: D[i+1][j] ← D[i][j] + skip.
+  - Match: D[i+1][k+1] ← D[i][j] + cost(a_i, σ_k) for every k ≥ j where σ_k is compatible with a_i's type.
+  - The answer is min_j D[n][j], traced back to the matches. Spans that no action takes stay available to the
+    unexplained list.
 - **Coherence.** Adjacent same-arm actions share event boundaries (pick-up ends at the lift end, place starts at the
   next frame; test 5). Same-arm overlaps are kept and reported.
 - **Concurrent arms.** Arms are labelled independently; concurrent manipulation is listed as cooperative overlap and
