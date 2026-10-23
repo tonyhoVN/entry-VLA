@@ -1,0 +1,34 @@
+# Stage 2 event-based fine decomposition (scripts/phase_split/event_phase_split.py, method docs/event_base_segment.md).
+# key=value overrides use the repo's dotted syntax, e.g. params.place_radius=0.04
+robotwin:
+  gripper_links: {left: [left_fr3_hand, left_fr3_leftfinger, left_fr3_rightfinger],
+                  right: [right_fr3_hand, right_fr3_leftfinger, right_fr3_rightfinger]}
+  finger_max_opening_m: 0.04     # per finger (FR3 hand); aperture = sum of both fingers / (2 * this)
+  closed_empty_aperture: 0.0     # normalised opening of an empty full closure
+  support_actors: [table]
+  ignore_actors: [ground, wall]  # never targets; other non-object actors are attachment targets
+  contact_impulse_eps: 1.0e-6    # N s; a PhysX contact pair counts when impulse > eps or separation <= sep_eps
+  contact_separation_eps: 1.0e-3 # m
+params:                          # entry_vla.perception.event_segment.EventParams
+  contact_on: 0.6
+  contact_off: 0.4
+  persist_on: 2
+  persist_off: 2
+  d_near: 0.003
+  d_far: 0.015
+  grip_closed: 0.45
+  grip_open: 0.55
+  empty_margin: 0.03
+  open_delta: 0.05
+  lift_dz: 0.01
+  lift_height: 0.03
+  place_radius: 0.05
+  move_eps: 0.003
+  rot_eps: 0.05
+  rigid_dp: 0.005
+  rigid_dr: 0.087
+  idle_eps: 0.002
+  window: 2
+  pre_frames: 5
+  unknown_conf: 0.3
+  match_margin: 15

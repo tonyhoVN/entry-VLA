@@ -350,3 +350,20 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   (`place_in_middle`, `hang_onto_rack`). With the original instruction every model reported left arm only + "rotate".
   Same video, structure follows the instruction: arm assignment and step list are largely instruction-driven, not
   video-grounded. observed_result is "success" in every answer. Video mode uses ~1.7k prompt tokens vs ~3k for 26 frames.
+
+## Event-based fine decomposition, Stage 2 (2026-10-23)
+- Method `docs/event_base_segment.md`. Code `src/entry_vla/perception/event_segment.py`, CLI
+  `scripts/phase_split/event_phase_split.py`, config `configs/event_segment.yaml`, simulator signals
+  `scripts/robotwin/replay_object_states.py`; tests `tests/test_event_segment.py` (13, synthetic; the 6 acceptance tests).
+- Primitives idle/approach/grasp/lift/transport/place/release/retreat/push/touch/unknown; phases `transit` (= earlier
+  "transition") and `manipulation`; entry = onset - pre_frames. Stage 1 actions refined by order-preserving DP alignment.
+- RoboTwin HDF5 lacks object pose, contact, depth, sim time; gripper value is the drive command. Replay (seed + stored joint
+  paths, collect_data.main with a replaced run(), `_take_picture` hooked): hanging_mug ep 0, 374 frames, success, TCP
+  match to HDF5 6e-5 mm. HDF5 `frequency=15` is save_freq (0.06 s steps, repeated frames); mp4 30 fps (12.47 s video vs
+  20.2 s sim). Frame i identical across replay / mp4 / HDF5 (HDF5 drops the last).
+- Found in the replay: fingers close before contact and finish opening after it -> gripper events detected on the
+  aperture itself; the left arm never rotates the mug (<= 3 deg), the right arm turns it ~90 deg while carrying.
+- hanging_mug ep 0 outputs `data/entry_process/robotwin_fine/hanging_mug/episode_0000000/<stage1 run>/` (server), 7 Stage 1
+  inputs + HDF5-only. Results table in the method doc section 8. Thresholds set on synthetic cases, checked on this one
+  episode only; no other episode or task run yet.
+- Tests: 179 passed, 10 skipped (entryvla).

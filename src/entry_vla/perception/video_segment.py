@@ -701,6 +701,12 @@ def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, la
     ff = shutil_which_ffmpeg() if ffmpeg == "auto" else ffmpeg
     fps = 1.0 / float(np.median(np.diff(info.timestamps))) if info.num_frames > 1 else 1.0
     os.makedirs(out_dir, exist_ok=True)
+    old_index = os.path.join(out_dir, "index.json")
+    if os.path.exists(old_index):  # drop the clips of a previous run (only the ones its index lists)
+        with open(old_index) as f:
+            for c in json.load(f).get("clips", []):
+                if c.get("clip") and os.path.exists(os.path.join(out_dir, c["clip"])):
+                    os.remove(os.path.join(out_dir, c["clip"]))
     jobs, entries = [], []
     for a in result["coarse_actions"]:
         e = {"id": a["id"], "action": a["action"], "active_arm": a["active_arm"],
