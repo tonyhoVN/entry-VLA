@@ -78,6 +78,7 @@ def claim_text(arm: Optional[str], action: str, obj: str) -> str:
 # place clip the gripper leaving the released object (in a wrist view, an object between the open fingers still
 # looks held)
 PAD = {"pick": (1.5, 0.5), "place": (0.5, 1.5)}
+PAD_DEFAULT = (0.5, 0.5)  # push, press, open, close, ...
 
 
 def clip_window(times: np.ndarray, start: int, end: int, pad_s, max_frames: int) -> np.ndarray:
@@ -142,7 +143,7 @@ def verify_items(items: Sequence[Dict[str, Any]], video, backend, context,
 
     def clip(view, it):
         info = infos[view]
-        pad = PAD.get(GROUP.get(it["action"], ""), (pad_s, pad_s)) if pad_s is None else pad_s
+        pad = PAD.get(GROUP.get(it["action"], ""), PAD_DEFAULT) if pad_s is None else pad_s
         idx = clip_window(info.timestamps, it["start_frame"], it["end_frame"], pad, max_frames)
         return idx, read_frames(info, idx, max_side), info.timestamps[idx]
 

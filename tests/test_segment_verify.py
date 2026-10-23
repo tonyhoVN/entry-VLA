@@ -104,3 +104,11 @@ def test_per_arm_mode_asks_each_arm_on_its_own_video(video, tmp_path):
 def test_per_arm_prompt_names_the_arm():
     p = vs.build_prompt("x", 5.0, "frames", 10, version="coarse_v2_arm", context="C", arm="right")
     assert '"active_arm": "right"' in p and "THIS arm" in p and "{arm}" not in p
+
+
+def test_default_padding_by_action_group(video):
+    res = sv.verify_items([item(action="close", start_frame=10, end_frame=20), item(id="A2", start_frame=10, end_frame=20)],
+                          video, vs.CallableBackend(lambda t: '{"verdict": "no"}'), "ctx", max_side=None, max_frames=40)
+    close, pick = res["items"]
+    assert (close["clip_frames"][0], close["clip_frames"][-1]) == (5, 25)   # 0.5 s each side at 10 fps
+    assert (pick["clip_frames"][0], pick["clip_frames"][-1]) == (0, 25)     # pick: 1.5 s before (clamped), 0.5 s after

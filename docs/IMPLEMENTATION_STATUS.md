@@ -381,3 +381,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Stage-1-only steps, accepted 0/33 false controls). Outputs under data/entry_process/robotwin_{views,states,coarse,fine}
   on the server; final verification in `<fine>/qwen38_27b_v2arm/verify_wrist/`.
 - Tests: 188 passed, 10 skipped (entryvla).
+
+## Three-stage decomposition on DualRLBench, episode0 of 10 tasks (2026-10-23)
+- Inputs from `data/raw/dual_rlbench_eval` (scene dual_rlbench_fr3duo_v2; right_open_drawer has no frames):
+  `scripts/phase_split/extract_rlbench_signals.py` (peract2 env; object clouds from 4 exo RGB-D + masks, hand-object
+  distance, touch-force contact; robot ids = per-episode detection + scene union
+  `data/entry_process/rlbench_signals/robot_ids_dual_rlbench_fr3duo_v2.json`), `make_rlbench_arm_videos.py`
+  (FRONT+WRIST, wrist-only, 20 fps), runner `scripts/phase_split/run_decomposition_rlbench.sh`.
+- Stage 2 fixes from these tasks: no place without a release (pick_up_cup ends holding), `move` for an arm with no
+  interaction, contact with a gripper closed beforehand = push/touch (push_button), push-like actions span the whole
+  interaction. Stage 3: default clip padding for non-pick/place actions (crash fix).
+- Results (Qwen3.8-27B): Stage 2 placed the right-arm action(s) in all 10 tasks; Stage 1 added a copy for the idle left
+  arm in 9/10 tasks (11 actions) - all unverified by Stage 2 and rejected by Stage 3 (dropped). Stage 3 verified 2/15
+  physically grounded steps (basketball pick_up, press_switch); false controls accepted 1/46. Outputs:
+  data/entry_process/rlbench_{signals,views,coarse,fine}/<task>/episode0 on the server.
