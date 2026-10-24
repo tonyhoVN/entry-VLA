@@ -835,22 +835,22 @@ def shutil_which_ffmpeg() -> Optional[str]:
 
 
 def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
+    """Text in a black band stacked above the frame, so it never covers the video."""
     import cv2
-    img = img.copy()
     scale = max(0.35, img.shape[1] / 900)
     lh = int(22 * scale / 0.5)
-    cv2.rectangle(img, (0, 0), (img.shape[1], lh * len(lines) + 4), (0, 0, 0), -1)
+    band = np.zeros((lh * len(lines) + 6, img.shape[1], 3), np.uint8)
     for k, s in enumerate(lines):
-        cv2.putText(img, s, (4, lh * (k + 1) - 4), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
-    return img
+        cv2.putText(band, s, (4, lh * (k + 1) - 2), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+    return np.concatenate([band, img], 0)
 
 
 def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, label: bool = True,
                        ffmpeg: Optional[str] = "auto", video_reader: str = "auto", codec: str = "h264") -> Dict[str, Any]:
-    """One clip (VP9 WebM by default, ``codec``) per coarse action: the original frames whose real timestamps lie in [start, end], at the
+    """One clip (H.264 mp4 by default, ``codec``) per coarse action: the original frames whose real timestamps lie in [start, end], at the
     video's own frame rate (1 / median frame interval), so a clip plays at the demo's speed. Overlapping
     actions share frames; actions with an unknown start or end are listed as skipped, not guessed.
-    With ``label``, each frame shows the action id/name/arm/object, its interval and the frame's time.
+    With ``label``, a text band above each frame shows the action id/name/arm/object, its interval and the frame's time.
     Writes ``index.json`` in ``out_dir`` and returns it."""
     info = probe_video(video_path, video_reader)
     ff = shutil_which_ffmpeg() if ffmpeg == "auto" else ffmpeg
@@ -894,9 +894,10 @@ def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, la
             import cv2
             img = f.to_ndarray(format="rgb24") if source == "pyav_pts" else cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
             for j in live:
+                out = _label(img, j["head"] + [f"t={info.timestamps[k]:.2f}s  frame {k}"]) if label else img
                 if j["writer"] is None:
-                    j["writer"] = _ClipWriter(j["path"], fps, (img.shape[1], img.shape[0]), ff, codec)
-                j["writer"].write(_label(img, j["head"] + [f"t={info.timestamps[k]:.2f}s  frame {k}"]) if label else img)
+                    j["writer"] = _ClipWriter(j["path"], fps, (out.shape[1], out.shape[0]), ff, codec)
+                j["writer"].write(out)
     finally:
         for j in jobs:
             if j["writer"] is not None:
