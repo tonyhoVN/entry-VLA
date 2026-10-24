@@ -395,3 +395,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   arm in 9/10 tasks (11 actions) - all unverified by Stage 2 and rejected by Stage 3 (dropped). Stage 3 verified 2/15
   physically grounded steps (basketball pick_up, press_switch); false controls accepted 1/46. Outputs:
   data/entry_process/rlbench_{signals,views,coarse,fine}/<task>/episode0 on the server.
+
+## Per-arm URDF tints on decomposition videos (2026-10-23)
+- `src/entry_vla/geometry/urdf.py` (URDF tree, FK incl. mimic, primitive/mesh geometry), `src/entry_vla/perception/arm_masks.py`
+  (painter's-algorithm mask render from link meshes + K/T_WC, optional depth occlusion, overlay, TCP residual check),
+  `configs/arm_masks.yaml` (left magenta, right yellow, alpha 0.35, collision meshes), `tests/test_arm_masks.py` (8 offline tests).
+- RoboTwin: `make_multiview_video.py --arm-masks` (fr3-duo URDF at the embodiment `robot_pose`, HDF5 joints, per-frame
+  OpenGL extrinsics). Recorded ee pose = hand + (0,0,-0.04) in the hand frame; FK residual ~2 mm median (2 tasks).
+- DualRLBench: `export_rlbench_kinematics.py` (peract2 env; joints, fingers, TCP, K/T_WC, `--depth`) then
+  `make_rlbench_arm_videos.py --arm-masks --kinematics <dir>` (prismatic_fr3_duo URDF at duo_layout `T_W_rail`, joint 4
+  +0.0698). put_plate ep0 residual 2 mm; RLBench arm meshes are Panda, the tint uses FR3 collision meshes.
+- Camera contexts name the colours (per-arm: "the arm you annotate is tinted X"). Runners: `MASKS=1` writes
+  `*_views_masked/` and TAG suffix `_masked`. Checked: blocks_ranking_rgb ep0 and put_plate ep0 tinted videos; Stage 1-3
+  not yet re-run with tints. pytest 184 passed / 17 skipped (system python3).

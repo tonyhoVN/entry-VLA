@@ -1,0 +1,31 @@
+# Transparent per-arm tint on demo videos (src/entry_vla/perception/arm_masks.py): masks rendered from the robot URDF,
+# recorded joint states and camera calibration; no image analysis. Used by scripts/robotwin/make_multiview_video.py
+# and scripts/phase_split/make_rlbench_arm_videos.py with --arm-masks. Paths are relative to the repo root.
+colors: {left: [255, 0, 255], right: [255, 210, 0]}   # RGB; avoid red / green / blue (common object colours)
+color_names: {left: magenta, right: yellow}           # used in the VLM camera context
+alpha: 0.35
+outline_px: 1
+geometry: collision        # collision meshes (~250 faces per FR3 link, within 2 mm of the visual ones); or visual
+max_faces: 2000            # per mesh, vertex-cluster decimation above this
+depth_tol_m: 0.02          # with measured depth: scene closer than the arm by this much hides the tint
+
+robotwin:
+  urdf: ext/RoboTwin/assets/embodiments/fr3-duo/fr3_duo.urdf
+  package_dirs: []
+  embodiment_config: ext/RoboTwin/assets/embodiments/fr3-duo/config.yml   # robot_pose: [x, y, z, qw, qx, qy, qz]
+  groups: {left: left_, right: right_}
+  arm_joint: "{arm}_fr3_joint{k}"          # k = 1..7, state/<arm>_arm_joint_states
+  finger_joints: ["{arm}_fr3_finger_joint1"]  # joint2 mimics joint1
+  finger_open_m: 0.04                       # state/<arm>_ee_joint_states (1 = open) * this
+  # recorded state/<arm>_ee_poses = hand origin + (0, 0, -0.04) in the hand frame (fit over 2 episodes: 2 mm median)
+  tcp_check: {link: "{arm}_fr3_hand", offset: [0.0, 0.0, -0.04]}
+
+dual_rlbench:
+  urdf: configs/robots/prismatic_fr3_duo.urdf
+  package_dirs: [ext/fr3_duo_inputs]
+  groups: {left: left_, right: right_}
+  arm_joint: "{arm}_fr3_joint{k}"
+  joint_offsets: {4: 0.0698}                # RLBench Panda sim convention -> URDF (q_URDF = q_sim + offset)
+  finger_joints: ["{arm}_fr3_finger_joint1", "{arm}_fr3_finger_joint2"]   # gripper_joint_positions (m)
+  # RLBench tip = flange + 0.110 m (URDF TCP: + 0.1034 m)
+  tcp_check: {link: "{arm}_fr3_hand_tcp", offset: [0.0, 0.0, 0.0066]}

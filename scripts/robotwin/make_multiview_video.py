@@ -6,6 +6,10 @@ written at --fps (default 30, the rate RoboTwin writes its own mp4 at, so second
 --arm left|right writes the per-arm layout instead: HEAD | that arm's wrist camera, captioned just "WRIST", so the
 model annotates "the arm carrying the WRIST camera" and never has to tell left from right itself.
 
+--arm-masks tints each arm with its own transparent colour in every panel (configs/arm_masks.yaml, robotwin section):
+masks rendered from the fr3-duo URDF, the recorded joint states and each camera's recorded K / extrinsics (no image
+analysis); the camera context names the colours. The FK-vs-recorded TCP residual is written to the sidecar.
+
 The sidecar JSON (<out>.json) holds the frame map and a camera description for the prompt. Which side of the head
 image each arm appears on is computed from the recorded calibration (TCP projected into the head camera, OpenGL
 camera-to-world extrinsics), not assumed.
@@ -22,7 +26,8 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "src"))
 from entry_vla.perception.video_segment import _ClipWriter, shutil_which_ffmpeg  # noqa: E402
 
 VIEWS = {"head": ("cam_head", "HEAD"), "left_wrist": ("cam_left_wrist", "LEFT WRIST"),
@@ -33,13 +38,19 @@ WRIST_HINT = ("While this arm holds and moves an object, the object stays still 
               "moves; after it releases an object and moves away, the object shifts away from the fingers.")
 
 
-def arm_context(side_phrase, wrist_only, fixed="HEAD"):
+def tint_text(own, other):
+    """Context sentence for arm tints: own = colour of the arm being annotated, other = the other arm's."""
+    return (f"Both robot arms are drawn with a transparent colour overlay: the arm you annotate is tinted {own}, the "
+            f"other arm {other}. Use the tint to tell the two arms apart; it is not part of the scene.")
+
+
+def arm_context(side_phrase, wrist_only, fixed="HEAD", tint=None):
     """Camera description for one arm's video. side_phrase: where that arm is in the fixed view, e.g. "the arm you
-    annotate is on the right side" (from calibration), or None."""
+    annotate is on the right side" (from calibration), or None. tint: (own colour, other colour) or None."""
     if wrist_only:
         return ("The video shows one camera, WRIST, mounted on the gripper of ONE robot arm: the arm you annotate. "
                 "The camera moves with that arm; its fingers are near the bottom of the image, and an object held "
-                "between them is held by that arm. " + WRIST_HINT)
+                "between them is held by that arm. " + WRIST_HINT + (" " + tint_text(*tint) if tint else ""))
     ctx = [f"The video shows 2 camera panels side by side: {fixed} (left panel), a fixed camera looking at the robot "
            "workspace, and WRIST (right panel), a camera mounted on the gripper of ONE robot arm: the arm you "
            "annotate. Each panel has its name in its top-left corner.",
@@ -47,7 +58,31 @@ def arm_context(side_phrase, wrist_only, fixed="HEAD"):
            "held between them is held by that arm. " + WRIST_HINT]
     if side_phrase:
         ctx.append(f"In the {fixed} image, {side_phrase}. The robot has a second arm; ignore what it does.")
+    if tint:
+        ctx.append(tint_text(*tint))
     return " ".join(ctx)
+
+
+def robotwin_tint(f, mask_config, repo_root):
+    """(ArmTint for this RoboTwin HDF5, per-frame URDF joint dicts, TCP check) from configs/arm_masks.yaml."""
+    import yaml
+    from scipy.spatial.transform import Rotation
+    from entry_vla.perception.arm_masks import ArmTint
+    cfg = yaml.safe_load(open(mask_config))
+    emb = yaml.safe_load(open(os.path.join(repo_root, cfg["robotwin"]["embodiment_config"])))
+    x, y, z, qw, qx, qy, qz = emb["robot_pose"][0]  # SAPIEN Pose: position + quaternion (w, x, y, z)
+    T = np.eye(4)
+    T[:3, :3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix()
+    T[:3, 3] = [x, y, z]
+    tint = ArmTint(cfg, "robotwin", T, repo_root)
+    n = len(f["state/left_ee_poses"])
+    arm_q = {arm: f[f"state/{arm}_arm_joint_states"][:] for arm in tint.arms}
+    grip = {arm: np.clip(f[f"state/{arm}_ee_joint_states"][:, 0], 0, 1) * cfg["robotwin"]["finger_open_m"]
+            for arm in tint.arms}
+    qs = [tint.joints({arm: arm_q[arm][i] for arm in tint.arms}, {arm: [grip[arm][i]] for arm in tint.arms})
+          for i in range(n)]
+    check = tint.check(qs[::5], {arm: f[f"state/{arm}_ee_poses"][::5, :3] for arm in tint.arms})
+    return tint, qs, check
 
 
 def head_side(f, arm, stride=10):
@@ -76,6 +111,8 @@ def main():
     ap.add_argument("--wrist-only", action="store_true", help="with --arm: only that arm's wrist camera")
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--height", type=int, default=240, help="panel height (px)")
+    ap.add_argument("--arm-masks", action="store_true", help="tint each arm with its colour (URDF + joints + cameras)")
+    ap.add_argument("--mask-config", default=os.path.join(REPO, "configs", "arm_masks.yaml"))
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     views = ([f"{a.arm}_wrist"] if a.wrist_only else ["head", f"{a.arm}_wrist"]) if a.arm else a.views.split(",")
@@ -91,16 +128,25 @@ def main():
         return None if s_ is None else ("left" if s_ < 0.45 else "right" if s_ > 0.55 else "middle")
     with h5py.File(a.hdf5, "r") as f:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        tint = qs = check = None
+        if a.arm_masks:
+            from entry_vla.perception.arm_masks import opengl_to_opencv, scale_K
+            tint, qs, check = robotwin_tint(f, a.mask_config, REPO)
+            print(json.dumps({"tcp_check_m": check}))
         w = None
         for i in range(n):
             tiles = []
+            links = tint.fk(qs[i]) if tint else None
             for v in views:
                 key, cap = VIEWS[v]
                 cap = "WRIST" if a.arm and v.endswith("_wrist") else cap
                 img = cv2.imdecode(np.frombuffer(f[f"vision/{key}/colors"][i], np.uint8), cv2.IMREAD_COLOR)
                 img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-                img = cv2.resize(img, (round(img.shape[1] * a.height / img.shape[0]), a.height),
-                                 interpolation=cv2.INTER_AREA)
+                sc = a.height / img.shape[0]
+                img = cv2.resize(img, (round(img.shape[1] * sc), a.height), interpolation=cv2.INTER_AREA)
+                if tint:  # extrinsics: OpenGL camera-to-world
+                    img, _ = tint.apply(img, links, scale_K(f[f"vision/{key}/intrinsic_matrix"][i], sc),
+                                        opengl_to_opencv(f[f"vision/{key}/extrinsics_matrix"][i]))
                 cv2.rectangle(img, (0, 0), (8 * len(cap) + 10, 18), (0, 0, 0), -1)
                 cv2.putText(img, cap, (4, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
                 tiles.append(img)
@@ -110,13 +156,16 @@ def main():
             w.write(frame)
         w.close()
 
+    names = tint.cfg["color_names"] if tint else None
+    masks = {**tint.describe(), "tcp_check_m": check} if tint else None
     if a.arm:
         side = side_text(a.arm)
+        other = "left" if a.arm == "right" else "right"
         ctx = arm_context(None if a.wrist_only else (f"the arm you annotate is on the {side} side" if side else None),
-                          a.wrist_only)
+                          a.wrist_only, tint=(names[a.arm], names[other]) if names else None)
         meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
                 "views": views, "arm": a.arm, "frame_map": "video frame i == HDF5 frame i == replay frame i",
-                "head_tcp_column_fraction": sides, "camera_context": ctx}
+                "head_tcp_column_fraction": sides, "arm_masks": masks, "camera_context": ctx}
         with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
             json.dump(meta, fh, indent=1)
         print(json.dumps({k: meta[k] for k in ("frames", "arm", "camera_context")}, indent=1))
@@ -133,9 +182,12 @@ def main():
         if f"{arm}_wrist" in views:
             ctx.append(f"{arm.upper()} WRIST is mounted on the robot's {arm} gripper: its fingers are near the bottom "
                        f"of that panel, and an object held between them is held by the {arm} arm.")
+    if names:
+        ctx.append(f"Both robot arms are drawn with a transparent colour overlay in every panel: the robot's LEFT arm "
+                   f"is tinted {names['left']}, its RIGHT arm {names['right']}. The tint is not part of the scene.")
     meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
             "views": views, "frame_map": "video frame i == HDF5 frame i == replay frame i",
-            "head_tcp_column_fraction": sides, "camera_context": " ".join(ctx)}
+            "head_tcp_column_fraction": sides, "arm_masks": masks, "camera_context": " ".join(ctx)}
     with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
         json.dump(meta, fh, indent=1)
     print(json.dumps({k: meta[k] for k in ("frames", "head_tcp_column_fraction", "camera_context")}, indent=1))
