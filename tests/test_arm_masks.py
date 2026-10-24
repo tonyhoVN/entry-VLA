@@ -139,5 +139,16 @@ def test_arm_context_names_the_tint():
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts", "robotwin"))
     from make_multiview_video import arm_context
     c = arm_context("the arm you annotate is on the left side", False, tint=("yellow", "magenta"))
-    assert "tinted yellow" in c and "other arm magenta" in c
+    assert "tinted yellow" in c and "other arm magenta" in c and "not their grippers" in c
     assert "tinted" not in arm_context(None, True)
+
+
+def test_untinted_links_occlude_but_get_no_label(tmp_path):
+    # right box raised above the left one (nearer the camera), declared untinted like a hand / gripper
+    u = write(tmp_path, ly=0.0, ry=0.0, rz=0.3)
+    tinted, _ = ArmMaskRenderer(u, {1: "left_", 2: "right_"}).render(u.fk({}), K, look_down(), 200, 200)
+    lab, z = ArmMaskRenderer(u, {1: "left_", 2: "right_"}, untinted=("right_",)).render(
+        u.fk({}), K, look_down(), 200, 200)
+    assert tinted[100, 100] == 2 and lab[100, 100] == 0  # covered by the untinted box: no left tint shows through
+    assert 2 not in np.unique(lab) and 255 not in np.unique(lab)
+    assert (lab == 1).sum() < (ArmMaskRenderer(u, {1: "left_"}).render(u.fk({}), K, look_down(), 200, 200)[0] == 1).sum()

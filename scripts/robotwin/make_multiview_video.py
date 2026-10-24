@@ -40,8 +40,8 @@ WRIST_HINT = ("While this arm holds and moves an object, the object stays still 
 
 def tint_text(own, other):
     """Context sentence for arm tints: own = colour of the arm being annotated, other = the other arm's."""
-    return (f"Both robot arms are drawn with a transparent colour overlay: the arm you annotate is tinted {own}, the "
-            f"other arm {other}. Use the tint to tell the two arms apart; it is not part of the scene.")
+    return (f"Both robot arms (not their grippers) are drawn with a transparent colour overlay: the arm you annotate is "
+            f"tinted {own}, the other arm {other}. Use the tint to tell the two arms apart; it is not part of the scene.")
 
 
 def arm_context(side_phrase, wrist_only, fixed="HEAD", tint=None):
@@ -183,7 +183,7 @@ def main():
             ctx.append(f"{arm.upper()} WRIST is mounted on the robot's {arm} gripper: its fingers are near the bottom "
                        f"of that panel, and an object held between them is held by the {arm} arm.")
     if names:
-        ctx.append(f"Both robot arms are drawn with a transparent colour overlay in every panel: the robot's LEFT arm "
+        ctx.append(f"Both robot arms (not their grippers) are drawn with a transparent colour overlay in every panel: the robot's LEFT arm "
                    f"is tinted {names['left']}, its RIGHT arm {names['right']}. The tint is not part of the scene.")
     meta = {"video": os.path.abspath(a.out), "hdf5": os.path.abspath(a.hdf5), "frames": n, "fps": a.fps,
             "views": views, "frame_map": "video frame i == HDF5 frame i == replay frame i",

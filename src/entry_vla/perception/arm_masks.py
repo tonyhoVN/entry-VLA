@@ -18,6 +18,7 @@ import numpy as np
 from ..geometry.urdf import Urdf, load_geometry
 
 BACKGROUND = 0
+OCCLUDER = 255  # drawn (hides what is behind it) but never tinted; reset to BACKGROUND in the output
 
 
 def _vertex_cluster(V: np.ndarray, F: np.ndarray, cell: float) -> Tuple[np.ndarray, np.ndarray]:
@@ -33,16 +34,19 @@ def _vertex_cluster(V: np.ndarray, F: np.ndarray, cell: float) -> Tuple[np.ndarr
 class ArmMaskRenderer:
     """``groups``: label (1, 2, ...) -> link-name prefix (e.g. {1: "left_", 2: "right_"}); links matching no prefix
     (rail, base) are not drawn. ``geometry``: collision | visual (the other is used for links without one).
-    ``decimate_m``: vertex-cluster cell for meshes with more than ``max_faces`` faces."""
+    ``untinted``: substrings of link names (e.g. hand, finger) that are drawn as occluders only: they hide the arm
+    behind them but get no label. ``decimate_m``: vertex-cluster cell for meshes with more than ``max_faces`` faces."""
 
     def __init__(self, urdf: Urdf, groups: Mapping[int, str], geometry: str = "collision",
-                 max_faces: int = 2000, decimate_m: float = 0.004):
-        self.urdf, self.groups = urdf, dict(groups)
+                 max_faces: int = 2000, decimate_m: float = 0.004, untinted: Sequence[str] = ()):
+        self.urdf, self.groups, self.untinted = urdf, dict(groups), tuple(untinted)
         self.parts = []  # (link, label, V_link (n,3), F (m,3))
         for g in urdf.geometry(geometry):
             label = next((k for k, p in self.groups.items() if g.link.startswith(p)), None)
             if label is None:
                 continue
+            if any(sub in g.link for sub in self.untinted):
+                label = OCCLUDER
             V, F = load_geometry(urdf, g)
             cell = decimate_m
             while len(F) > max_faces and cell < 0.05:
@@ -88,6 +92,7 @@ class ArmMaskRenderer:
         for p, zz, ll in zip(pts, z[order].astype(np.float32), lab[order]):
             cv2.fillConvexPoly(labels, p, int(ll), lineType=cv2.LINE_8, shift=4)
             cv2.fillConvexPoly(zbuf, p, float(zz), lineType=cv2.LINE_8, shift=4)
+        labels[labels == OCCLUDER] = BACKGROUND
         if depth is not None:
             d = np.asarray(depth, dtype=np.float32)
             occluded = np.isfinite(d) & (d > 0) & (d < zbuf - depth_tol)
@@ -154,7 +159,8 @@ class ArmTint:
         self.arms = list(s["groups"])
         self.labels = {arm: k + 1 for k, arm in enumerate(self.arms)}
         self.renderer = ArmMaskRenderer(self.urdf, {self.labels[a]: s["groups"][a] for a in self.arms},
-                                        cfg.get("geometry", "collision"), cfg.get("max_faces", 2000))
+                                        cfg.get("geometry", "collision"), cfg.get("max_faces", 2000),
+                                        untinted=cfg.get("untinted_links", ()))
         self.colors = {self.labels[a]: cfg["colors"][a] for a in self.arms}
 
     def joints(self, arm_q: Mapping[str, Sequence[float]], fingers: Mapping[str, Sequence[float]]) -> Dict[str, float]:
@@ -187,4 +193,5 @@ class ArmTint:
     def describe(self) -> Dict:
         return {"urdf": self.urdf.path, "T_W_root": self.T_W_root.tolist(), "faces": self.renderer.num_faces,
                 "colors": dict(self.cfg["colors"]), "color_names": dict(self.cfg["color_names"]),
-                "alpha": self.cfg.get("alpha", 0.35), "geometry": self.cfg.get("geometry", "collision")}
+                "alpha": self.cfg.get("alpha", 0.35), "geometry": self.cfg.get("geometry", "collision"),
+                "untinted_links": list(self.cfg.get("untinted_links", ()))}

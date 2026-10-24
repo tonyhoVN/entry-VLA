@@ -7,6 +7,7 @@ alpha: 0.35
 outline_px: 1
 geometry: collision        # collision meshes (~250 faces per FR3 link, within 2 mm of the visual ones); or visual
 max_faces: 2000            # per mesh, vertex-cluster decimation above this
+untinted_links: [hand, finger, camera]   # link-name substrings: hand / gripper / wrist camera hide the arm behind them, no tint
 depth_tol_m: 0.02          # with measured depth: scene closer than the arm by this much hides the tint
 
 robotwin:

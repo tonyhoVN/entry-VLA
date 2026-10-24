@@ -398,8 +398,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 
 ## Per-arm URDF tints on decomposition videos (2026-10-23)
 - `src/entry_vla/geometry/urdf.py` (URDF tree, FK incl. mimic, primitive/mesh geometry), `src/entry_vla/perception/arm_masks.py`
-  (painter's-algorithm mask render from link meshes + K/T_WC, optional depth occlusion, overlay, TCP residual check),
-  `configs/arm_masks.yaml` (left magenta, right yellow, alpha 0.35, collision meshes), `tests/test_arm_masks.py` (8 offline tests).
+  (painter's-algorithm mask render from link meshes + K/T_WC, optional depth occlusion, overlay, TCP residual check;
+  hand / fingers / wrist camera are untinted occluders, `untinted_links`),
+  `configs/arm_masks.yaml` (left magenta, right yellow, alpha 0.35, collision meshes), `tests/test_arm_masks.py` (9 offline tests).
 - RoboTwin: `make_multiview_video.py --arm-masks` (fr3-duo URDF at the embodiment `robot_pose`, HDF5 joints, per-frame
   OpenGL extrinsics). Recorded ee pose = hand + (0,0,-0.04) in the hand frame; FK residual ~2 mm median (2 tasks).
 - DualRLBench: `export_rlbench_kinematics.py` (peract2 env; joints, fingers, TCP, K/T_WC, `--depth`) then
