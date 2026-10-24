@@ -208,6 +208,6 @@ def test_action_clips_cover_real_time_intervals(video, tmp_path, ffmpeg):
     assert c["A3"]["clip"] is None and "unknown" in c["A3"]["skipped"]
     assert idx["clip_fps"] == pytest.approx(10.0) and os.path.exists(tmp_path / "clips" / "index.json")
     if ffmpeg == "auto":
-        assert idx["codec"] == ["vp9"] and c["A1"]["clip"].endswith(".webm")
+        assert idx["codec"] == ["h264"] and c["A1"]["clip"].endswith(".mp4")
     info = vs.probe_video(str(tmp_path / "clips" / c["A4"]["clip"]))
     assert info.num_frames == c["A4"]["num_frames"] == 5 and info.duration == pytest.approx(0.5, abs=1e-3)

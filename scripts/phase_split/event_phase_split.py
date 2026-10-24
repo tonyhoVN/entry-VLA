@@ -10,7 +10,7 @@ Signal sources (pick one):
                 interaction segments come out low-confidence / unknown (by design).
 Frames: replay frame i == mp4 frame i == HDF5 frame i (RoboTwin's HDF5 drops the last frame), so Stage 1 frame
 indices (nearest real mp4 PTS) are data frames. Outputs in --out: event_segments.json, signals.csv, signals.png,
-and with --clips one labelled clip (VP9 .webm) per fine segment (fine_clips/) and per refined coarse action (refined_clips/).
+and with --clips one labelled clip (H.264 .mp4) per fine segment (fine_clips/) and per refined coarse action (refined_clips/).
 
   python scripts/phase_split/event_phase_split.py \\
       --coarse data/entry_process/robotwin_coarse/hanging_mug/episode_0000000/qwen38_27b_frames_instr2.json \\
@@ -236,7 +236,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--clips", action="store_true")
     ap.add_argument("--ffmpeg", default="auto", help="auto = PATH, then the running env's bin/; none = OpenCV")
-    ap.add_argument("--clip-codec", choices=["vp9", "h264"], default="vp9", help="vp9 = .webm (plays in VS Code)")
+    ap.add_argument("--clip-codec", choices=["h264", "vp9"], default="h264",
+                    help="h264 = .mp4 (plays in VS Code), vp9 = .webm")
     ap.add_argument("--dry-run", action="store_true", help="validate config and inputs exist; no computation")
     ap.add_argument("overrides", nargs="*")
     a = ap.parse_args()

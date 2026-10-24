@@ -6,7 +6,7 @@ Library: src/entry_vla/perception/video_segment.py. Stage 2 (keyframe refinement
 The instruction comes from --instruction, or from a RoboTwin instruction JSON (--instruction-json, key
 --instruction-key, entry --instruction-index; default: the first "seen" instruction).
 Output: --output, else <video stem>.coarse_actions.json beside the video. --clips also writes one labelled
-clip per action (VP9 .webm by default; <output stem>_clips/, index.json); --clips-from <result.json> cuts clips without a model call. A failed run writes
+clip per action (H.264 .mp4 by default; <output stem>_clips/, index.json); --clips-from <result.json> cuts clips without a model call. A failed run writes
 <output>.failed.json with every raw answer and validation error, and exits 1.
 
   # Cosmos 3 served by vLLM on the server (tunnel or local); RoboTwin hanging_mug episode 0
@@ -100,8 +100,8 @@ def main():
     ap.add_argument("--no-label", action="store_true", help="clips without the burned-in label")
     ap.add_argument("--ffmpeg", default="auto",
                     help="ffmpeg binary (auto = PATH, then the running env's bin/; none = OpenCV writer)")
-    ap.add_argument("--clip-codec", choices=sorted(vs.CLIP_CODECS), default="vp9",
-                    help="vp9 = .webm (plays in VS Code), h264 = .mp4")
+    ap.add_argument("--clip-codec", choices=sorted(vs.CLIP_CODECS), default="h264",
+                    help="h264 = .mp4 (plays in VS Code), vp9 = .webm")
     ap.add_argument("--dry-run", action="store_true",
                     help="validate the config and print the prompt; no video decode, model or network call")
     ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides, e.g. sampling.max_frames=32")

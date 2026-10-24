@@ -778,17 +778,17 @@ def segment_video(video_path: str, instruction: str, backend: Union[str, Any] = 
 # ---------------------------------------------------------------------------------------------- clips
 
 CLIP_CODECS = {  # codec -> (container extension, ffmpeg encoder arguments)
-    # VP9/WebM plays in VS Code's built-in media preview and in browsers; H.264 needs proprietary codecs there
+    # H.264/mp4 (moov atom first) is what VS Code's media preview plays here; VP9/WebM is kept for browsers
+    "h264": (".mp4", ["-c:v", "libx264", "-preset", "veryfast", "-movflags", "+faststart"]),
     "vp9": (".webm", ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "realtime", "-cpu-used", "8"]),
-    "h264": (".mp4", ["-c:v", "libx264", "-preset", "veryfast"]),
 }
 
 
 class _ClipWriter:
-    """ffmpeg (``codec`` in CLIP_CODECS) when available; else OpenCV VP9 WebM, else OpenCV mp4v (MPEG-4 Part 2,
-    which VS Code cannot play). ``self.codec`` records what was written."""
+    """ffmpeg (``codec`` in CLIP_CODECS) when available; else OpenCV H.264 (avc1) / VP9 by extension, else OpenCV
+    mp4v (MPEG-4 Part 2, which VS Code cannot play). ``self.codec`` records what was written."""
 
-    def __init__(self, path: str, fps: float, size: Tuple[int, int], ffmpeg: Optional[str], codec: str = "vp9"):
+    def __init__(self, path: str, fps: float, size: Tuple[int, int], ffmpeg: Optional[str], codec: str = "h264"):
         self.path, self.proc, self.cv = path, None, None
         w, h = size
         if ffmpeg:
@@ -800,8 +800,8 @@ class _ClipWriter:
                  "-pix_fmt", "yuv420p", path], stdin=subprocess.PIPE)
             return
         import cv2
-        for fourcc, name in (("VP90", "vp9"), ("mp4v", "mp4v")):
-            if name == "vp9" and not path.endswith(".webm"):
+        for fourcc, name in (("avc1", "h264"), ("VP90", "vp9"), ("mp4v", "mp4v")):
+            if name != "mp4v" and (name == "vp9") != path.endswith(".webm"):
                 continue
             if name == "mp4v" and path.endswith(".webm"):
                 path = self.path = path[:-5] + ".mp4"
@@ -846,7 +846,7 @@ def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
 
 
 def write_action_clips(result: Dict[str, Any], video_path: str, out_dir: str, label: bool = True,
-                       ffmpeg: Optional[str] = "auto", video_reader: str = "auto", codec: str = "vp9") -> Dict[str, Any]:
+                       ffmpeg: Optional[str] = "auto", video_reader: str = "auto", codec: str = "h264") -> Dict[str, Any]:
     """One clip (VP9 WebM by default, ``codec``) per coarse action: the original frames whose real timestamps lie in [start, end], at the
     video's own frame rate (1 / median frame interval), so a clip plays at the demo's speed. Overlapping
     actions share frames; actions with an unknown start or end are listed as skipped, not guessed.
