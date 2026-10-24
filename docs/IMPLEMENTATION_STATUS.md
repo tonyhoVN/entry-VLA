@@ -407,5 +407,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `make_rlbench_arm_videos.py --arm-masks --kinematics <dir>` (prismatic_fr3_duo URDF at duo_layout `T_W_rail`, joint 4
   +0.0698). put_plate ep0 residual 2 mm; RLBench arm meshes are Panda, the tint uses FR3 collision meshes.
 - Camera contexts name the colours (per-arm: "the arm you annotate is tinted X"). Runners: `MASKS=1` writes
-  `*_views_masked/` and TAG suffix `_masked`. Checked: blocks_ranking_rgb ep0 and put_plate ep0 tinted videos; Stage 1-3
-  not yet re-run with tints. pytest 184 passed / 17 skipped (system python3).
+  `*_views_masked/` and TAG suffix `_masked`. pytest 184 passed / 17 skipped (system python3).
+- Tinted re-run (Qwen3.8-27B on GPU 0, 2026-10-24; 3 RoboTwin + 10 DualRLBench ep0, `qwen38_27b_v2arm_masked`) vs plain:
+  grounded steps verified by Stage 3 RoboTwin 2/15 (plain 0/14; both place_dual_shoes picks accepted), DualRLBench 4/17
+  (plain 2/15); false controls accepted 0/31 and 0/49 (plain 3/36, 1/46). Stage 1 claims without physical support
+  RoboTwin 5 (plain 10), DualRLBench 10 (plain 11): Qwen still gives the idle left arm actions in all 10 DualRLBench
+  tasks (2 now arm-corrected to the right arm by Stage 2). One episode per task; no seeds/variance.
