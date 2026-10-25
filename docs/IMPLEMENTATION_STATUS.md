@@ -433,3 +433,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   (shoes place entries; fixed after, not re-reviewed). Known: shoes S4 entry marginal; Stage 3 unreliable as a filter;
   Stage 1 still invents claims for the idle arm (Stage 2 overrides). Outputs `data/entry_process/skill_library/<task>/<ep>/qwen38_skill_v1/`.
 - pytest 199 passed / 17 skipped (system python3).
+- 20 more RoboTwin tasks, 1 demo each (2026-10-25, config demo_single_fr3duo, TASK_TIMEOUT 1800 s, GPU 1 shared with a
+  pi05 training run): all 20 succeeded, merged into the same `demo_robodojo_fr3duo/` folder (23 tasks, 2.8 GB).
+  Seeds needed: handover_block 28, put_bottles_dustbin 12, shake_bottle 6, beat_block_hammer 3, pick_dual_bottles 2,
+  the other 15 tasks 1. Expert replay only (no policy evidence).
