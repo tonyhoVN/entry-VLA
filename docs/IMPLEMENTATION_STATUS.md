@@ -413,3 +413,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   (plain 2/15); false controls accepted 0/31 and 0/49 (plain 3/36, 1/46). Stage 1 claims without physical support
   RoboTwin 5 (plain 10), DualRLBench 10 (plain 11): Qwen still gives the idle left arm actions in all 10 DualRLBench
   tasks (2 now arm-corrected to the right arm by Stage 2). One episode per task; no seeds/variance.
+
+## Entry-relative pi0.5 (RGB only) vs absolute, LoRA 10k (2026-10-24)
+- lora_split_rel/10000 (state + actions in the handoff TCP frame, dataset local/rlbench_manip_all_rel_train) vs lora_split/10000; exact entry, 1000 sim steps, 147 paired scenes.
+- Success: relative 68/147 (46%, CI 38-54) vs absolute 86/147 (59%); seen 36/75 vs 45/75, unseen 32/72 vs 41/72. Paired: 19 absolute-only, 1 relative-only (exact McNemar p ~ 4e-5).
+- Losses on press_switch (3/10 vs 8/10), open_drawer (1/10 vs 5/10), open_microwave, put_plate; equal on basketball, open_box, pick_up_cup, push_button.
+- Point-cloud variant (lora_split_rel_pc) resumed from step 8000 after its training was killed at 9370; evaluation pending.
