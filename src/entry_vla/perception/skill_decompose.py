@@ -132,8 +132,24 @@ def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]
     for k, s in enumerate(fixed, 1):
         s["id"] = f"S{k}"
         s["order"] = k
+    return assign_kinds(fixed), [], warns
+
+
+def assign_kinds(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set each plan skill's kind (in place, plan order): the vocabulary kind, except a contact skill (push, press,
+    flip, rotate ...) on an object that an earlier pick_up holds and nothing has put down yet: 'held' (tool use: beat
+    with a hammer, stamp with a seal, shake a bottle)."""
+    holding: Dict[str, bool] = {}
+    for s in skills:
         s["kind"] = SKILLS[s["skill"]]["kind"]
-    return fixed, [], warns
+        o = s["object"].lower()
+        if s["kind"] == "contact" and holding.get(o):
+            s["kind"] = "held"
+        if s["kind"] == "grasp":
+            holding[o] = True
+        elif s["kind"] in ("place", "handover"):
+            holding[o] = s["kind"] == "handover" and holding.get(o, False)
+    return skills
 
 
 def plan_skills(instruction: str, backend: Any, retries: int = 1) -> Dict[str, Any]:
@@ -382,6 +398,21 @@ def physical_events(res, min_frames: int = 1) -> List[Dict[str, Any]]:
             ev.append({"kind": "grasp", "arm": res.arm, "object": ob, "s": grp[gi]["start_frame"],
                        "e": grp[end_i]["end_frame"], "confidence": conf, "primitives": cands[gi:end_i + 1],
                        "iid": iid})
+            # held: what the arm does with the object between the lift and the release (tool use, shaking); narrowed
+            # to the object's contact with a target (hammer on block, seal on paper) when that is observed
+            hs = grp[end_i + 1]["start_frame"] if end_i + 1 < len(grp) else None
+            rel = [i for i, c in enumerate(cands) if c in ("place", "release") and i > end_i]
+            he = grp[rel[0]]["start_frame"] - 1 if rel else e
+            if hs is not None and he - hs + 1 >= 3:
+                om = (getattr(res, "object_masks", {}) or {}).get(ob, {})
+                tgt = om.get("object_on_target")
+                rot = om.get("object_rotating")
+                on = np.flatnonzero(np.asarray(tgt, bool)[hs:he + 1]) + hs if tgt is not None else np.array([], int)
+                s_h, e_h = (int(on[0]), int(on[-1])) if len(on) else (hs, he)
+                ev.append({"kind": "held", "arm": res.arm, "object": ob, "s": s_h, "e": e_h, "confidence": conf,
+                           "primitives": cands[end_i + 1:(rel[0] if rel else len(cands))], "iid": iid,
+                           "target_contact": bool(len(on)),
+                           "rotated": None if rot is None else bool(np.asarray(rot, bool)[hs:he + 1].any())})
             if "release" in cands:
                 ri = max(i for i, c in enumerate(cands) if c == "release")
                 pi = [i for i, c in enumerate(cands) if c == "place" and i <= ri]
@@ -458,24 +489,27 @@ def skill_units(skills: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[int]]]
             used.update(ids)
             continue
         unit = [i]
-        if s["kind"] == "grasp":
+        if s["kind"] == "grasp":  # pick_up [+ held skills on the same object] [+ its place]: one interaction
             for k in range(i + 1, len(skills)):
                 o = skills[k]
                 if k in used or o["object"].lower() != obj(i):
                     continue
                 if o["kind"] in ("grasp", "handover") or o.get("dual"):
                     break
+                if o["kind"] == "held":
+                    unit.append(k)
+                    continue
                 if o["kind"] == "place":
                     unit.append(k)
                     break
         used.update(unit)
-        units.append(("pickplace" if len(unit) == 2 else "single", unit))
+        units.append(("pickplace" if len(unit) >= 2 else "single", unit))
     return sorted(units, key=lambda u: min(skills[i].get("order", i) for i in u[1]))
 
 
 def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], num_frames: int,
                  arm_cost: float = 60.0, instructed_arm_cost: float = 60.0, unclaimed_cost: float = 30.0,
-                 object_cost: float = 60.0, short_cost: float = 30.0, skip_cost: float = 150.0, sync_s_frames: int = 40,
+                 object_cost: float = 200.0, short_cost: float = 30.0, skip_cost: float = 150.0, sync_s_frames: int = 40,
                  actor_of: Optional[Dict[str, Optional[str]]] = None) -> Tuple[List[Optional[int]], Dict[int, str]]:
     """Ground records on physical events: dynamic programming over ``skill_units`` in plan order. State = the last
     used frame on each arm, so each arm's skills follow plan order without overlapping; single-arm units on different
@@ -494,6 +528,11 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     for j, ev in enumerate(events):
         by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
     of_kind = lambda kind, arm: [j for j, e in enumerate(events) if e["kind"] == kind and e["arm"] == arm]  # noqa
+
+    def held_ok(i, j):  # a held rotate / flip needs the object to rotate (when rotation is observed at all)
+        if events[j]["kind"] != "held" or skills[i]["skill"] not in ("rotate", "flip"):
+            return True
+        return events[j].get("rotated") is not False
     same_obj = lambda a, b: (a["object"] is None or b["object"] is None  # noqa: E731
                              or object_key(a["object"]) == object_key(b["object"]))
     sync = lambda a, b: (a["s"] <= b["e"] and b["s"] <= a["e"]) or abs(a["s"] - b["s"]) <= sync_s_frames  # noqa
@@ -501,22 +540,32 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     for utype, unit in skill_units(skills):
         opts = []  # ({arm: (first, last)}, cost, {record: event or (event, kind)})
         if utype == "pickplace":
-            i, k = unit
+            i = unit[0]
+            mids = [k for k in unit[1:] if skills[k]["kind"] == "held"]
+            k = unit[-1] if skills[unit[-1]]["kind"] == "place" else None
             for kinds in by_iid.values():
-                if "grasp" in kinds:
-                    g = kinds["grasp"]
-                    ev = events[g]
-                    opts.append(({ev["arm"]: (ev["s"], ev["e"])}, cost(i, g) + skip, {i: g}))
-                    if "place" in kinds:
-                        p_ = kinds["place"]
-                        # the place's arm and time follow from its grasp interaction: compare only with a claim on
-                        # that arm (another arm's claim of the same step is the usual Stage 1 confusion)
-                        ck = cost(k, p_) if ev["arm"] in skills[k]["claims"] else unclaimed_cost
-                        opts.append(({ev["arm"]: (ev["s"], events[p_]["e"])}, cost(i, g) + ck, {i: g, k: p_}))
+                if "grasp" not in kinds:
+                    continue
+                g = kinds["grasp"]
+                ev = events[g]
+                # the later parts' arm and time follow from the grasp interaction: compare only with a claim on that
+                # arm (another arm's claim of the same step is the usual Stage 1 confusion)
+                part = lambda r, j: cost(r, j) if ev["arm"] in skills[r]["claims"] else unclaimed_cost  # noqa: E731
+                asg, c, last = {i: g}, cost(i, g), ev["e"]
+                for n_, m in enumerate(mids):  # one held stretch per interaction: the first held skill takes it
+                    if n_ == 0 and "held" in kinds and held_ok(m, kinds["held"]):
+                        asg[m], last = kinds["held"], events[kinds["held"]]["e"]
+                        c += part(m, kinds["held"])
+                    else:
+                        c += skip
+                opts.append(({ev["arm"]: (ev["s"], last)}, c + (skip if k is not None else 0), dict(asg)))
+                if k is not None and "place" in kinds:
+                    p_ = kinds["place"]
+                    opts.append(({ev["arm"]: (ev["s"], events[p_]["e"])}, c + part(k, p_), {**asg, k: p_}))
         elif utype == "single":
             i = unit[0]
             for j, ev in enumerate(events):
-                if ev["kind"] == skills[i]["kind"]:
+                if ev["kind"] == skills[i]["kind"] and held_ok(i, j):
                     opts.append(({ev["arm"]: (ev["s"], ev["e"])}, cost(i, j), {i: j}))
         elif utype == "dual" and len(unit) == 2:
             iL, iR = unit
@@ -579,6 +628,29 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
             roles[i] = v[1]
         else:
             match.append(v)
+    # second pass: single-arm records the ordered DP left out (demos may do steps in another order than the
+    # instruction) take unused events of their kind that overlap nothing already used on that arm; a place follows
+    # the interaction of its pick_up when that was placed here. Marked as order inversions.
+    def free(j):
+        e = events[j]
+        return all(not (events[m]["arm"] == e["arm"] and events[m]["s"] <= e["e"] and e["s"] <= events[m]["e"])
+                   for m in match if m is not None)
+    for i, s in enumerate(skills):
+        if match[i] is not None or s.get("dual") or s["kind"] == "handover":
+            continue
+        cands = [j for j, e in enumerate(events) if e["kind"] == s["kind"] and free(j) and held_ok(i, j)]
+        if s["kind"] == "place":
+            prev = [k for k in range(i) if skills[k]["kind"] == "grasp" and skills[k]["object"].lower() == s["object"].lower()
+                    and match[k] is not None]
+            if prev and prev[-1] in roles.get("_second_pass", ()):
+                cands = [j for j in cands if events[j].get("iid") == events[match[prev[-1]]].get("iid")]
+        # Stage 1 times follow the instruction's order, which is what was violated: score without them
+        untimed = {**s, "claims": {}, "stage1_start_frame": None, "stage1_end_frame": None}
+        scored = sorted((_cost(untimed, events[j], num_frames, want=(actor_of or {}).get(s["id"]), **kw), j)
+                        for j in cands)
+        if scored and scored[0][0] < skip:
+            match[i] = scored[0][1]
+            roles.setdefault("_second_pass", set()).add(i)
     return match, roles
 
 
@@ -753,7 +825,7 @@ def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, stil
         while vend + 1 <= E and still[vend + 1]:
             vend += 1
     first, vla, after = {"grasp": ("travel", "grasp", "carry"), "place": ("carry", "place", "retreat"),
-                         "contact": ("travel", "manipulate", "retreat")}[k]
+                         "contact": ("travel", "manipulate", "retreat"), "held": ("carry", "manipulate", "carry")}[k]
     flags = {}
     rest_move = 0.0 if pos is None or vend >= E else float(np.max(np.linalg.norm(
         np.asarray(pos)[vend + 1:E + 1] - np.asarray(pos)[vend], axis=1)))
@@ -825,8 +897,11 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
                 drop = k if (merged[k]["kind"] == "contact" or merged[i]["kind"] != "contact") else i
                 conflicts[merged[drop]["id"]] = merged[k if drop == i else i]["id"]
                 match[drop] = None
+    second = roles.pop("_second_pass", set())
     for i, kind in roles.items():  # handover: the giver releases (place template), the receiver grasps
         merged[i]["kind"], merged[i]["role"] = kind, "giver" if kind == "place" else "receiver"
+    for i in second:
+        merged[i]["out_of_plan_order"] = True
     promote_dual(merged, match, events)
     used = {j for j in match if j is not None}
     skills = []

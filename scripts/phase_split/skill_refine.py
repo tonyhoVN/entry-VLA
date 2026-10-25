@@ -165,6 +165,7 @@ def main():
     ecfg = load_config(EVENT_CONFIG, [])
     coarse = json.load(open(a.coarse))
     # re-derive the Stage 1 arm assignment / tiling from the saved per-arm answers (deterministic, no model call)
+    sd.assign_kinds(coarse["plan"]["skills"])  # kinds from the current rules (plans saved by older versions)
     coarse["skills"] = sd.merge_arms(coarse["plan"]["skills"], coarse["per_arm"], coarse["num_video_frames"])
     if a.dry_run:
         print(json.dumps({"skills": len(coarse.get("skills", [])), "out": a.out, "refine": cfg["refine"]}, indent=1))

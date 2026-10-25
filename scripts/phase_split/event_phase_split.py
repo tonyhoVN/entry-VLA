@@ -126,7 +126,8 @@ def signals_from_states(d, cfg, object_name=None):
         tcp = to_T(S[f"tcp_pose/{arm}"])
         ap = S[f"finger_qpos/{arm}"].sum(1) / (2 * rc["finger_max_opening_m"])
         arms[arm] = es.ArmSignals(arm, t, tcp[:, :3, 3], np.clip(ap, 0, 1), "measured", rc["closed_empty_aperture"],
-                                  None, None, "sim_contact", tcp[:, :3, :3])
+                                  None, None, "sim_contact", tcp[:, :3, :3],
+                                  S[f"gripper_cmd/{arm}"] if f"gripper_cmd/{arm}" in S.files else None)
         gp = {n: S[f"geometry/{n}"] for n in links}
         lT = {n: to_T(S[f"link_pose/{n}"]) for n in links}
         per_arm[arm] = {}

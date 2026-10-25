@@ -90,6 +90,7 @@ class ArmSignals:
     contact: Optional[np.ndarray] = None     # (T,) contact probability in [0, 1], NaN = missing
     contact_source: str = "sim_contact"      # "sim_contact" | "estimated_contact"
     ee_rot: Optional[np.ndarray] = None      # (T, 3, 3)
+    gripper_command: Optional[np.ndarray] = None  # (T,) commanded opening in [0, 1] (1 = open), when recorded
 
 
 @dataclass
@@ -365,14 +366,30 @@ def label_arm_multi(arm: ArmSignals, objects: Dict[str, Tuple[Optional[ObjectSig
     g = np.asarray(arm.aperture, float)
     gsrc = "measured_gripper" if arm.gripper_source == "measured" else "commanded_gripper"
     ev = gripper_events(g, p.grip_vel, p.open_delta)
+    cmd = None if arm.gripper_command is None else np.asarray(arm.gripper_command, float)
+    from_cmd = set()
+    if cmd is not None:  # fingers stopped early by a wide object barely change the measured opening: also use the
+        evc = gripper_events(cmd, p.grip_vel, p.open_delta)  # command's closing / opening runs
+        for kind in ("closing", "opening"):
+            for a_, b_ in evc[kind]:
+                if not any(a_ <= y and x <= b_ + p.event_gap for x, y in ev[kind]):
+                    ev[kind].append((a_, b_))
+                    from_cmd.add((kind, a_, b_))
+            ev[kind].sort()
     # closed: below the absolute threshold, or between a closing event and the next opening (fingers stopped by a
     # wide object such as a block or a shoe never reach the threshold)
     closed = hysteresis(1 - g, 1 - p.grip_closed, 1 - p.grip_open, 1, 1)
     strength = np.clip(np.abs(2 * g - 1) * 2, 0, 1)
+    def change(kind, a_, b_):
+        """Normalised size of a closing / opening run, from the signal it was found on."""
+        if ("closing" if kind == "closing" else "opening", a_, b_) in from_cmd:
+            return float(np.clip(abs(cmd[b_] - cmd[max(a_ - 1, 0)]) / (2 * p.open_delta), 0, 1)) * \
+                p.cap["commanded_gripper"] / p.cap[gsrc]
+        return float(np.clip(abs(g[b_] - g[max(a_ - 1, 0)]) / (2 * p.open_delta), 0, 1))
     for a_, b_ in ev["closing"]:
         nxt = min([o for o, _ in ev["opening"] if o > b_] + [T])
         closed[b_:nxt] = True
-        strength[b_:nxt] = np.maximum(strength[b_:nxt], np.clip((g[max(a_ - 1, 0)] - g[b_]) / (2 * p.open_delta), 0, 1))
+        strength[b_:nxt] = np.maximum(strength[b_:nxt], change("closing", a_, b_))
     gmargin = strength * p.cap[gsrc]
     on_object = (g > arm.closed_empty + p.empty_margin) if (arm.gripper_source == "measured"
                                                             and arm.closed_empty is not None) else np.ones(T, bool)
@@ -443,8 +460,7 @@ def label_arm_multi(arm: ArmSignals, objects: Dict[str, Tuple[Optional[ObjectSig
         if "gripper" in need.get(lab, ()):
             if lab in ("grasp", "release"):  # the event itself: closing / opening runs that start in the segment
                 kind = "closing" if lab == "grasp" else "opening"
-                change = sum(abs(g[b_] - g[max(a_ - 1, 0)]) for a_, b_ in ev[kind] if s <= a_ <= e + 1)
-                parts.append(float(np.clip(change / (2 * p.open_delta), 0, 1)) * p.cap[gsrc])
+                parts.append(min(1.0, sum(change(kind, a_, b_) for a_, b_ in ev[kind] if s <= a_ <= e + 1)) * p.cap[gsrc])
             else:  # held: how clearly closed
                 parts.append(gmargin[s:e + 1].mean())
         if "object" in need.get(lab, ()) and r is not None:

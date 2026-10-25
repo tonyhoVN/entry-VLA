@@ -78,7 +78,8 @@ def test_physical_events_of_pick_place():
     res, _ = _results()
     ev = sd.physical_events(res["left"])
     kinds = {e["kind"]: e for e in ev}
-    assert set(kinds) == {"contact", "grasp", "place"} and not sd.physical_events(res["right"])
+    assert set(kinds) == {"contact", "grasp", "held", "place"} and not sd.physical_events(res["right"])
+    assert kinds["grasp"]["e"] < kinds["held"]["s"] <= kinds["held"]["e"] < kinds["place"]["s"]  # carrying in between
     assert kinds["grasp"]["s"] == 30 and kinds["grasp"]["e"] < kinds["place"]["s"] <= kinds["place"]["e"]
 
 
@@ -143,7 +144,9 @@ def test_overlapping_matches_on_one_arm_keep_the_grasp():
     out = sd.refine_skills(sd.merge_arms(skills, per, 120), res, sig)
     st = {s["id"]: s["status"] for s in out["skills"]}
     assert st["S1"] != "no_physical_event" and st["S3"] != "no_physical_event"
-    assert st["S2"] == "no_physical_event"  # a rotate cannot share frames with the pick / place of the same arm
+    # a rotate after the pick_up is done with the object in the gripper (kind held); the mug never rotates here, so
+    # it stays ungrounded
+    assert st["S2"] == "no_physical_event" and out["skills"][1]["kind"] == "held"
     assert all(any(p["executor"] == "vla" for p in s["phases"]) for s in out["skills"] if s.get("phases"))
 
 
@@ -305,3 +308,40 @@ def test_handover_left_to_right():
 def test_object_key_merges_articulation_links():
     assert sd.object_key("060_kitchenpot/link_0") == sd.object_key("060_kitchenpot/link_1") == "060_kitchenpot"
     assert sd.object_key("block1") == "block1" and sd.object_key(None) is None
+
+
+def test_tool_use_after_pick_up_grounds_on_the_held_stretch():
+    res, sig = _results()
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "press", "object": "mug"},
+                                        {"skill": "place", "object": "mug"}]})[0]
+    assert [s["kind"] for s in plan] == ["grasp", "held", "place"]
+    per = {"left": {"skills": {"S1": _claim(0, 40), "S2": _claim(41, 80), "S3": _claim(81, 119)}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, 120), res, sig)
+    s1, s2, s3 = out["skills"]
+    assert all(s["status"] == "grounded" for s in (s1, s2, s3))
+    assert s1["end_frame"] < s2["start_frame"] <= s2["end_frame"] < s3["start_frame"]
+    assert [p["executor"] for p in s2["phases"] if p["phase"] == "manipulate"] == ["vla"]
+    assert all(p["holding_start"] for p in s2["phases"])
+
+
+def test_steps_done_in_another_order_than_planned_are_still_grounded():
+    from dataclasses import replace
+    T2 = 260
+    arm1, obj1 = pick_place(T=T2, start=0)
+    arm2, obj2 = pick_place(T=T2, start=130, x0=0.5)
+    obj1, obj2 = replace(obj1, name="red"), replace(obj2, name="blue")
+    arm = replace(arm1, ee_pos=np.where(np.arange(T2)[:, None] < 125, arm1.ee_pos, arm2.ee_pos),
+                  aperture=np.minimum(arm1.aperture, arm2.aperture), distance=None, contact=None)
+    per_obj = {"red": (obj1, arm1.distance, arm1.contact), "blue": (obj2, arm2.distance, arm2.contact)}
+    res = {"left": es.label_arm_multi(arm, per_obj)}
+    # the instruction says blue first, the demo does red first; Stage 1 follows the instruction
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "blue"}, {"skill": "place", "object": "blue"},
+                                        {"skill": "pick_up", "object": "red"}, {"skill": "place", "object": "red"}]})[0]
+    per = {"left": {"skills": {"S1": _claim(0, 60), "S2": _claim(61, 125), "S3": _claim(126, 190),
+                               "S4": _claim(191, 259)}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, T2), res, {"left": arm},
+                           actor_of={"S1": "blue", "S2": "blue", "S3": "red", "S4": "red"})
+    got = {s["id"]: (s["status"], s.get("object_actor")) for s in out["skills"]}
+    assert all(st != "no_physical_event" for st, _ in got.values()), got
+    assert got["S1"][1] == got["S2"][1] == "blue" and got["S3"][1] == got["S4"][1] == "red"
+    assert any(s.get("out_of_plan_order") or s.get("order_inversion_with") for s in out["skills"])
