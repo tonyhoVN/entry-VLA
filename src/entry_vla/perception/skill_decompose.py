@@ -482,62 +482,94 @@ def _still_runs(ee_pos: np.ndarray, eps: float, w: int = 2) -> np.ndarray:
     return d < eps
 
 
+def _split_still(name: str, a: int, b: int, still: np.ndarray, holding: np.ndarray, min_rest: int, T: int,
+                 holds: bool) -> List[Tuple[str, int, int]]:
+    """A motion-planner phase [a, b] with every still run of >= min_rest frames split out: hold (object in the
+    gripper), rest (empty, until the end of the episode) or wait (empty, before moving on)."""
+    out, cur = [], a
+    for s_, e_ in _runs(still[a:b + 1]):
+        s_, e_ = s_ + a, e_ + a
+        if e_ - s_ + 1 < min_rest:
+            continue
+        if s_ > cur:
+            out.append((name, cur, s_ - 1))
+        held = holds and holding[s_:e_ + 1].mean() > 0.5
+        out.append(("hold" if held else ("rest" if e_ >= T - 1 else "wait"), s_, e_))
+        cur = e_ + 1
+    if cur <= b:
+        out.append((name, cur, b))
+    return out
+
+
+def _runs(mask: np.ndarray) -> List[Tuple[int, int]]:
+    m = np.asarray(mask, bool).astype(np.int8)
+    d = np.diff(np.concatenate([[0], m, [0]]))
+    return [(int(x), int(y) - 1) for x, y in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1))]
+
+
 def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, still: np.ndarray, holding: np.ndarray,
-                 pre_frames: int = 5, min_rest: int = 8) -> List[Dict[str, Any]]:
-    """Phases of one grounded skill tile [S, E] (frames, inclusive) from its physical event ``ev``."""
+                 lead: int = 15, min_rest: int = 8, T: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict]:
+    """Phases of one grounded skill tile [S, E] (frames, inclusive) from its physical event ``ev`` (with
+    ``ev['vla_end']``: end of the contact-rich part, e.g. the lift height reached after a grasp).
+    The VLA phase starts ``lead`` frames before the physical event (the entry pose: before contact, not at it).
+    A place's VLA phase also takes the stillness right after the release (fingers opening). Returns (phases, flags);
+    flags["ends_at_episode_end"] when the demo stops within min_rest frames of the event end (no retreat shown)."""
+    T = T if T is not None else len(still)
     k = skill["kind"]
-    if k == "grasp":
-        entry = max(S, ev["s"] - pre_frames)
-        ph = [("travel", S, entry - 1), ("grasp", entry, ev["e"]), ("hold", ev["e"] + 1, E)]
-    elif k == "place":
-        entry = max(S, ev["s"] - pre_frames)
-        ph = [("carry", S, entry - 1), ("place", entry, ev["e"]), ("retreat", ev["e"] + 1, E)]
-    else:
-        entry = max(S, ev["s"] - pre_frames)
-        ph = [("travel", S, entry - 1), ("manipulate", entry, ev["e"]), ("retreat", ev["e"] + 1, E)]
-    ph = [(n, a, b) for n, a, b in ph if b >= a]
+    entry = max(S, ev["s"] - lead)
+    vend = min(max(ev.get("vla_end", ev["e"]), entry), E)
+    if k == "place":
+        while vend + 1 <= E and still[vend + 1]:
+            vend += 1
+    first, vla, after = {"grasp": ("travel", "grasp", "carry"), "place": ("carry", "place", "retreat"),
+                         "contact": ("travel", "manipulate", "retreat")}[k]
+    flags = {}
+    if E >= T - 1 and E - vend < min_rest:  # the demo stops right after the event: no retreat to learn from
+        vend = E
+        flags["ends_at_episode_end"] = True
+    holds = k != "contact"  # a push / press / open has no object in the gripper to hold
+    ph = []
+    if entry > S:
+        ph += _split_still(first, S, entry - 1, still, holding, min_rest, T, holds)
+    ph.append((vla, entry, vend))
+    if vend < E:
+        ph += _split_still(after, vend + 1, E, still, holding, min_rest, T, holds)
+    out = [{"phase": n, "executor": EXECUTOR[n], "start_frame": int(a), "end_frame": int(b)} for n, a, b in ph if b >= a]
+    for p in out:
+        p["holding"] = bool(holds and holding[p["start_frame"]:p["end_frame"] + 1].mean() > 0.5)
+    return out, flags
+
+
+def arm_timeline(skills: Sequence[Dict[str, Any]], arm: str, still: np.ndarray, T: int, min_rest: int
+                 ) -> List[Dict[str, Any]]:
+    """Every frame of one arm: the phases of its skills, and outside them 'idle' (still, executor none) or
+    'reposition' (moving without any object interaction, motion planner)."""
+    lab: List[Optional[Tuple[str, str, str]]] = [None] * T
+    for s in skills:
+        if s.get("arm") == arm and s.get("phases"):
+            for p in s["phases"]:
+                for f in range(p["start_frame"], p["end_frame"] + 1):
+                    lab[f] = (s["id"], p["phase"], p["executor"])
+    for a, b in _runs(np.array([x is None for x in lab])):
+        for n, s_, e_ in _split_still("reposition", a, b, still, np.zeros(T, bool), min_rest, T, False):
+            n = "idle" if n in ("wait", "rest") else n
+            for f in range(s_, e_ + 1):
+                lab[f] = (None, n, "none" if n == "idle" else "motion_planner")
     out = []
-    for n, a, b in ph:
-        if EXECUTOR[n] == "motion_planner" or n == "hold":
-            # leading / trailing stillness of a motion phase: waiting (empty gripper) or holding
-            a2 = a
-            while a2 <= b and still[a2]:
-                a2 += 1
-            b2 = b
-            while b2 >= a2 and still[b2]:
-                b2 -= 1
-            if n == "hold":  # after a pick_up: still = hold, moving = carry
-                if a2 > b:
-                    out.append(("hold", a, b))
-                    continue
-                if a2 - a >= min_rest:
-                    out.append(("hold", a, a2 - 1))
-                    a = a2
-                if b - b2 >= min_rest:
-                    out += [("carry", a, b2), ("hold", b2 + 1, b)]
-                else:
-                    out.append(("carry", a, b))
-                continue
-            lead = a2 - a >= min_rest
-            trail = b - b2 >= min_rest and b2 >= a2
-            if lead:
-                out.append(("hold" if holding[a:a2].mean() > 0.5 else "wait", a, a2 - 1))
-                a = a2
-            if trail:
-                out += [(n, a, b2), ("hold" if holding[b2 + 1:b + 1].mean() > 0.5 else "rest", b2 + 1, b)]
-            else:
-                out.append((n, a, b))
+    for f, x in enumerate(lab):
+        if out and (out[-1]["skill"], out[-1]["phase"]) == x[:2]:
+            out[-1]["end_frame"] = f
         else:
-            out.append((n, a, b))
-    return [{"phase": n, "executor": EXECUTOR[n], "start_frame": int(a), "end_frame": int(b)} for n, a, b in out if b >= a]
+            out.append({"skill": x[0], "phase": x[1], "executor": x[2], "start_frame": f, "end_frame": f})
+    return out
 
 
 def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], arm_signals: Dict[str, Any],
-                  actor_of: Optional[Dict[str, Optional[str]]] = None, pre_frames: int = 5, idle_eps: float = 0.002,
-                  min_rest_s: float = 0.4, **cost_kw) -> Dict[str, Any]:
+                  actor_of: Optional[Dict[str, Optional[str]]] = None, entry_lead_s: float = 0.75,
+                  idle_eps: float = 0.002, min_rest_s: float = 0.4, lift_m: float = 0.04, **cost_kw) -> Dict[str, Any]:
     """Stage 2. ``merged``: Stage 1 skills (merge_arms); ``arms_res``: event_segment.ArmResult per arm;
     ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection).
-    Returns {"skills": [...], "unexplained_events": [...], "events": [...]}."""
+    Returns {"skills": [...], "unexplained_events": [...], "events": [...], "arm_timelines": {arm: [...]}}."""
     from ..geometry.rotations import matrix_to_quat
     T = len(next(iter(arms_res.values())).labels)
     events = [e for arm in ARMS if arm in arms_res for e in physical_events(arms_res[arm])]
@@ -571,46 +603,59 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
                         "confidence": round(ev["confidence"], 3)})
         skills.append(rec)
     # tile each arm's grounded skills over its timeline, cutting at physical boundaries
+    timelines = {}
     for arm in ARMS:
         if arm not in arms_res:
             continue
         res, sig = arms_res[arm], arm_signals[arm]
         dt = float(np.median(np.diff(sig.t))) if len(sig.t) > 1 else 0.05
-        still = _still_runs(np.asarray(sig.ee_pos, float), idle_eps)
+        lead, min_rest = max(1, int(round(entry_lead_s / dt))), max(1, int(round(min_rest_s / dt)))
+        pos = np.asarray(sig.ee_pos, float)
+        still = _still_runs(pos, idle_eps)
         holding = np.asarray(res.masks.get("holding", np.zeros(T, bool)), bool)
         mine = sorted([s for s in skills if s["arm"] == arm and "event" in s], key=lambda s: s["event"]["s"])
+        for k, s in enumerate(mine):  # end of the contact-rich part
+            ev = s["event"]
+            ev["vla_end"] = ev["e"]
+            if s["kind"] == "grasp":  # until the gripper has risen lift_m above its grasp height
+                limit = mine[k + 1]["event"]["s"] - 1 if k + 1 < len(mine) else T - 1
+                z0 = float(np.min(pos[ev["s"]:ev["e"] + 1, 2]))
+                up = np.flatnonzero(pos[ev["e"]:limit + 1, 2] >= z0 + lift_m)
+                if len(up):
+                    ev["vla_end"] = int(ev["e"] + up[0])
         bounds = [0]
         for x, y in zip(mine, mine[1:]):
             ex, ey = x["event"], y["event"]
             if x["kind"] == "grasp" and y["kind"] == "place" and ex["object"] == ey["object"]:
-                b = ex["e"] + 1  # carry starts right after the lift
+                b = ex["vla_end"] + 1  # carry starts once the object is lifted
             else:
-                b = ex["e"] + 1  # end of the retreat that follows x: first frame no longer labelled retreat
+                b = ex["vla_end"] + 1  # after the retreat that follows x, keeping y's entry lead free
                 while b < ey["s"] and res.labels[b] in ("retreat", "unknown"):
                     b += 1
-                b = min(b, max(ex["e"] + 1, ey["s"] - pre_frames))
-            bounds.append(int(np.clip(b, ex["e"] + 1, max(ex["e"] + 1, ey["s"]))))
+                b = min(b, max(ex["vla_end"] + 1, ey["s"] - lead))
+            bounds.append(int(np.clip(b, ex["vla_end"] + 1, max(ex["vla_end"] + 1, ey["s"]))))
         bounds.append(T)
         for k, s in enumerate(mine):
             S_, E_ = bounds[k], bounds[k + 1] - 1
             s["start_frame"], s["end_frame"] = int(S_), int(E_)
             s["start_time_s"], s["end_time_s"] = float(sig.t[S_]), float(sig.t[E_])
-            s["phases"] = skill_phases(s, s["event"], S_, E_, still, holding, pre_frames, max(1, int(round(min_rest_s / dt))))
+            s["phases"], flags = skill_phases(s, s["event"], S_, E_, still, holding, lead, min_rest, T)
+            s.update(flags)
             for p in s["phases"]:
                 for key, f in (("start", p["start_frame"]), ("end", p["end_frame"])):
                     q = matrix_to_quat(np.asarray(sig.ee_rot[f]), "wxyz") if sig.ee_rot is not None else None
                     p[f"{key}_time_s"] = float(sig.t[f])
                     p[f"{key}_tcp"] = {"pos": [round(float(v), 4) for v in sig.ee_pos[f]],
                                        "quat_wxyz": None if q is None else [round(float(v), 4) for v in q]}
-                p["holding"] = bool(holding[p["start_frame"]:p["end_frame"] + 1].mean() > 0.5)
             vla = [p for p in s["phases"] if p["executor"] == "vla"]
             if vla:
                 s["entry"] = {"frame": vla[0]["start_frame"], "time_s": vla[0]["start_time_s"], "tcp": vla[0]["start_tcp"]}
         for a_, b_ in zip(mine, mine[1:]):  # plan order vs physical order on one arm
             if int(a_["id"][1:]) > int(b_["id"][1:]):
                 b_.setdefault("order_inversion_with", a_["id"])
+        timelines[arm] = arm_timeline(skills, arm, still, T, min_rest)
     unexplained = [{k: e[k] for k in ("kind", "arm", "object", "s", "e", "confidence")}
                    for j, e in enumerate(events) if j not in used and e["kind"] == "contact"
                    and not any(events[u]["arm"] == e["arm"] and events[u]["s"] <= e["e"] and e["s"] <= events[u]["e"]
                                for u in used)]
-    return {"skills": skills, "unexplained_events": unexplained, "events": events}
+    return {"skills": skills, "unexplained_events": unexplained, "events": events, "arm_timelines": timelines}

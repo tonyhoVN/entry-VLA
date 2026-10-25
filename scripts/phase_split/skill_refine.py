@@ -171,8 +171,8 @@ def main():
     results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in sd.ARMS}
     actor_of = {s["id"]: es.match_object(s["object"], tokens) for s in coarse["skills"]}
     rc = dict(cfg["refine"])
-    ref = sd.refine_skills(coarse["skills"], results, arms, actor_of, pre_frames=rc.pop("pre_frames"),
-                           idle_eps=rc.pop("idle_eps"), min_rest_s=rc.pop("min_rest_s"), **rc)
+    ref = sd.refine_skills(coarse["skills"], results, arms, actor_of, entry_lead_s=rc.pop("entry_lead_s"),
+                           idle_eps=rc.pop("idle_eps"), min_rest_s=rc.pop("min_rest_s"), lift_m=rc.pop("lift_m"), **rc)
     skills = ref["skills"]
     videos = coarse["arm_videos"]
     vt = vs.probe_video(next(iter(videos.values()))).timestamps
@@ -201,14 +201,14 @@ def main():
             if not vla:
                 continue
             other = "left" if s["arm"] == "right" else "right"
-            busy = any(x.get("arm") == other and x.get("phases") and x["start_frame"] <= vla[-1]["end_frame"]
-                       and vla[0]["start_frame"] <= x["end_frame"] for x in skills)
+            busy = any(x.get("arm") == other and x.get("phases") and x["start_frame"] <= s["end_frame"]
+                       and s["start_frame"] <= x["end_frame"] for x in skills)
             items.append({"id": s["id"], "source": "refined", "arm": s["arm"], "action": s["skill"],
-                          "object": s["object"], "start_frame": vla[0]["start_frame"], "end_frame": vla[-1]["end_frame"],
+                          "object": s["object"], "start_frame": s["start_frame"], "end_frame": s["end_frame"],
                           "other_arm_busy": busy})
         ctx = coarse["contexts"]
-        ver = sv.verify_items(items, videos, vs.make_backend(name, **bopts), ctx, None, cfg["verify"]["max_frames"],
-                              cfg["verify"]["max_side"])
+        ver = sv.verify_items(items, videos, vs.make_backend(name, **bopts), ctx, cfg["verify"]["pad_s"],
+                              cfg["verify"]["max_frames"], cfg["verify"]["max_side"])
         byid = {r["id"]: r for r in ver["items"]}
         for s in skills:
             r = byid.get(s["id"])
@@ -225,6 +225,7 @@ def main():
     lib = {"format": "entry_vla.skill_library/1", "instruction": coarse["instruction"], "coarse": os.path.abspath(a.coarse),
            "signals": meta, "num_frames": T, "plan": coarse["plan"]["skills"], "skills": skills,
            "unexplained_events": ref["unexplained_events"], "physical_events": ref["events"],
+           "arm_timelines": ref["arm_timelines"],
            "executors": {"motion_planner": "free-space travel, carrying a held object, retreat",
                          "vla": "contact-rich manipulation from the entry pose (grasp-lift, place-release, push/open/...)",
                          "none": "waiting / holding still"},

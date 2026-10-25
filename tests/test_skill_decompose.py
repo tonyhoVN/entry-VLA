@@ -102,7 +102,10 @@ def test_refine_grounds_skills_on_the_right_arm_and_phases_cover_the_video():
     assert ex["travel"] == ex["carry"] == ex["retreat"] == "motion_planner" and ex["grasp"] == ex["place"] == "vla"
     frames = [f for s in (s1, s2) for p in s["phases"] for f in range(p["start_frame"], p["end_frame"] + 1)]
     assert frames == list(range(120))  # phases tile the arm's timeline without gaps or overlaps
-    assert s1["entry"]["frame"] == 25 and len(s1["entry"]["tcp"]["quat_wxyz"]) == 4
+    assert s1["entry"]["frame"] == 22 and len(s1["entry"]["tcp"]["quat_wxyz"]) == 4  # 0.75 s before contact (30)
+    assert s1["phases"][-1]["end_frame"] == 43  # grasp lasts until the gripper rose 4 cm (lift starts at 40)
+    assert out["arm_timelines"]["right"] == [{"skill": None, "phase": "idle", "executor": "none", "start_frame": 0,
+                                              "end_frame": 119}]
 
 
 def test_unmatched_skill_is_kept_without_phases():
@@ -167,3 +170,20 @@ def test_pick_place_units_follow_interactions_despite_swapped_claims():
     assert arm == {"S1": "left", "S3": "left", "S4": "right", "S5": "right"}, arm
     left = [s for s in out["skills"] if s.get("arm") == "left" and s.get("phases")]
     assert [s["id"] for s in sorted(left, key=lambda s: s["start_frame"])] == ["S1", "S3"]
+
+
+def test_still_runs_inside_motion_phases_and_episode_end():
+    still = np.zeros(100, bool)
+    still[20:40] = True
+    still[90:] = True
+    holding = np.zeros(100, bool)
+    holding[30:] = True
+    out = sd._split_still("carry", 10, 99, still, holding, 8, 100, True)
+    assert out == [("carry", 10, 19), ("wait", 20, 39), ("carry", 40, 89), ("hold", 90, 99)]
+    skill = {"kind": "contact"}
+    ph, flags = sd.skill_phases(skill, {"s": 50, "e": 95}, 0, 99, np.zeros(100, bool), holding, lead=10, min_rest=8)
+    assert flags == {"ends_at_episode_end": True} and [p["phase"] for p in ph] == ["travel", "manipulate"]
+    assert ph[1]["start_frame"] == 40 and ph[1]["end_frame"] == 99 and not any(p["holding"] for p in ph)
+    tl = sd.arm_timeline([], "left", np.r_[np.ones(20, bool), np.zeros(30, bool), np.ones(50, bool)], 100, 8)
+    assert [(x["phase"], x["start_frame"], x["end_frame"]) for x in tl] == [("idle", 0, 19), ("reposition", 20, 49),
+                                                                           ("idle", 50, 99)]
