@@ -419,3 +419,4 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Success: relative 68/147 (46%, CI 38-54) vs absolute 86/147 (59%); seen 36/75 vs 45/75, unseen 32/72 vs 41/72. Paired: 19 absolute-only, 1 relative-only (exact McNemar p ~ 4e-5).
 - Losses on press_switch (3/10 vs 8/10), open_drawer (1/10 vs 5/10), open_microwave, put_plate; equal on basketball, open_box, pick_up_cup, push_button.
 - Point-cloud variant (lora_split_rel_pc) resumed from step 8000 after its training was killed at 9370; evaluation pending.
+- Point-cloud variant (lora_split_rel_pc/10000, entry-relative + wrist point-cloud tokens 0.07-0.2 m read only by the actions): 73/147 (50%); seen 37/75, unseen 36/72. vs relative RGB 68/147: 13 pc-only, 8 rel-only (p ~ 0.38); vs absolute 86/147: 18 abs-only, 5 pc-only (p ~ 0.01). Output: runs/rel_vs_abs_10k_3way_{seen,unseen}.
