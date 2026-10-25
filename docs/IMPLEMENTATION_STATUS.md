@@ -450,3 +450,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   lift_pot acceptable; handover_block, put_bottles_dustbin poor -> handover detection / timing added and re-run (not
   re-reviewed). Known: lift_pot's final lift (88-95) is a carry with holding=false; hanging_mug "rotate" grounded on
   measured rotation (reviewer doubted it). pytest 206 passed / 17 skipped.
+
+## Entry-relative + point cloud at 16k vs absolute RGB at 16k (2026-10-25)
+- lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
+- Success: rel+pc 70/147 (48%, CI 40-56) vs absolute RGB 79/147 (54%); seen 38/75 vs 44/75, unseen 32/72 vs 35/72. Paired: 17 absolute-only, 8 rel+pc-only (exact McNemar p ~ 0.11).
+- rel+pc did not gain from 10k -> 16k (73 -> 70/147); absolute RGB also fell (86 -> 79/147). Output: runs/relpc_vs_abs_16k_{seen,unseen}.
