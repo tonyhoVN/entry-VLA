@@ -449,4 +449,4 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Claude review of 6 tasks (before the handover fixes): pick_dual_bottles, beat_block_hammer good; blocks_ranking_size,
   lift_pot acceptable; handover_block, put_bottles_dustbin poor -> handover detection / timing added and re-run (not
   re-reviewed). Known: lift_pot's final lift (88-95) is a carry with holding=false; hanging_mug "rotate" grounded on
-  measured rotation (reviewer doubted it). pytest 207 passed / 17 skipped.
+  measured rotation (reviewer doubted it). pytest 206 passed / 17 skipped.
