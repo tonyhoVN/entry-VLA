@@ -1,0 +1,25 @@
+# Skill-library decomposition (src/entry_vla/perception/skill_decompose.py; docs/skill_library_decomposition.md).
+# Stage 0 plan + Stage 1 per-arm segmentation: scripts/phase_split/skill_segment.py
+# Stage 2 phases + Stage 3 check: scripts/phase_split/skill_refine.py
+backend: qwen38             # backend options come from configs/video_segment.yaml (backends.<name>)
+retries: 1
+plan:
+  temperature: 0.0          # deterministic plan
+sampling:
+  fps: 3.0
+  max_frames: 64            # <= the server's image limit (serve_vlm.sh MAX_IMAGES, 64)
+  max_side: 960
+refine:
+  pre_frames: 5             # VLA phase starts this many frames before the physical event
+  idle_eps: 0.002           # TCP displacement over +-2 frames below this = still (m)
+  min_rest_s: 0.4           # leading / trailing stillness of a motion phase at least this long = wait / hold / rest
+  arm_cost: 60.0            # matching costs, frames (skill_decompose.match_skills)
+  instructed_arm_cost: 60.0   # instructions may name the wrong arm: physics can override
+  unclaimed_cost: 30.0
+  object_cost: 60.0
+  short_cost: 30.0
+  skip_cost: 150.0
+verify:
+  max_frames: 12
+  max_side: 960
+  accept_min_confidence: 0.8

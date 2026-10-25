@@ -1,0 +1,169 @@
+"""Skill-library decomposition (Stages 0-2) on mocked model answers and the synthetic pick-and-place of
+tests/test_event_segment.py (no simulator, no model server)."""
+
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("scipy")
+from entry_vla.perception import event_segment as es  # noqa: E402
+from entry_vla.perception import skill_decompose as sd  # noqa: E402
+from entry_vla.perception.video_segment import CallableBackend  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(__file__))
+from test_event_segment import pick_place  # noqa: E402
+
+
+def test_plan_validation_inserts_missing_pick_and_inherits_arm():
+    obj = {"skills": [{"skill": "pick up", "arm": "left", "object": "mug"},
+                      {"skill": "hang", "arm": "any", "object": "mug", "target": "rack"},
+                      {"skill": "place", "arm": "right", "object": "cup"}]}
+    skills, errs, warns = sd.validate_plan(obj)
+    assert not errs
+    assert [(s["id"], s["skill"], s["arm"]) for s in skills] == [
+        ("S1", "pick_up", "left"), ("S2", "hang", "left"), ("S3", "pick_up", "right"), ("S4", "place", "right")]
+    assert skills[2]["inserted"] and warns
+    assert sd.validate_plan({"skills": [{"skill": "teleport", "object": "x"}]})[1]
+
+
+def test_plan_skills_retries_until_valid():
+    answers = iter(["not json", json.dumps({"skills": [{"skill": "press", "object": "button"}]})])
+    be = CallableBackend(lambda turns: next(answers))
+    plan = sd.plan_skills("press the button", be, retries=1)
+    assert plan["skills"][0]["skill"] == "press" and plan["skills"][0]["arm"] == "any"
+    assert len(plan["metadata"]["attempts"]) == 2 and plan["metadata"]["attempts"][0]["errors"]
+
+
+def test_tile_is_ordered_contiguous_and_covering():
+    iv = [(5, 40), (None, None), (30, 90)]  # overlap 30-40 and a skill without times
+    t = sd.tile(iv, 0, 100)
+    assert t[0][0] == 0 and t[-1][1] == 100
+    assert all(a[1] == b[0] for a, b in zip(t, t[1:]))
+    assert all(b - a >= 1 for a, b in t)
+    t2 = sd.tile([(50, 60), (10, 20)], 0, 100)  # inverted answer: still ordered
+    assert t2[0][1] <= t2[1][0] or t2[0][1] == t2[1][0]
+
+
+def test_arm_answer_validation_and_merge():
+    skills = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "place", "object": "mug"}]})[0]
+    ans, errs = sd.validate_arm_answer({"skills": [{"id": "S1", "performed": True, "start_time": 0.5, "end_time": 4.0},
+                                                   {"id": "S2", "performed": True, "start_time": 4.0, "end_time": 99}]},
+                                       skills, 10.0)
+    assert errs and "S2.end_time" in errs[0]
+    per = {"left": {"skills": {"S1": {"performed": True, "start_frame": 5, "end_frame": 40, "start_time": .5,
+                                      "end_time": 4, "evidence": ""},
+                               "S2": {"performed": True, "start_frame": 40, "end_frame": 110, "start_time": 4,
+                                      "end_time": 11, "evidence": ""}}},
+           "right": {"skills": {"S1": {"performed": False}, "S2": {"performed": True, "start_frame": 50, "end_frame": 90,
+                                                                  "start_time": 5, "end_time": 9, "evidence": ""}}}}
+    m = sd.merge_arms(skills, per, 120)
+    assert m[0]["stage1_arm"] == "left" and m[0]["stage1_arm_source"] == "only_claimant"
+    assert m[1]["stage1_arm"] is None and m[1]["stage1_arm_source"] == "both_claim"
+    assert m[0]["stage1_start_frame"] == 0 and m[0]["stage1_end_frame"] == 119  # only S1 tiled on the left
+
+
+def _results():
+    arm_l, obj = pick_place()
+    arm_r = es.ArmSignals("right", arm_l.t, np.tile([0.5, -0.4, 0.3], (len(arm_l.t), 1)), np.ones(len(arm_l.t)),
+                          "measured", 0.0, np.full(len(arm_l.t), 0.3), np.zeros(len(arm_l.t)), "sim_contact",
+                          arm_l.ee_rot)
+    res = {"left": es.label_arm(arm_l, obj), "right": es.label_arm(arm_r, obj)}
+    return res, {"left": arm_l, "right": arm_r}
+
+
+def test_physical_events_of_pick_place():
+    res, _ = _results()
+    ev = sd.physical_events(res["left"])
+    kinds = {e["kind"]: e for e in ev}
+    assert set(kinds) == {"contact", "grasp", "place"} and not sd.physical_events(res["right"])
+    assert kinds["grasp"]["s"] == 30 and kinds["grasp"]["e"] < kinds["place"]["s"] <= kinds["place"]["e"]
+
+
+def test_refine_grounds_skills_on_the_right_arm_and_phases_cover_the_video():
+    res, sig = _results()
+    skills = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "place", "object": "mug"}]})[0]
+    # Stage 1 credited both skills to the idle right arm (the failure the tints / Stage 2 must catch)
+    per = {"right": {"skills": {"S1": {"performed": True, "start_frame": 0, "end_frame": 45, "start_time": 0,
+                                       "end_time": 4.5, "evidence": ""},
+                                "S2": {"performed": True, "start_frame": 46, "end_frame": 119, "start_time": 4.6,
+                                       "end_time": 11.9, "evidence": ""}}},
+           "left": {"skills": {"S1": {"performed": False}, "S2": {"performed": False}}}}
+    merged = sd.merge_arms(skills, per, 120)
+    out = sd.refine_skills(merged, res, sig)
+    s1, s2 = out["skills"]
+    assert s1["arm"] == s2["arm"] == "left" and s1["status"] == s2["status"] == "arm_corrected"
+    assert s1["start_frame"] == 0 and s2["end_frame"] == 119 and s1["end_frame"] + 1 == s2["start_frame"]
+    assert [p["phase"] for p in s1["phases"]] == ["wait", "travel", "grasp"]
+    assert [p["phase"] for p in s2["phases"]] == ["carry", "place", "retreat"]
+    ex = {p["phase"]: p["executor"] for s in (s1, s2) for p in s["phases"]}
+    assert ex["travel"] == ex["carry"] == ex["retreat"] == "motion_planner" and ex["grasp"] == ex["place"] == "vla"
+    frames = [f for s in (s1, s2) for p in s["phases"] for f in range(p["start_frame"], p["end_frame"] + 1)]
+    assert frames == list(range(120))  # phases tile the arm's timeline without gaps or overlaps
+    assert s1["entry"]["frame"] == 25 and len(s1["entry"]["tcp"]["quat_wxyz"]) == 4
+
+
+def test_unmatched_skill_is_kept_without_phases():
+    res, sig = _results()
+    skills = sd.validate_plan({"skills": [{"skill": "press", "object": "button"}]})[0]
+    merged = sd.merge_arms(skills, {"left": {"skills": {"S1": {"performed": True, "start_frame": 10, "end_frame": 50,
+                                                               "start_time": 1, "end_time": 5, "evidence": ""}}}}, 120)
+    out = sd.refine_skills(merged, res, sig)
+    # the only contact event is a grasp-lift-release interaction: a press may match it (kind contact) but a
+    # pick_up-only plan would not; here the press is grounded on the left arm's interaction
+    assert out["skills"][0]["status"] in ("grounded", "no_physical_event")
+    out2 = sd.refine_skills(sd.merge_arms(sd.validate_plan({"skills": [{"skill": "push", "object": "box"}]})[0],
+                                          {"left": {"skills": {"S1": {"performed": False}}}}, 120),
+                            {"right": res["right"], "left": res["right"]}, {"right": sig["right"], "left": sig["right"]})
+    assert out2["skills"][0]["status"] == "no_physical_event" and "phases" not in out2["skills"][0]
+
+
+def test_claim_overrides_wrong_instructed_arm():
+    skills = sd.validate_plan({"skills": [{"skill": "pick_up", "arm": "left", "object": "mug"}]})[0]
+    per = {"right": {"skills": {"S1": {"performed": True, "start_frame": 0, "end_frame": 40, "start_time": 0,
+                                       "end_time": 4, "evidence": ""}}},
+           "left": {"skills": {"S1": {"performed": False}}}}
+    m = sd.merge_arms(skills, per, 120)
+    assert m[0]["stage1_arm"] == "right" and m[0]["stage1_arm_source"] == "claim_over_instruction"
+
+
+def test_overlapping_matches_on_one_arm_keep_the_grasp():
+    res, sig = _results()
+    skills = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "rotate", "object": "mug"},
+                                          {"skill": "place", "object": "mug"}]})[0]
+    per = {"left": {"skills": {k: {"performed": True, "start_frame": a, "end_frame": b, "start_time": a / 10,
+                                   "end_time": b / 10, "evidence": ""}
+                               for k, a, b in (("S1", 0, 45), ("S2", 30, 60), ("S3", 46, 119))}}}
+    out = sd.refine_skills(sd.merge_arms(skills, per, 120), res, sig)
+    st = {s["id"]: s["status"] for s in out["skills"]}
+    assert st["S1"] != "no_physical_event" and st["S3"] != "no_physical_event"
+    assert st["S2"] == "no_physical_event"  # a rotate cannot share frames with the pick / place of the same arm
+    assert all(any(p["executor"] == "vla" for p in s["phases"]) for s in out["skills"] if s.get("phases"))
+
+
+def test_pick_place_units_follow_interactions_despite_swapped_claims():
+    from dataclasses import replace
+    T2 = 260
+    arm_l, obj_l = pick_place(T=T2, start=0)
+    arm_r, obj_r = pick_place(T=T2, start=130, y=0.3)
+    arm_r = replace(arm_r, arm="right")
+    res = {"left": es.label_arm(arm_l, obj_l), "right": es.label_arm(arm_r, obj_r)}
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "arm": "left", "object": "mug"},
+                                        {"skill": "rotate", "arm": "left", "object": "mug"},
+                                        {"skill": "place", "arm": "left", "object": "mug", "target": "table"},
+                                        {"skill": "pick_up", "arm": "left", "object": "mug"},
+                                        {"skill": "hang", "arm": "left", "object": "mug", "target": "rack"}]})[0]
+    c = lambda a, b: {"performed": True, "start_frame": a, "end_frame": b, "start_time": a / 10, "end_time": b / 10,
+                      "evidence": ""}  # noqa: E731
+    # like Qwen on hanging_mug: the left arm claims the hang, the right arm claims the first place
+    per = {"left": {"skills": {"S1": c(0, 60), "S2": {"performed": False}, "S3": {"performed": False},
+                               "S4": {"performed": False}, "S5": c(60, 210)}},
+           "right": {"skills": {"S1": {"performed": False}, "S2": {"performed": False}, "S3": c(180, 259),
+                                "S4": {"performed": False}, "S5": {"performed": False}}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, T2), res, {"left": arm_l, "right": arm_r})
+    arm = {s["id"]: s["arm"] for s in out["skills"] if s["status"] != "no_physical_event"}
+    assert arm == {"S1": "left", "S3": "left", "S4": "right", "S5": "right"}, arm
+    left = [s for s in out["skills"] if s.get("arm") == "left" and s.get("phases")]
+    assert [s["id"] for s in sorted(left, key=lambda s: s["start_frame"])] == ["S1", "S3"]

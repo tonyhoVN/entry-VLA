@@ -1,0 +1,616 @@
+"""Skill-library decomposition of a bimanual demonstration (method: docs/skill_library_decomposition.md).
+
+Stage 0, plan:     a language model reads the instruction and writes the ordered core skills (one arm, one object,
+                   one skill such as "come and pick up", "move and place", "come and push").
+Stage 1, segment:  one video-language query per arm (fixed view with per-arm colour tints + that arm's wrist camera):
+                   which plan skills THIS arm performs and when. Each arm's skills are then tiled over the video in
+                   plan order (contiguous, ordered, covering the arm's timeline).
+Stage 2, phases:   each skill is matched to a physical event of the event-based labeller (grasp / place / contact,
+                   event_segment.label_arm_multi), its boundaries move to the physical ones, and it is split into
+                   a few phases, each with an executor: motion_planner (free travel, carrying, retreat), vla (contact-
+                   rich manipulation: grasp-lift, place-release, push / open / press ...) or none (waiting, holding).
+The result is one skill-library record per skill: arm, object, VLA instruction, frames, phases, entry pose.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .video_segment import (CORRECTION_TEMPLATE, TIMING_FRAMES, extract_json, first_turn, make_backend, probe_video,
+                            read_frames, sample_indices)
+
+log = logging.getLogger(__name__)
+
+PLAN_VERSION = "skill_plan_v1"
+SEGMENT_VERSION = "skill_segment_v1_arm"
+
+# core skills: kind decides the physical event and the phase template
+#   grasp:   travel (MP) -> grasp (VLA: final approach, close, lift)
+#   place:   carry (MP, holding) -> place (VLA: lower, release) -> retreat (MP)
+#   contact: travel (MP) -> manipulate (VLA) -> retreat (MP)
+SKILLS: Dict[str, Dict[str, str]] = {
+    "pick_up": {"kind": "grasp", "verb": "picks up", "desc": "move to the object, grasp it and lift it"},
+    "place": {"kind": "place", "verb": "places", "desc": "carry the held object to the target and put it down there"},
+    "hang": {"kind": "place", "verb": "hangs", "desc": "carry the held object to the target and hang it there"},
+    "insert": {"kind": "place", "verb": "inserts", "desc": "carry the held object to the target and insert it"},
+    "stack": {"kind": "place", "verb": "stacks", "desc": "carry the held object onto another object and release it"},
+    "push": {"kind": "contact", "verb": "pushes", "desc": "move to the object and push it"},
+    "pull": {"kind": "contact", "verb": "pulls", "desc": "move to the object and pull it"},
+    "press": {"kind": "contact", "verb": "presses", "desc": "move to the button / switch and press it"},
+    "open": {"kind": "contact", "verb": "opens", "desc": "move to the door / lid / drawer and open it"},
+    "close": {"kind": "contact", "verb": "closes", "desc": "move to the door / lid / drawer and close it"},
+    "rotate": {"kind": "contact", "verb": "rotates", "desc": "move to the object and rotate it"},
+    "slide": {"kind": "contact", "verb": "slides", "desc": "move to the object and slide it along a surface"},
+    "wipe": {"kind": "contact", "verb": "wipes", "desc": "move to the surface and wipe it"},
+    "flip": {"kind": "contact", "verb": "flips", "desc": "move to the object and flip it over"},
+}
+ARMS = ("left", "right")
+EXECUTOR = {"travel": "motion_planner", "carry": "motion_planner", "retreat": "motion_planner",
+            "grasp": "vla", "place": "vla", "manipulate": "vla", "wait": "none", "hold": "none", "rest": "none"}
+
+
+# ---------------------------------------------------------------------------------------------- Stage 0: plan
+
+PLAN_PROMPT = """You plan robot tasks for a robot with two arms, "left" and "right" (named from the robot's own point of view).
+Break the task instruction into the ordered list of CORE SKILLS the robot must execute.
+
+A core skill is one arm doing one skill on one object, including the motion to get there. Skills:
+{skills}
+
+Rules:
+- A pick-and-place is two skills: pick_up the object, then place / hang / insert / stack it, by the same arm.
+- Repeated steps on different objects are separate skills; name each object so it can be told apart (colour, shape, position).
+- Opening or closing a door, lid or drawer is one skill (open / close), even if the gripper grasps a handle.
+- "arm": "left" or "right" only when the instruction says which arm does the step; otherwise "any". Words such as "left shoe" or "tips aligned left" describe objects, not arms.
+- Do not add skills for steps the instruction does not need, and do not add low-level motions (reach, retreat, open the gripper).
+- "vla_instruction": a short imperative command for this skill alone, e.g. "pick up the red block", "place the mug on the table".
+- Order the skills in the order they must happen. If two arms can work at the same time, list them in the order they start.
+
+TASK INSTRUCTION: "{instruction}"
+
+Return one JSON object and nothing else:
+{{"skills": [{{"id": "S1", "skill": "pick_up", "arm": "any", "object": "red block", "target": null, "vla_instruction": "pick up the red block"}}]}}"""
+
+
+def _skill_list() -> str:
+    return "\n".join(f"- {k}: {v['desc']}" for k, v in SKILLS.items())
+
+
+def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """(skills, errors, warnings). A place-kind skill without an earlier pick_up of the same object by a compatible
+    arm gets one inserted (warning)."""
+    errs, warns = [], []
+    raw = obj.get("skills") if isinstance(obj, dict) else None
+    if not isinstance(raw, list) or not raw:
+        return [], ["'skills' must be a non-empty list"], warns
+    out = []
+    for i, s in enumerate(raw):
+        if not isinstance(s, dict):
+            errs.append(f"skills[{i}] is not an object")
+            continue
+        sk = str(s.get("skill", "")).strip().lower().replace(" ", "_").replace("-", "_")
+        if sk not in SKILLS:
+            errs.append(f"skills[{i}].skill {s.get('skill')!r} not in {sorted(SKILLS)}")
+            continue
+        arm = str(s.get("arm") or "any").strip().lower()
+        arm = arm if arm in ARMS else "any"
+        obj_ = str(s.get("object") or "").strip() or "object"
+        out.append({"skill": sk, "arm": arm, "object": obj_, "target": s.get("target"),
+                    "vla_instruction": str(s.get("vla_instruction") or f"{sk.replace('_', ' ')} the {obj_}").strip()})
+    if errs:
+        return [], errs, warns
+    fixed = []
+    for s in out:
+        if SKILLS[s["skill"]]["kind"] == "place":
+            picked = [p for p in fixed if p["skill"] == "pick_up" and p["object"].lower() == s["object"].lower()]
+            if not picked:
+                warns.append(f"{s['skill']} {s['object']!r} has no earlier pick_up: inserted one")
+                fixed.append({"skill": "pick_up", "arm": s["arm"], "object": s["object"], "target": None,
+                              "vla_instruction": f"pick up the {s['object']}", "inserted": True})
+            elif s["arm"] == "any" and picked[-1]["arm"] in ARMS:
+                s["arm"] = picked[-1]["arm"]
+        fixed.append(s)
+    for k, s in enumerate(fixed, 1):
+        s["id"] = f"S{k}"
+        s["kind"] = SKILLS[s["skill"]]["kind"]
+    return fixed, [], warns
+
+
+def plan_skills(instruction: str, backend: Any, retries: int = 1) -> Dict[str, Any]:
+    """Stage 0: text-only plan. Returns {"instruction", "skills", "metadata"}; raises RuntimeError if no attempt
+    validates."""
+    be = make_backend(backend) if isinstance(backend, str) else backend
+    prompt = PLAN_PROMPT.format(skills=_skill_list(), instruction=instruction.replace('"', "'"))
+    turns = [{"role": "user", "parts": [("text", prompt)]}]
+    attempts = []
+    for k in range(1 + retries):
+        t0 = time.time()
+        text, meta = be.generate(turns)
+        js = extract_json(text)
+        skills, errs, warns = validate_plan(js) if js is not None else ([], ["no JSON object found"], [])
+        attempts.append({"attempt": k, "latency_s": round(time.time() - t0, 3), "raw_text": text, "errors": errs, **meta})
+        if skills:
+            return {"instruction": instruction, "skills": skills,
+                    "metadata": {"stage": "plan", "version": PLAN_VERSION, "prompt": prompt, "backend": be.describe(),
+                                 "warnings": warns, "attempts": attempts}}
+        turns += [{"role": "assistant", "parts": [("text", text)]},
+                  {"role": "user", "parts": [("text", CORRECTION_TEMPLATE.replace("OUTPUT SCHEMA and FIELD VALUES",
+                                                                                   "JSON format").format(
+                      errors="\n".join(f"- {e}" for e in errs[:20])))]}]
+    raise RuntimeError(f"skill plan failed after {len(attempts)} attempts: {attempts[-1]['errors'][:3]}")
+
+
+# ---------------------------------------------------------------------------------------------- Stage 1: segment
+
+SEGMENT_PROMPT = """You are annotating ONE robot arm in a demonstration video, to cut it into core skills for a robot skill library.
+Your annotation must describe what the video shows.
+
+SETUP:
+{context}
+
+SKILL PLAN for the whole robot, in order (from the task instruction; some skills may be done by the other arm, and the plan may be wrong):
+{plan}
+
+VIDEO:
+- {timing}
+- The video spans 0.00 to {duration} seconds.
+
+PROCEDURE:
+Step 1, timeline. Go through the frames in order. About every second, and whenever something changes, write one entry: the time; whether THIS arm's gripper is empty or holding an object, and which (look at the WRIST panel); what THIS arm does; which objects move.
+Step 2, skills. For EACH plan skill decide from the timeline whether THIS arm performs it ("performed": true) and when.
+- A skill includes the motion that leads to it. pick_up: from when this arm starts moving toward the object until the object is lifted. place / hang / insert / stack: from right after the pick_up until the object is released and the arm has moved away. push / press / open / close / ...: from when this arm starts moving toward the object until it has moved away after the contact.
+- The skills THIS arm performs follow the plan order, do not overlap, and together cover the time this arm is active.
+- "performed": true only if THIS arm (the one with the WRIST camera, tinted as described above) visibly does it. If the other arm does it, or nobody does, "performed": false with null times.
+- If THIS arm does something the plan does not list, describe it in "unplanned".
+Step 3. Return one JSON object and nothing else.
+
+OUTPUT SCHEMA:
+{{
+  "timeline": [{{"t": 0.0, "gripper": "empty", "arm": "moving toward the cup", "objects": "cup on the table"}}],
+  "skills": [{{"id": "S1", "performed": true, "start_time": 0.0, "end_time": 3.0, "evidence": "t=1.5-3.0: the cup is between the fingers in WRIST and rises"}}],
+  "unplanned": []
+}}"""
+
+
+def plan_text(skills: Sequence[Dict[str, Any]]) -> str:
+    rows = []
+    for s in skills:
+        who = "arm not specified" if s["arm"] == "any" else f"{s['arm']} arm"
+        tgt = f" -> {s['target']}" if s.get("target") else ""
+        rows.append(f"{s['id']}: {s['skill']} {s['object']}{tgt} ({who}): {SKILLS[s['skill']]['desc']}")
+    return "\n".join(rows)
+
+
+def validate_arm_answer(obj: Any, skills: Sequence[Dict[str, Any]], duration: float,
+                        tol: float = 0.25) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """{skill id: {"performed", "start_time", "end_time", "evidence"}} for every plan skill, and errors."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("skills"), list):
+        return {}, ["'skills' must be a list"]
+    errs, out = [], {}
+    ids = {s["id"] for s in skills}
+    for i, r in enumerate(obj["skills"]):
+        if not isinstance(r, dict) or r.get("id") not in ids:
+            errs.append(f"skills[{i}].id must be one of {sorted(ids)}")
+            continue
+        perf = r.get("performed")
+        if not isinstance(perf, bool):
+            errs.append(f"{r['id']}: 'performed' must be true or false")
+            continue
+        ts = []
+        for k in ("start_time", "end_time"):
+            v = r.get(k)
+            if v is None:
+                ts.append(None)
+            elif isinstance(v, (int, float)) and -tol <= v <= duration + tol:
+                ts.append(float(min(max(v, 0.0), duration)))
+            else:
+                errs.append(f"{r['id']}.{k}={v!r} must be null or a number in [0, {duration:.2f}]")
+                ts.append(None)
+        if None not in ts and ts[1] < ts[0]:
+            errs.append(f"{r['id']}: end_time < start_time")
+        out[r["id"]] = {"performed": perf, "start_time": ts[0] if perf else None, "end_time": ts[1] if perf else None,
+                        "evidence": r.get("evidence")}
+    for s in skills:
+        if s["id"] not in out and not errs:
+            errs.append(f"skill {s['id']} missing from 'skills'")
+    return out, errs
+
+
+def segment_arm(video: str, skills: Sequence[Dict[str, Any]], backend: Any, context: str, *, sample_fps: float = 3.0,
+                max_frames: int = 64, max_side: Optional[int] = 960, retries: int = 1) -> Dict[str, Any]:
+    """Stage 1 for one arm's video. Returns {"skills": {id: ...}, "timeline", "unplanned", "metadata"}."""
+    be = make_backend(backend) if isinstance(backend, str) else backend
+    info = probe_video(video)
+    idx = sample_indices(info.timestamps, sample_fps, max_frames)
+    frames, times = read_frames(info, idx, max_side), info.timestamps[idx]
+    prompt = SEGMENT_PROMPT.format(context=context, plan=plan_text(skills), timing=TIMING_FRAMES.format(n=len(idx)),
+                                   duration=f"{info.duration:.2f}")
+    turns = [first_turn(prompt, "frames", frames, times)]
+    attempts, res, js = [], None, None
+    for k in range(1 + retries):
+        t0 = time.time()
+        text, meta = be.generate(turns)
+        js = extract_json(text)
+        res, errs = validate_arm_answer(js, skills, info.duration) if js is not None else ({}, ["no JSON object found"])
+        attempts.append({"attempt": k, "latency_s": round(time.time() - t0, 3), "raw_text": text, "errors": errs, **meta})
+        if not errs:
+            break
+        res = None
+        turns += [{"role": "assistant", "parts": [("text", text)]},
+                  {"role": "user", "parts": [("text", CORRECTION_TEMPLATE.format(
+                      errors="\n".join(f"- {e}" for e in errs[:20])))]}]
+    md = {"stage": "skill_segment", "version": SEGMENT_VERSION, "video": info.meta(), "prompt": prompt,
+          "backend": be.describe(), "sampling": {"sample_fps": sample_fps, "max_frames": max_frames, "max_side": max_side,
+                                                 "frame_indices": idx.tolist()}, "attempts": attempts}
+    if res is None:
+        raise RuntimeError(f"skill segmentation of {video} failed: {attempts[-1]['errors'][:3]}")
+    for r in res.values():  # nearest real frame (derived)
+        for k in ("start", "end"):
+            t = r[f"{k}_time"]
+            r[f"{k}_frame"] = None if t is None else int(np.argmin(np.abs(info.timestamps - t)))
+    return {"skills": res, "timeline": js.get("timeline"), "unplanned": js.get("unplanned"), "metadata": md}
+
+
+def tile(intervals: Sequence[Tuple[Optional[float], Optional[float]]], lo: float, hi: float,
+         min_len: float = 1.0) -> List[Tuple[float, float]]:
+    """Contiguous ordered cover of [lo, hi] by len(intervals) segments. Inner boundary k = midpoint of interval k-1's
+    end and interval k's start (whichever is known); unknown boundaries are interpolated; boundaries are made
+    non-decreasing (pool-adjacent-violators) and each segment gets at least ``min_len`` when room allows."""
+    n = len(intervals)
+    if n == 0:
+        return []
+    b: List[Optional[float]] = [lo] + [None] * (n - 1) + [hi]
+    for k in range(1, n):
+        e_prev, s_next = intervals[k - 1][1], intervals[k][0]
+        vals = [v for v in (e_prev, s_next) if v is not None]
+        b[k] = float(np.mean(vals)) if vals else None
+    known = [i for i, v in enumerate(b) if v is not None]
+    arr = np.interp(np.arange(n + 1), known, [b[i] for i in known])
+    # isotonic (non-decreasing) fit of the inner boundaries, ends fixed
+    blocks = [[float(v), 1] for v in arr]
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][0] > blocks[i + 1][0]:
+            v = (blocks[i][0] * blocks[i][1] + blocks[i + 1][0] * blocks[i + 1][1]) / (blocks[i][1] + blocks[i + 1][1])
+            blocks[i] = [v, blocks[i][1] + blocks[i + 1][1]]
+            del blocks[i + 1]
+            i = max(i - 1, 0)
+        else:
+            i += 1
+    arr = np.concatenate([[v] * c for v, c in blocks])
+    arr = np.clip(arr, lo, hi)
+    arr[0], arr[-1] = lo, hi
+    if (hi - lo) >= n * min_len:
+        for k in range(1, n + 1):
+            arr[k] = max(arr[k], arr[k - 1] + min_len) if k < n else arr[k]
+        for k in range(n - 1, 0, -1):
+            arr[k] = min(arr[k], arr[k + 1] - min_len)
+    return [(float(arr[k]), float(arr[k + 1])) for k in range(n)]
+
+
+def merge_arms(skills: Sequence[Dict[str, Any]], per_arm: Dict[str, Dict[str, Any]], num_frames: int
+               ) -> List[Dict[str, Any]]:
+    """Stage 1 arm assignment and tiling. Arm: the only arm that claims the skill (even against the instruction:
+    generated instructions often name the wrong arm); the instruction's arm when both or neither claim it; else open
+    (resolved by Stage 2). Each assigned arm's skills are tiled over [0, num_frames - 1] in plan order (frames)."""
+    out = []
+    for s in skills:
+        claims = {arm: r["skills"][s["id"]] for arm, r in per_arm.items() if r["skills"].get(s["id"], {}).get("performed")}
+        if s["arm"] in ARMS and (s["arm"] in claims or not claims):
+            arm, why = s["arm"], "instruction"
+        elif s["arm"] in ARMS and len(claims) == 1:
+            arm, why = next(iter(claims)), "claim_over_instruction"
+        elif len(claims) == 1:
+            arm, why = next(iter(claims)), "only_claimant"
+        else:
+            arm, why = None, "both_claim" if claims else "no_claim"
+        out.append({**s, "stage1_arm": arm, "stage1_arm_source": why,
+                    "claims": {a: {k: c[k] for k in ("start_frame", "end_frame", "start_time", "end_time", "evidence")}
+                               for a, c in claims.items()}})
+    for arm in ARMS:
+        mine = [s for s in out if s["stage1_arm"] == arm]
+        iv = [((s["claims"].get(arm) or {}).get("start_frame"), (s["claims"].get(arm) or {}).get("end_frame"))
+              for s in mine]
+        for s, (a, b) in zip(mine, tile(iv, 0, num_frames - 1)):
+            s["stage1_start_frame"], s["stage1_end_frame"] = int(round(a)), int(round(b))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- Stage 2: phases
+
+def physical_events(res, min_frames: int = 1) -> List[Dict[str, Any]]:
+    """Events of one arm from an event_segment.ArmResult: per interaction (maximal run of manipulation segments on one
+    object) a 'contact' event over the whole interaction, plus a 'grasp' event (first grasp .. end of lift) and a
+    'place' event (place / release stretch) when the gripper closed on the object."""
+    from .event_segment import PHASE
+    groups, cur = [], []
+    for g in res.segments:
+        manip = g["phase"] == "manipulation" or (g["label"] == "unknown" and PHASE.get(g["candidate"]) == "manipulation")
+        if manip and cur and g["object"] != cur[-1]["object"]:
+            groups.append(cur)
+            cur = []
+        if manip:
+            cur.append(g)
+        elif cur:
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    ev = []
+    for n_, grp in enumerate(groups):
+        s, e, ob = grp[0]["start_frame"], grp[-1]["end_frame"], grp[0]["object"]
+        iid = f"{res.arm}:{n_}"
+        if e - s + 1 < min_frames:
+            continue
+        cands = [g["candidate"] for g in grp]
+        conf = float(np.mean([g["confidence"] for g in grp]))
+        ev.append({"kind": "contact", "arm": res.arm, "object": ob, "s": s, "e": e, "confidence": conf,
+                   "primitives": cands, "iid": iid})
+        if "grasp" in cands:
+            gi = cands.index("grasp")
+            li = [i for i, c in enumerate(cands) if c == "lift"]
+            ti = [i for i, c in enumerate(cands) if c in ("transport", "place", "release")]
+            end_i = li[-1] if li else (ti[0] - 1 if ti and ti[0] > gi else gi)
+            ev.append({"kind": "grasp", "arm": res.arm, "object": ob, "s": grp[gi]["start_frame"],
+                       "e": grp[end_i]["end_frame"], "confidence": conf, "primitives": cands[gi:end_i + 1],
+                       "iid": iid})
+            if "release" in cands:
+                ri = max(i for i, c in enumerate(cands) if c == "release")
+                pi = [i for i, c in enumerate(cands) if c == "place" and i <= ri]
+                p0 = pi[0] if pi else ri
+                carry0 = end_i + 1 if end_i + 1 <= p0 else p0
+                ev.append({"kind": "place", "arm": res.arm, "object": ob, "s": grp[p0]["start_frame"],
+                           "e": grp[ri]["end_frame"], "carry_start": grp[carry0]["start_frame"], "confidence": conf,
+                           "primitives": cands[carry0:ri + 1], "iid": iid})
+    return ev
+
+
+def _cost(s: Dict[str, Any], ev: Dict[str, Any], num_frames: int, arm_cost: float, instructed_arm_cost: float,
+          unclaimed_cost: float, object_cost: float, short_cost: float, want: Optional[str]) -> float:
+    """Cost (frames) of grounding plan skill ``s`` on physical event ``ev`` of the same kind."""
+    claim = s["claims"].get(ev["arm"]) or next(iter(s["claims"].values()), None)
+    ref = (claim["start_frame"], claim["end_frame"]) if claim and claim["start_frame"] is not None else \
+        (s.get("stage1_start_frame"), s.get("stage1_end_frame"))
+    if ref[0] is None:
+        c = num_frames / 4
+    elif s["kind"] == "place":  # the physical place event is the end of the skill
+        c = abs(ev["e"] - ref[1])
+    elif s["kind"] == "grasp":  # ... the grasp is the end of the pick_up
+        c = abs(ev["e"] - ref[1]) + max(0, ref[0] - ev["s"])
+    else:
+        c = max(0, ref[0] - ev["s"]) + max(0, ev["e"] - ref[1]) + 0.25 * (abs(ev["s"] - ref[0]) + abs(ev["e"] - ref[1]))
+    if s["arm"] in ARMS and ev["arm"] != s["arm"]:
+        c += instructed_arm_cost
+    elif ev["arm"] not in s["claims"]:
+        c += arm_cost if s["claims"] else unclaimed_cost
+    if want is not None and ev["object"] is not None and want != ev["object"]:
+        c += object_cost
+    if ev["e"] - ev["s"] + 1 <= 2:
+        c += short_cost
+    return float(c)
+
+
+def skill_units(skills: Sequence[Dict[str, Any]]) -> List[List[int]]:
+    """Plan skills grouped for matching: a pick_up and the next place-kind skill on the same object (no other pick_up
+    of it in between) form one unit, matched to ONE grasp interaction; every other skill is its own unit. Units are
+    ordered by their first skill."""
+    used, units = set(), []
+    for i, s in enumerate(skills):
+        if i in used:
+            continue
+        unit = [i]
+        if s["kind"] == "grasp":
+            for k in range(i + 1, len(skills)):
+                o = skills[k]
+                if o["object"].lower() != s["object"].lower() or k in used:
+                    continue
+                if o["kind"] == "grasp":
+                    break
+                if o["kind"] == "place":
+                    unit.append(k)
+                    break
+        used.update(unit)
+        units.append(unit)
+    return units
+
+
+def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], num_frames: int,
+                 arm_cost: float = 60.0, instructed_arm_cost: float = 60.0, unclaimed_cost: float = 30.0,
+                 object_cost: float = 60.0, short_cost: float = 30.0, skip_cost: float = 150.0,
+                 actor_of: Optional[Dict[str, Optional[str]]] = None) -> List[Optional[int]]:
+    """Ground plan skills on physical events: dynamic programming over the units of ``skill_units`` in plan order.
+    State = the last used frame on each arm, so each arm's skills follow plan order without overlapping (the two arms
+    are independent: simultaneous bimanual skills are allowed). A pick_up + place unit takes the grasp and place
+    events of one interaction (or only the grasp when the object is never released). Costs as in ``_cost``; leaving
+    a skill ungrounded costs max(skip_cost, T/2). Returns the event index per skill (None = no physical event)."""
+    skip = max(skip_cost, num_frames / 2)
+    kw = dict(arm_cost=arm_cost, instructed_arm_cost=instructed_arm_cost, unclaimed_cost=unclaimed_cost,
+              object_cost=object_cost, short_cost=short_cost)
+    cost = lambda i, j: _cost(skills[i], events[j], num_frames, want=(actor_of or {}).get(skills[i]["id"]), **kw)  # noqa
+    by_iid: Dict[Any, Dict[str, int]] = {}
+    for j, ev in enumerate(events):
+        by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
+    states = {(-1, -1): (0.0, {})}
+    for unit in skill_units(skills):
+        opts = []  # (arm, first frame, last frame, cost, {skill: event})
+        if len(unit) == 2:
+            i, k = unit
+            for kinds in by_iid.values():
+                if "grasp" in kinds:
+                    g = kinds["grasp"]
+                    ev = events[g]
+                    opts.append((ev["arm"], ev["s"], ev["e"], cost(i, g) + skip, {i: g}))
+                    if "place" in kinds:
+                        p_ = kinds["place"]
+                        # the place's arm and time follow from its grasp interaction: compare only with a claim on
+                        # that arm (another arm's claim of the same step is the usual Stage 1 confusion)
+                        ck = cost(k, p_) if ev["arm"] in skills[k]["claims"] else unclaimed_cost
+                        opts.append((ev["arm"], ev["s"], events[p_]["e"], cost(i, g) + ck, {i: g, k: p_}))
+        else:
+            i = unit[0]
+            for j, ev in enumerate(events):
+                if ev["kind"] == skills[i]["kind"]:
+                    opts.append((ev["arm"], ev["s"], ev["e"], cost(i, j), {i: j}))
+        new: Dict[Tuple[int, int], Tuple[float, Dict[int, int]]] = {}
+
+        def push(key, c, asg):
+            if key not in new or c < new[key][0]:
+                new[key] = (c, asg)
+        for key, (c0, asg0) in states.items():
+            push(key, c0 + skip * len(unit), asg0)
+            for arm, s_, e_, c, asg in opts:
+                a = ARMS.index(arm)
+                if s_ > key[a]:
+                    k2 = list(key)
+                    k2[a] = e_
+                    push(tuple(k2), c0 + c, {**asg0, **asg})
+        states = new
+    best = min(states.values(), key=lambda x: x[0])[1]
+    return [best.get(i) for i in range(len(skills))]
+
+
+def _still_runs(ee_pos: np.ndarray, eps: float, w: int = 2) -> np.ndarray:
+    T = len(ee_pos)
+    d = np.zeros(T)
+    for t in range(T):
+        a, b = max(0, t - w), min(T - 1, t + w)
+        d[t] = np.linalg.norm(ee_pos[b] - ee_pos[a])
+    return d < eps
+
+
+def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, still: np.ndarray, holding: np.ndarray,
+                 pre_frames: int = 5, min_rest: int = 8) -> List[Dict[str, Any]]:
+    """Phases of one grounded skill tile [S, E] (frames, inclusive) from its physical event ``ev``."""
+    k = skill["kind"]
+    if k == "grasp":
+        entry = max(S, ev["s"] - pre_frames)
+        ph = [("travel", S, entry - 1), ("grasp", entry, ev["e"]), ("hold", ev["e"] + 1, E)]
+    elif k == "place":
+        entry = max(S, ev["s"] - pre_frames)
+        ph = [("carry", S, entry - 1), ("place", entry, ev["e"]), ("retreat", ev["e"] + 1, E)]
+    else:
+        entry = max(S, ev["s"] - pre_frames)
+        ph = [("travel", S, entry - 1), ("manipulate", entry, ev["e"]), ("retreat", ev["e"] + 1, E)]
+    ph = [(n, a, b) for n, a, b in ph if b >= a]
+    out = []
+    for n, a, b in ph:
+        if EXECUTOR[n] == "motion_planner" or n == "hold":
+            # leading / trailing stillness of a motion phase: waiting (empty gripper) or holding
+            a2 = a
+            while a2 <= b and still[a2]:
+                a2 += 1
+            b2 = b
+            while b2 >= a2 and still[b2]:
+                b2 -= 1
+            if n == "hold":  # after a pick_up: still = hold, moving = carry
+                if a2 > b:
+                    out.append(("hold", a, b))
+                    continue
+                if a2 - a >= min_rest:
+                    out.append(("hold", a, a2 - 1))
+                    a = a2
+                if b - b2 >= min_rest:
+                    out += [("carry", a, b2), ("hold", b2 + 1, b)]
+                else:
+                    out.append(("carry", a, b))
+                continue
+            lead = a2 - a >= min_rest
+            trail = b - b2 >= min_rest and b2 >= a2
+            if lead:
+                out.append(("hold" if holding[a:a2].mean() > 0.5 else "wait", a, a2 - 1))
+                a = a2
+            if trail:
+                out += [(n, a, b2), ("hold" if holding[b2 + 1:b + 1].mean() > 0.5 else "rest", b2 + 1, b)]
+            else:
+                out.append((n, a, b))
+        else:
+            out.append((n, a, b))
+    return [{"phase": n, "executor": EXECUTOR[n], "start_frame": int(a), "end_frame": int(b)} for n, a, b in out if b >= a]
+
+
+def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], arm_signals: Dict[str, Any],
+                  actor_of: Optional[Dict[str, Optional[str]]] = None, pre_frames: int = 5, idle_eps: float = 0.002,
+                  min_rest_s: float = 0.4, **cost_kw) -> Dict[str, Any]:
+    """Stage 2. ``merged``: Stage 1 skills (merge_arms); ``arms_res``: event_segment.ArmResult per arm;
+    ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection).
+    Returns {"skills": [...], "unexplained_events": [...], "events": [...]}."""
+    from ..geometry.rotations import matrix_to_quat
+    T = len(next(iter(arms_res.values())).labels)
+    events = [e for arm in ARMS if arm in arms_res for e in physical_events(arms_res[arm])]
+    match = match_skills(merged, events, T, actor_of=actor_of, **cost_kw)
+    # one arm cannot do two skills at once: overlapping matched events on one arm (e.g. a 'rotate' matched to the
+    # contact event of the interaction whose grasp event a pick_up took) keep the grasp / place match, else the
+    # earlier skill; the other skill loses its event
+    conflicts = {}
+    for i in range(len(match)):
+        for k in range(i + 1, len(match)):
+            if match[i] is None or match[k] is None:
+                continue
+            a, b = events[match[i]], events[match[k]]
+            if a["arm"] == b["arm"] and a["s"] <= b["e"] and b["s"] <= a["e"]:
+                drop = k if (merged[k]["kind"] == "contact" or merged[i]["kind"] != "contact") else i
+                conflicts[drop] = merged[k if drop == i else i]["id"]
+                match[drop] = None
+    used = {j for j in match if j is not None}
+    skills = []
+    for s, j in zip(merged, match):
+        rec = {k: v for k, v in s.items()}
+        if j is None:
+            rec.update({"status": "no_physical_event", "arm": s["stage1_arm"]})
+            if merged.index(s) in conflicts:
+                rec["overlaps_skill"] = conflicts[merged.index(s)]
+        else:
+            ev = events[j]
+            rec.update({"status": "grounded" if ev["arm"] == s["stage1_arm"] else
+                        ("arm_resolved" if s["stage1_arm"] is None else "arm_corrected"),
+                        "arm": ev["arm"], "event": {k: ev[k] for k in ev}, "object_actor": ev["object"],
+                        "confidence": round(ev["confidence"], 3)})
+        skills.append(rec)
+    # tile each arm's grounded skills over its timeline, cutting at physical boundaries
+    for arm in ARMS:
+        if arm not in arms_res:
+            continue
+        res, sig = arms_res[arm], arm_signals[arm]
+        dt = float(np.median(np.diff(sig.t))) if len(sig.t) > 1 else 0.05
+        still = _still_runs(np.asarray(sig.ee_pos, float), idle_eps)
+        holding = np.asarray(res.masks.get("holding", np.zeros(T, bool)), bool)
+        mine = sorted([s for s in skills if s["arm"] == arm and "event" in s], key=lambda s: s["event"]["s"])
+        bounds = [0]
+        for x, y in zip(mine, mine[1:]):
+            ex, ey = x["event"], y["event"]
+            if x["kind"] == "grasp" and y["kind"] == "place" and ex["object"] == ey["object"]:
+                b = ex["e"] + 1  # carry starts right after the lift
+            else:
+                b = ex["e"] + 1  # end of the retreat that follows x: first frame no longer labelled retreat
+                while b < ey["s"] and res.labels[b] in ("retreat", "unknown"):
+                    b += 1
+                b = min(b, max(ex["e"] + 1, ey["s"] - pre_frames))
+            bounds.append(int(np.clip(b, ex["e"] + 1, max(ex["e"] + 1, ey["s"]))))
+        bounds.append(T)
+        for k, s in enumerate(mine):
+            S_, E_ = bounds[k], bounds[k + 1] - 1
+            s["start_frame"], s["end_frame"] = int(S_), int(E_)
+            s["start_time_s"], s["end_time_s"] = float(sig.t[S_]), float(sig.t[E_])
+            s["phases"] = skill_phases(s, s["event"], S_, E_, still, holding, pre_frames, max(1, int(round(min_rest_s / dt))))
+            for p in s["phases"]:
+                for key, f in (("start", p["start_frame"]), ("end", p["end_frame"])):
+                    q = matrix_to_quat(np.asarray(sig.ee_rot[f]), "wxyz") if sig.ee_rot is not None else None
+                    p[f"{key}_time_s"] = float(sig.t[f])
+                    p[f"{key}_tcp"] = {"pos": [round(float(v), 4) for v in sig.ee_pos[f]],
+                                       "quat_wxyz": None if q is None else [round(float(v), 4) for v in q]}
+                p["holding"] = bool(holding[p["start_frame"]:p["end_frame"] + 1].mean() > 0.5)
+            vla = [p for p in s["phases"] if p["executor"] == "vla"]
+            if vla:
+                s["entry"] = {"frame": vla[0]["start_frame"], "time_s": vla[0]["start_time_s"], "tcp": vla[0]["start_tcp"]}
+        for a_, b_ in zip(mine, mine[1:]):  # plan order vs physical order on one arm
+            if int(a_["id"][1:]) > int(b_["id"][1:]):
+                b_.setdefault("order_inversion_with", a_["id"])
+    unexplained = [{k: e[k] for k in ("kind", "arm", "object", "s", "e", "confidence")}
+                   for j, e in enumerate(events) if j not in used and e["kind"] == "contact"
+                   and not any(events[u]["arm"] == e["arm"] and events[u]["s"] <= e["e"] and e["s"] <= events[u]["e"]
+                               for u in used)]
+    return {"skills": skills, "unexplained_events": unexplained, "events": events}

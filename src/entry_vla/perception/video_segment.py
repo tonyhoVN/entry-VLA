@@ -837,7 +837,7 @@ def shutil_which_ffmpeg() -> Optional[str]:
 def _label(img: np.ndarray, lines: Sequence[str]) -> np.ndarray:
     """Text in a black band stacked above the frame, so it never covers the video."""
     import cv2
-    scale = max(0.35, img.shape[1] / 900)
+    scale = min(max(0.35, img.shape[1] / 900), 0.8)
     lh = int(22 * scale / 0.5)
     band = np.zeros((lh * len(lines) + 6, img.shape[1], 3), np.uint8)
     for k, s in enumerate(lines):
