@@ -71,7 +71,8 @@ def main():
         shutil.copy(cs, os.path.join(a.out, "contact_sheet.png"))
     keep = ("id", "skill", "object", "target", "arm", "stage1_arm", "stage1_arm_source", "claims", "status",
             "start_frame", "end_frame", "phases", "stage3", "stage3_support", "label", "confidence", "object_actor",
-            "ends_at_episode_end", "entry_rule", "incomplete", "parent", "dual", "dual_source", "role", "coordination")
+            "ends_at_episode_end", "entry_rule", "incomplete", "parent", "dual", "dual_source", "role", "coordination",
+            "out_of_plan_order", "order_inversion_with")
     summ = {"instruction": lib["instruction"], "num_frames": lib["num_frames"], "arm_colors": lib["arm_colors"],
             "plan": lib["plan"], "skills": [{k: s.get(k) for k in keep} for s in lib["skills"]],
             "unexplained_events": lib["unexplained_events"], "arm_timelines": lib.get("arm_timelines"),

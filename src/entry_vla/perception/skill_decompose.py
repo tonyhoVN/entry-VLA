@@ -507,6 +507,35 @@ def skill_units(skills: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[int]]]
     return sorted(units, key=lambda u: min(skills[i].get("order", i) for i in u[1]))
 
 
+def detect_handovers(events: Sequence[Dict[str, Any]], sync_frames: int = 40, alone_frames: int = 10
+                     ) -> List[Tuple[int, int]]:
+    """Physical handovers: (giver place event, receiver grasp event) on the same object (``object_key``) and
+    different arms, where the receiver closes on the object before the giver's release ends and within
+    ``sync_frames`` of the giver's place stretch (both hold it at once), the giver held it alone first (its grasp
+    started >= ``alone_frames`` before the receiver's) and the receiver keeps it after the release. A joint lift,
+    where both arms grasp together and let go together, is not a handover."""
+    by_iid: Dict[Any, Dict[str, Dict[str, Any]]] = {}
+    for e in events:
+        by_iid.setdefault(e.get("iid"), {})[e["kind"]] = e
+    out = []
+    for i, a in enumerate(events):
+        if a["kind"] != "place":
+            continue
+        a_grasp = by_iid.get(a.get("iid"), {}).get("grasp")
+        for j, b in enumerate(events):
+            if b["kind"] != "grasp" or b["arm"] == a["arm"]:
+                continue
+            if a["object"] is not None and b["object"] is not None and object_key(a["object"]) != object_key(b["object"]):
+                continue
+            if not (b["s"] <= a["e"] and b["e"] >= a["s"] - sync_frames):
+                continue
+            b_inter = by_iid.get(b.get("iid"), {}).get("contact", b)
+            if (a_grasp is not None and a_grasp["s"] + alone_frames > b["s"]) or b_inter["e"] <= a["e"]:
+                continue
+            out.append((i, j))
+    return out
+
+
 def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], num_frames: int,
                  arm_cost: float = 60.0, instructed_arm_cost: float = 60.0, unclaimed_cost: float = 30.0,
                  object_cost: float = 200.0, short_cost: float = 30.0, skip_cost: float = 150.0, sync_s_frames: int = 40,
@@ -527,6 +556,8 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     by_iid: Dict[Any, Dict[str, int]] = {}
     for j, ev in enumerate(events):
         by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
+    handovers = detect_handovers(events, sync_s_frames)
+    reserved = {j for pair in handovers for j in pair}  # only handover skills may use these events
     of_kind = lambda kind, arm: [j for j, e in enumerate(events) if e["kind"] == kind and e["arm"] == arm]  # noqa
 
     def held_ok(i, j):  # a held rotate / flip needs the object to rotate (when rotation is observed at all)
@@ -544,7 +575,7 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
             mids = [k for k in unit[1:] if skills[k]["kind"] == "held"]
             k = unit[-1] if skills[unit[-1]]["kind"] == "place" else None
             for kinds in by_iid.values():
-                if "grasp" not in kinds:
+                if "grasp" not in kinds or kinds["grasp"] in reserved:
                     continue
                 g = kinds["grasp"]
                 ev = events[g]
@@ -559,19 +590,21 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
                     else:
                         c += skip
                 opts.append(({ev["arm"]: (ev["s"], last)}, c + (skip if k is not None else 0), dict(asg)))
-                if k is not None and "place" in kinds:
+                if k is not None and "place" in kinds and kinds["place"] not in reserved:
                     p_ = kinds["place"]
                     opts.append(({ev["arm"]: (ev["s"], events[p_]["e"])}, c + part(k, p_), {**asg, k: p_}))
         elif utype == "single":
             i = unit[0]
             for j, ev in enumerate(events):
-                if ev["kind"] == skills[i]["kind"] and held_ok(i, j):
+                if ev["kind"] == skills[i]["kind"] and held_ok(i, j) and j not in reserved:
                     opts.append(({ev["arm"]: (ev["s"], ev["e"])}, cost(i, j), {i: j}))
         elif utype == "dual" and len(unit) == 2:
             iL, iR = unit
             kind = skills[iL]["kind"]
             for jL in of_kind(kind, "left"):
                 for jR in of_kind(kind, "right"):
+                    if jL in reserved or jR in reserved:
+                        continue
                     a, b = events[jL], events[jR]
                     if same_obj(a, b) and sync(a, b):
                         opts.append(({"left": (a["s"], a["e"]), "right": (b["s"], b["e"])},
@@ -598,10 +631,11 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
         elif utype == "handover" and len(unit) == 2:
             iL, iR = unit
             for giver, recv, ig, ir in (("left", "right", iL, iR), ("right", "left", iR, iL)):
-                for jg in of_kind("place", giver):
-                    for jr in of_kind("grasp", recv):
-                        a, b = events[jg], events[jr]
-                        if same_obj(a, b) and b["s"] <= a["e"] + sync_s_frames and a["s"] <= b["e"] + sync_s_frames:
+                for jg, jr in handovers:  # physically detected handovers only
+                    if events[jg]["arm"] != giver or events[jr]["arm"] != recv:
+                        continue
+                    a, b = events[jg], events[jr]
+                    if same_obj(a, b):
                             opts.append(({giver: (a["s"], a["e"]), recv: (b["s"], b["e"])},
                                          cost(ig, jg, "place") + cost(ir, jr, "grasp"),
                                          {ig: (jg, "place"), ir: (jr, "grasp")}))
@@ -638,7 +672,7 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     for i, s in enumerate(skills):
         if match[i] is not None or s.get("dual") or s["kind"] == "handover":
             continue
-        cands = [j for j, e in enumerate(events) if e["kind"] == s["kind"] and free(j) and held_ok(i, j)]
+        cands = [j for j, e in enumerate(events) if e["kind"] == s["kind"] and free(j) and held_ok(i, j) and j not in reserved]
         if s["kind"] == "place":
             prev = [k for k in range(i) if skills[k]["kind"] == "grasp" and skills[k]["object"].lower() == s["object"].lower()
                     and match[k] is not None]
@@ -651,6 +685,7 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
         if scored and scored[0][0] < skip:
             match[i] = scored[0][1]
             roles.setdefault("_second_pass", set()).add(i)
+    roles["_handovers"] = handovers
     return match, roles
 
 
@@ -898,11 +933,30 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
                 conflicts[merged[drop]["id"]] = merged[k if drop == i else i]["id"]
                 match[drop] = None
     second = roles.pop("_second_pass", set())
+    handovers = roles.pop("_handovers", [])
     for i, kind in roles.items():  # handover: the giver releases (place template), the receiver grasps
         merged[i]["kind"], merged[i]["role"] = kind, "giver" if kind == "place" else "receiver"
     for i in second:
         merged[i]["out_of_plan_order"] = True
     promote_dual(merged, match, events)
+    # handovers the plan does not mention: added as dual skills from the physics ('H1', ...)
+    used0 = {j for j in match if j is not None}
+    k_h = 0
+    for jg, jr in handovers:
+        if jg in used0 or jr in used0:
+            continue
+        k_h += 1
+        g_ev = events[jg]
+        name = next((m["object"] for m, j in zip(merged, match) if j is not None
+                     and events[j].get("iid") == g_ev.get("iid")), object_key(g_ev["object"]) or "object")
+        before = [m.get("order", 0) for m, j in zip(merged, match) if j is not None and events[j]["s"] <= g_ev["s"]]
+        base = {"skill": "handover", "object": name, "target": None, "vla_instruction": f"hand over the {name}",
+                "parent": f"H{k_h}", "dual": True, "dual_source": "physical", "claims": {},
+                "stage1_arm_source": "physical_handover", "order": (max(before) if before else 0) + 0.5}
+        for j, role, kind in ((jg, "giver", "place"), (jr, "receiver", "grasp")):
+            arm = events[j]["arm"]
+            merged.append({**base, "id": f"H{k_h}.{arm}", "arm": arm, "stage1_arm": arm, "kind": kind, "role": role})
+            match.append(j)
     used = {j for j in match if j is not None}
     skills = []
     for s, j in zip(merged, match):
@@ -920,6 +974,18 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
             if s.get("dual_source") == "physical" and s.get("stage1_arm_source") == "physical_partner":
                 rec["status"] = "physical_partner"
         skills.append(rec)
+    # handover timing: the giver's contact-rich part starts when the receiver starts closing on the object (before
+    # that it only holds still, waiting); the receiver's ends when the giver has let go
+    for s in skills:
+        if s.get("role") not in ("giver", "receiver") or "event" not in s:
+            continue
+        mate = next((x for x in skills if x.get("parent") == s["parent"] and x is not s and "event" in x), None)
+        if mate is None:
+            continue
+        if s["role"] == "giver":
+            s["event"]["s"] = int(min(max(s["event"]["s"], mate["event"]["s"]), s["event"]["e"]))
+        else:
+            s["event"]["handover_end"] = int(max(s["event"]["s"], min(s["event"]["e"], mate["event"]["e"])))
     # tile each arm's grounded skills over its timeline, cutting at physical boundaries
     timelines = {}
     for arm in ARMS:
@@ -938,7 +1004,9 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
         for k, s in enumerate(mine):  # end of the contact-rich part
             ev = s["event"]
             ev["vla_end"] = ev["e"]
-            if s["kind"] == "grasp":  # until the gripper has risen lift_m above its grasp height
+            if "handover_end" in ev:  # receiver: done once the giver has let go
+                ev["vla_end"] = ev["handover_end"]
+            elif s["kind"] == "grasp":  # until the gripper has risen lift_m above its grasp height
                 limit = mine[k + 1]["event"]["s"] - 1 if k + 1 < len(mine) else T - 1
                 z0 = float(np.min(pos[ev["s"]:ev["e"] + 1, 2]))
                 up = np.flatnonzero(pos[ev["e"]:limit + 1, 2] >= z0 + lift_m)
@@ -1000,7 +1068,7 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
             act = [x for x in labs if x != "none"]
             seg["coordination"] = max(set(act), key=act.count) if act else ("none" if seg["phase"] == "idle" else "single")
     bimanual = []
-    for pid in sorted({s["parent"] for s in skills if s.get("dual")}, key=lambda x: int(x[1:])):
+    for pid in sorted({s["parent"] for s in skills if s.get("dual")}, key=lambda x: (x[0], int(x[1:]))):
         mem = [s for s in skills if s.get("parent") == pid]
         g = [m for m in mem if m.get("phases")]
         bimanual.append({"id": pid, "skill": mem[0]["skill"], "object": mem[0]["object"],

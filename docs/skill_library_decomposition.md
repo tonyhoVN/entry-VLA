@@ -73,6 +73,7 @@ template:
 | place | place, hang, insert, stack | carry (motion planner, holding) -> place (VLA: lower, release) -> retreat (motion planner) |
 | contact | push, pull, press, open, close, rotate, slide, wipe, flip | travel (motion planner) -> manipulate (VLA) -> retreat (motion planner) |
 | handover | handover (both arms) | giver: place template (release into the other hand); receiver: grasp template |
+| held | a contact skill on an object already in the gripper (tool use) | carry (motion planner) -> manipulate (VLA) -> carry |
 
 `arm` is `left` / `right` only when the instruction names the arm, `both` when the step needs both arms on the same
 object at once (lift a pot by its two handles, carry a tray), else `any`. Passing an object between the arms is a
@@ -115,8 +116,12 @@ are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real
 ## Stage 2: grounding and phases (physical events)
 
 **Input.** The Stage 1 JSON and the physical signals:
-- RoboTwin: replay of the stored joint path (`replay_object_states.py`): PhysX contacts, actor poses, finger joints,
-  gripper / object geometry, sim time.
+- RoboTwin: replay of the stored joint path (`replay_object_states.py`): PhysX contacts, actor poses (incl. the links
+  of articulated objects: pot, laptop lid, microwave door, switch lever), finger joints, commanded gripper,
+  gripper / object geometry, sim time. Candidate objects move > 1 cm or turn > 10 deg; if nothing moves, all
+  non-support objects. Grasps are also detected on the gripper command (wide objects barely change the measured
+  opening). An arm that never touches an object but comes within 6 mm gets proximity contact (RoboTwin "press" tasks
+  succeed by proximity).
 - DualRLBench: `extract_rlbench_signals.py`: object point-cloud centroids from RGB-D + masks, hand-object distance,
   finger touch-force contact, aperture.
 
@@ -140,6 +145,17 @@ are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real
    **Physical dual detection** (`promote_dual`): a single-arm skill whose event overlaps an unused event of the same
    kind on the other arm, on the same object, becomes a dual skill (partner record with status `physical_partner`,
    `dual_source` = physical): e.g. a joint lift that the plan gave to one arm.
+   **Physical handovers** (`detect_handovers`): one arm's release (place event) while the other arm has closed on the
+   same object, the giver having held it alone first and the receiver keeping it after the release. These events are
+   reserved for handover skills (no pick_up / place may take them); handovers the plan lacks are added as dual skills
+   `H1`, `H2`, ... (`dual_source` = physical). The giver's VLA phase starts when the receiver starts closing (the wait
+   before is a hold); the receiver's ends at the giver's release.
+   **Held (tool-use) skills**: a contact skill on an object an earlier pick_up still holds (`assign_kinds`: beat with
+   a hammer, stamp a seal, shake a bottle) has kind `held` and grounds on the stretch between lift and release,
+   narrowed to the held object's contact with a target when observed; rotate / flip need measured object rotation. A
+   pick_up, its held skills and its place stay one unit (one interaction).
+   **Second pass**: records the ordered pass left out take unused, non-overlapping events of their kind with a cost
+   without Stage 1 times (demos may do steps in another order than the instruction); flagged `out_of_plan_order`.
 3. **Re-tiling.** Each arm's grounded skills are cut at physical boundaries: pick_up -> place of the same object right
    after the lift; otherwise after the retreat. First skill from frame 0, last to the last frame.
 4. **Phases.** From the kind's template:

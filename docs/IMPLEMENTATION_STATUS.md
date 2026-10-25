@@ -437,3 +437,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   pi05 training run): all 20 succeeded, merged into the same `demo_robodojo_fr3duo/` folder (23 tasks, 2.8 GB).
   Seeds needed: handover_block 28, put_bottles_dustbin 12, shake_bottle 6, beat_block_hammer 3, pick_dual_bottles 2,
   the other 15 tasks 1. Expert replay only (no policy evidence).
+
+## Skill library on 20 RoboDojo fr3-duo tasks + single / dual-arm phases (2026-10-25)
+- 20 single-demo tasks (`demo_single_fr3duo`, moved to `data/raw/robotwin/demo_robodojo_fr3duo/<task>/`) decomposed
+  by `scripts/phase_split/run_skill_library_batch.sh` (waits for collection ALL_DONE, replay + tinted videos, Qwen on
+  GPU 0 because a pi05 policy server held GPU 1). Final: 58 plan skills + 2 detected handovers, all grounded; 35/58
+  plan skills accepted.
+- New in Stage 2: dual skills (plan arm `both`, handover), physical dual / handover detection, per-phase coordination
+  (single / dual_same_object / dual_parallel), held (tool-use) skills, second pass for out-of-order steps, commanded-
+  gripper grasps, articulation links + proximity contact in the replay signals.
+- Claude review of 6 tasks (before the handover fixes): pick_dual_bottles, beat_block_hammer good; blocks_ranking_size,
+  lift_pot acceptable; handover_block, put_bottles_dustbin poor -> handover detection / timing added and re-run (not
+  re-reviewed). Known: lift_pot's final lift (88-95) is a carry with holding=false; hanging_mug "rotate" grounded on
+  measured rotation (reviewer doubted it). pytest 207 passed / 17 skipped.

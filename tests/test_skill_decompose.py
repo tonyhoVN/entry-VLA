@@ -345,3 +345,20 @@ def test_steps_done_in_another_order_than_planned_are_still_grounded():
     assert all(st != "no_physical_event" for st, _ in got.values()), got
     assert got["S1"][1] == got["S2"][1] == "blue" and got["S3"][1] == got["S4"][1] == "red"
     assert any(s.get("out_of_plan_order") or s.get("order_inversion_with") for s in out["skills"])
+
+
+def test_unplanned_handover_is_detected_and_timed():
+    res, sig = _two_arm(170, 0, 50, y_r=0.15)  # left picks, hands the mug to the right (grasp 80), right places it
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "place", "object": "mug"}]})[0]
+    per = {"left": {"skills": {"S1": _claim(0, 45), "S2": _claim(46, 120)}},
+           "right": {"skills": {"S1": {"performed": False}, "S2": {"performed": False}}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, 170), res, sig)
+    ids = {s["id"]: s for s in out["skills"]}
+    assert ids["S1"]["arm"] == "left" and ids["S2"]["arm"] == "right"  # the place is the receiver's, not the giver's
+    assert ids["H1.left"]["role"] == "giver" and ids["H1.right"]["role"] == "receiver"
+    assert out["bimanual_skills"][0]["id"] == "H1" and out["bimanual_skills"][0]["source"] == "physical"
+    giver_vla = next(p for p in ids["H1.left"]["phases"] if p["executor"] == "vla")
+    recv_vla = next(p for p in ids["H1.right"]["phases"] if p["executor"] == "vla")
+    assert giver_vla["start_frame"] >= 80 - 15  # waits (hold) until the receiver arrives, then hands over
+    assert recv_vla["end_frame"] <= ids["H1.left"]["event"]["e"] + 1  # receiver's VLA ends at the release
+    assert ids["H1.right"]["coordination"] == "dual_same_object"
