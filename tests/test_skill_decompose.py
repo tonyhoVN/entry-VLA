@@ -300,3 +300,8 @@ def test_handover_left_to_right():
     assert ids["S2.left"]["kind"] == "place" and ids["S2.right"]["kind"] == "grasp"
     assert out["bimanual_skills"][0]["roles"] == {"left": "giver", "right": "receiver"}
     assert ids["S2.left"]["coordination"] == "dual_same_object"
+
+
+def test_object_key_merges_articulation_links():
+    assert sd.object_key("060_kitchenpot/link_0") == sd.object_key("060_kitchenpot/link_1") == "060_kitchenpot"
+    assert sd.object_key("block1") == "block1" and sd.object_key(None) is None

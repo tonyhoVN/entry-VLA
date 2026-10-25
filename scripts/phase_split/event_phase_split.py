@@ -95,11 +95,21 @@ def signals_from_states(d, cfg, object_name=None):
     support = [a for a in actors if a in rc["support_actors"] or ent[a] in rc["support_actors"]]
     ignore = [a for a in actors if a in rc["ignore_actors"] or ent[a] in rc["ignore_actors"]]
     pos = {a: S[f"actor_pose/{a}"][:, :3] for a in actors}
+    rot = {a: quat_to_matrix(S[f"actor_pose/{a}"][:, 3:], "wxyz") for a in actors}
+
+    def turned(a):  # max rotation from the first frame (rad): lids, doors, levers turn more than they translate
+        R0 = rot[a][0]
+        c = (np.einsum("ij,tij->t", R0, rot[a]) - 1) / 2
+        return float(np.arccos(np.clip(c, -1, 1)).max())
     moved = [a for a in actors if a not in support + ignore
-             and np.linalg.norm(pos[a] - pos[a][0], axis=1).max() > rc["moving_actor_m"]]
+             and (np.linalg.norm(pos[a] - pos[a][0], axis=1).max() > rc["moving_actor_m"]
+                  or turned(a) > np.radians(rc.get("moving_actor_deg", 10.0)))]
     cands = [pick_actor(actors, object_name)] if object_name else moved
+    if not cands:  # nothing moves (e.g. pressing a bell): every non-support object is a candidate (sim contacts)
+        cands = [a for a in actors if a not in support + ignore]
+        moved = []
     if not cands:
-        raise SystemExit(f"no moving actor among {actors}")
+        raise SystemExit(f"no candidate object among {actors}")
     t = S["sim_time_s"]
     contacts = J["contacts"]
     imp, sep = rc["contact_impulse_eps"], rc["contact_separation_eps"]
@@ -110,7 +120,7 @@ def signals_from_states(d, cfg, object_name=None):
         objs[o] = (oT, es.ObjectSignals(o, oT[:, :3, 3], oT[:, :3, :3],
                                         contact_flags(contacts, {o}, set(support), imp, sep) if support else None,
                                         contact_flags(contacts, {o}, set(targets), imp, sep) if targets else None))
-    arms, per_arm = {}, {}
+    arms, per_arm, proximity = {}, {}, []
     for arm in ARMS:
         links = rc["gripper_links"][arm]
         tcp = to_T(S[f"tcp_pose/{arm}"])
@@ -119,8 +129,15 @@ def signals_from_states(d, cfg, object_name=None):
                                   None, None, "sim_contact", tcp[:, :3, :3])
         gp = {n: S[f"geometry/{n}"] for n in links}
         lT = {n: to_T(S[f"link_pose/{n}"]) for n in links}
-        per_arm[arm] = {o: (ob, es.gripper_object_distance(gp, lT, S[f"geometry/{o}"], oT),
-                            contact_flags(contacts, set(links), {o}, imp, sep)) for o, (oT, ob) in objs.items()}
+        per_arm[arm] = {}
+        for o, (oT, ob) in objs.items():
+            dist = es.gripper_object_distance(gp, lT, S[f"geometry/{o}"], oT)
+            c = contact_flags(contacts, set(links), {o}, imp, sep)
+            near = rc.get("proximity_touch_m", 0.006)
+            if not c.any() and np.nanmin(dist) <= near:  # never touched but came this close (RoboTwin "press"
+                c = (dist <= near).astype(float)          # success checks proximity only): close approach = contact
+                proximity.append(f"{arm}/{o}")
+            per_arm[arm][o] = (ob, dist, c)
     tokens = {a: actor_tokens(a, info.get(a, {})) for a in cands}
     names = {}
     for a_ in cands:  # readable name: colour (when saturated) + task attribute words, e.g. "red block", "left shoe"
@@ -130,7 +147,8 @@ def signals_from_states(d, cfg, object_name=None):
     meta = {"source": "replay_states", "states": os.path.abspath(d), "objects": cands, "support": support,
             "targets": sorted({a for a in actors if a not in support + ignore + moved}),
             "object_tokens": {k: sorted(v) for k, v in tokens.items()}, "object_names": names, "time": "sim time (s)",
-            "replay_success": J.get("success"), "seed": J.get("seed")}
+            "replay_success": J.get("success"), "seed": J.get("seed"),
+            "proximity_contact": proximity}
     return arms, per_arm, meta, tokens
 
 

@@ -12,7 +12,8 @@ Recorded per frame (states.npz + states.json in --out; diagnostics/oracle data, 
   tcp_pose/<arm>                  robot.get_<arm>_tcp_pose() (gripper centre, xyz + quat wxyz, world)
   gripper_cmd/<arm>               normalised gripper drive target in [0, 1] (1 = open), as in the HDF5
   finger_qpos/<arm>               measured finger joint positions (m), the opening actually reached
-  link_pose/<name>, actor_pose/<name>   world poses (xyz + quat wxyz) of gripper links and of every actor
+  link_pose/<name>, actor_pose/<name>   world poses (xyz + quat wxyz) of gripper links and of every actor, incl. the
+                                  links of non-robot articulated objects ('<object>/<link>': pot, lid, door, lever)
   contacts                         per frame: [body0, body1, n_points, sum |impulse| (N s), min separation (m)]
 Geometry (once): surface points sampled on the collision shapes of each gripper link and actor, in that body's frame.
 
@@ -105,8 +106,12 @@ class Recorder:
             self.finger_joints[arm] = (ent, [i for i, n in enumerate(names) if n.startswith(f"{arm}_") and "finger" in n],
                                        [n for n in names if n.startswith(f"{arm}_") and "finger" in n])
         self.actors = [a for a in env.scene.get_all_actors() if a.get_name()]
-        self.uid, self.actor_info = self._unique_names(env)
         self.robot_names = set(l.get_name() for e in ents.values() for l in e.get_links())
+        # links of non-robot articulated objects (pot, laptop lid, microwave door, switch lever) are recorded like
+        # actors: id '<object>/<link>', pose, contacts, geometry
+        self.art_links = [(art, l) for art in env.scene.get_all_articulations()
+                          if not any(l.get_name() in self.robot_names for l in art.get_links()) for l in art.get_links()]
+        self.uid, self.actor_info = self._unique_names(env)
         self.geometry = {n: body_points(l, spacing, self.rng) for n, l in self.links.items()}
         for a in self.actors:
             if re.match(skip_geometry, a.get_name()):
@@ -114,6 +119,8 @@ class Recorder:
             comp = a.find_component_by_type(sapien.physx.PhysxRigidBaseComponent)
             if comp is not None:
                 self.geometry[self.uid[a.per_scene_id]] = body_points(comp, spacing, self.rng)
+        for _, l in self.art_links:
+            self.geometry[self.uid[l.entity.per_scene_id]] = body_points(l, spacing, self.rng)
         self.dt = float(env.scene.get_timestep())
         scene, rec = env.scene, self
         step = scene.step
@@ -152,6 +159,21 @@ class Recorder:
             except Exception:
                 pass
             info[name] = {"entity_name": a.get_name(), "task_attribute": attr.get(a.per_scene_id), "base_color": color}
+        art_attr = {}
+        for k, v in vars(env).items():
+            art = getattr(v, "articulation", None)
+            if art is not None and not k.startswith("_"):
+                art_attr.setdefault(art.get_name(), k)
+        for art, l in self.art_links:
+            name = f"{art_attr.get(art.get_name()) or art.get_name()}/{l.get_name()}"
+            if name in seen:
+                seen[name] += 1
+                name = f"{name}#{seen[name]}"
+            else:
+                seen[name] = 0
+            uid[l.entity.per_scene_id] = name
+            info[name] = {"entity_name": l.get_name(), "task_attribute": art_attr.get(art.get_name()),
+                          "articulation": art.get_name(), "base_color": None}
         return uid, info
 
     def capture(self):
@@ -165,6 +187,7 @@ class Recorder:
             f["finger_qpos"][arm] = [float(v) for v in np.asarray(ent.get_qpos())[idx]]
         f["link_pose"] = {n: pose7(l.get_pose()) for n, l in self.links.items()}
         f["actor_pose"] = {self.uid[a.per_scene_id]: pose7(a.get_pose()) for a in self.actors}
+        f["actor_pose"].update({self.uid[l.entity.per_scene_id]: pose7(l.get_pose()) for _, l in self.art_links})
         contacts = []
         for c in env.scene.get_contacts():
             n0, n1 = (self.uid.get(b.entity.per_scene_id, b.entity.name) for b in c.bodies)
@@ -191,7 +214,9 @@ class Recorder:
         np.savez_compressed(os.path.join(out, "states.npz"), **arr)
         with open(os.path.join(out, "states.json"), "w") as fh:
             json.dump({**meta, "num_frames": len(F), "timestep_s": self.dt, "quat_order": QUAT_ORDER,
-                       "gripper_links": sorted(self.links), "actors": [self.uid[a.per_scene_id] for a in self.actors],
+                       "gripper_links": sorted(self.links),
+                       "actors": [self.uid[a.per_scene_id] for a in self.actors]
+                       + [self.uid[l.entity.per_scene_id] for _, l in self.art_links],
                        "actor_info": self.actor_info,
                        "finger_joints": {a: v[2] for a, v in self.finger_joints.items()},
                        "geometry_points": {n: len(p) for n, p in self.geometry.items()},

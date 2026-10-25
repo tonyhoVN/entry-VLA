@@ -494,7 +494,8 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     for j, ev in enumerate(events):
         by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
     of_kind = lambda kind, arm: [j for j, e in enumerate(events) if e["kind"] == kind and e["arm"] == arm]  # noqa
-    same_obj = lambda a, b: a["object"] is None or b["object"] is None or a["object"] == b["object"]  # noqa
+    same_obj = lambda a, b: (a["object"] is None or b["object"] is None  # noqa: E731
+                             or object_key(a["object"]) == object_key(b["object"]))
     sync = lambda a, b: (a["s"] <= b["e"] and b["s"] <= a["e"]) or abs(a["s"] - b["s"]) <= sync_s_frames  # noqa
     states: Dict[Tuple[int, int], Tuple[float, Dict[int, Any]]] = {(-1, -1): (0.0, {})}
     for utype, unit in skill_units(skills):
@@ -581,6 +582,11 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     return match, roles
 
 
+def object_key(name: Optional[str]) -> Optional[str]:
+    """Object identity across the links of one articulated object ('060_kitchenpot/link_0' -> '060_kitchenpot')."""
+    return None if name is None else str(name).split("/")[0]
+
+
 def promote_dual(skills: List[Dict[str, Any]], match: List[Optional[int]], events: Sequence[Dict[str, Any]],
                  min_overlap: float = 0.3) -> None:
     """Physical bimanual detection, in place: a single-arm record grounded on arm A whose event overlaps (>= min_overlap
@@ -599,7 +605,7 @@ def promote_dual(skills: List[Dict[str, Any]], match: List[Optional[int]], event
         for k, b in enumerate(events):
             if k in used or b["arm"] != other or b["kind"] != a["kind"]:
                 continue
-            if a["object"] is not None and b["object"] is not None and a["object"] != b["object"]:
+            if a["object"] is not None and b["object"] is not None and object_key(a["object"]) != object_key(b["object"]):
                 continue
             ov = min(a["e"], b["e"]) - max(a["s"], b["s"]) + 1
             if ov < min_overlap * min(a["e"] - a["s"] + 1, b["e"] - b["s"] + 1):
@@ -618,13 +624,14 @@ def promote_dual(skills: List[Dict[str, Any]], match: List[Optional[int]], event
 def coordination(arms_res: Dict[str, Any], T: int) -> Tuple[Dict[str, List[str]], List[Dict[str, Any]]]:
     """Per frame and arm: 'single' (only this arm is in contact with / holds an object), 'dual_same_object' (both arms
     on the same object: joint lift, handover), 'dual_parallel' (both arms on different objects), 'none' (this arm is
-    not manipulating). Also the episode-level runs of single_left / single_right / dual_same_object / dual_parallel."""
+    not manipulating). Links of one articulated object are one object (``object_key``). Also the episode-level runs
+    of single_left / single_right / dual_same_object / dual_parallel."""
     from .event_segment import PHASE
     active = {}
     for arm, res in arms_res.items():
         hold = np.asarray(res.masks.get("holding", np.zeros(T, bool)), bool)
-        active[arm] = [res.owner[t] if (PHASE.get(res.labels[t]) == "manipulation" or hold[t]) and res.owner[t] is not None
-                       else None for t in range(T)]
+        active[arm] = [object_key(res.owner[t]) if (PHASE.get(res.labels[t]) == "manipulation" or hold[t])
+                       and res.owner[t] is not None else None for t in range(T)]
     per = {arm: [] for arm in arms_res}
     ep = []
     for t in range(T):
