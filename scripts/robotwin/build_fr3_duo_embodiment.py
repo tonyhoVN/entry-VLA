@@ -147,9 +147,11 @@ def main():
         fixed = {"random_background": False, "cluttered_table": False, "clean_background_rate": 1,
                  "random_head_camera_dis": 0, "random_table_height": 0, "random_light": False,
                  "crazy_random_light_rate": 0}
-        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), dict(demo, episode_num=20, domain_randomization=fixed,
-                                                                    save_path=a.save_path))
-        print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml, demo_robodojo_fr3duo.yml)")
+        robodojo = dict(demo, episode_num=20, domain_randomization=fixed, save_path=a.save_path)
+        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), robodojo)
+        dump(os.path.join(tc, "demo_single_fr3duo.yml"), dict(robodojo, episode_num=1))   # 1 demo per task
+        print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml, demo_robodojo_fr3duo.yml, "
+              f"demo_single_fr3duo.yml)")
     print(f"wrote {out}: {len(meshes)} meshes, home_q {np.round(q_home['left'], 3).tolist()} / "
           f"{np.round(q_home['right'], 3).tolist()}")
 
