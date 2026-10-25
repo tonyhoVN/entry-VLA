@@ -48,17 +48,34 @@ unmatched skills keep their Stage 1 tile with status `no_physical_event`). Each 
 physical boundaries: pick_up -> place of the same object cut right after the lift; otherwise after the retreat. The
 first skill starts at frame 0, the last ends at the last frame.
 
-Phases come from the template; the VLA phase starts `pre_frames` (5) before the physical event (the entry pose).
-Leading / trailing stillness of a motion phase of at least `min_rest_s` becomes `wait` (empty gripper), `hold`
-(holding) or `rest` (executor none). After a pick_up that is not followed by a place, the remaining time is `hold`
-(still) or `carry` (moving). Every phase stores start / end TCP pose (world, quaternion wxyz): the motion-planner goal
-is the end pose, the VLA entry pose is the start pose of the VLA phase.
+Phases come from the template. The **VLA entry** (`choose_entry`, rule recorded as `entry_rule`) is the last pause
+of the arm (speed < 2 cm/s) in the 0.3-2.5 s before the physical event, after the arm moved within the skill and
+within 15 cm of the event position (planners stop at the pre-grasp / pre-place pose); without such a pause, the
+earlier of the final slowdown start and 0.75 s before the event. Grasp / contact entries are also kept before the
+last frame >= 3 cm from the object (detected contact can lag) and, for contact skills, before a gripper closing still
+running at the entry. A pick_up's VLA phase lasts until the gripper rose 4 cm; a place's includes the finger opening.
+Still runs (>= 0.4 s below 2 cm/s) inside motion-planner phases become `wait` / `hold` / `rest` (executor none). A
+remainder <= 0.75 s at the episode end in which the arm moves < 3 cm is folded into the VLA phase and flagged
+`ends_at_episode_end`. Every phase stores start / end TCP pose (world, quaternion wxyz) and holding_start / _end: the
+motion-planner goal is the end pose, the VLA entry pose is the start of the VLA phase. `arm_timelines` covers every
+frame of both arms (skill phases, else `idle` / `reposition`).
 
 ## Stage 3: check (video-language model)
 
-Each grounded skill's VLA phase is shown to the model on the same tinted per-arm videos (claim, contrast-action and
-other-arm controls, `segment_verify.verify_items`). Label: `accepted` = grounded + verified + event confidence >= 0.8;
+Each grounded skill (its whole tile) is shown to the model on the same tinted per-arm videos (claim, contrast-action
+and other-arm controls, `segment_verify.verify_items`). Support: `claim` (claim verified) or `describe` (the model's own
+free description of that arm names the skill or an equivalent verb, `EQUIVALENT`, e.g. push for close) with no false
+control accepted. Label: `accepted` = grounded + supported + event confidence >= 0.8 + not `incomplete`;
 `needs_review` = grounded otherwise; `no_physical_event` = Stage 1 only.
+
+## Review (Claude agents, 2026-10-25, 13 episodes)
+
+Three review rounds by parallel Claude agents on QA packs (`skill_qa_pack.py`: overview grids, contact sheet,
++-6-frame strips at every phase boundary). Plans and arm assignments were correct in all 13 tasks (hanging_mug: the
+generated instruction names the wrong arm; Stage 2 moved the second pick and the hang to the right arm). Every
+`accepted` skill was confirmed correct by the reviewers; all `needs_review` skills are real skills (Stage 3 false
+negatives). Fixes driven by the reviews: entry rule (pause / slowdown / standoff / closing), lift-based grasp end,
+still holds, episode-end folding, idle-arm timelines, describe support.
 
 ## Library record (skill_library.json)
 

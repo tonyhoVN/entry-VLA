@@ -17,6 +17,7 @@ refine:
     min_lead_s: 0.3
     max_lead_s: 2.5
     standoff_m: 0.03        # grasp / contact: entry before the last frame this far from the object
+    near_m: 0.15            # a pause counts only within this distance of the TCP position at the event
   lift_m: 0.04              # a pick_up's VLA phase lasts until the gripper rose this much above its grasp height
   still_speed: 0.02         # TCP speed below this = still (m/s)
   min_rest_s: 0.4           # still runs at least this long inside a motion phase = wait / hold / rest

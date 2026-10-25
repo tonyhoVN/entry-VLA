@@ -198,7 +198,9 @@ def test_choose_entry_rules():
     assert sd.choose_entry(ev, 0, v, dt) == (24, "pause")
     # no pause: final slowdown start; no slowdown either: fixed lead
     v2 = np.r_[np.full(25, 0.4), np.full(9, 0.05), np.zeros(10)]
-    assert sd.choose_entry(ev, 0, v2, dt) == (25, "slowdown")
+    assert sd.choose_entry(ev, 0, v2, dt) == (22, "fixed_lead")  # the slowdown (25) is later than the lead
+    v3 = np.r_[np.full(15, 0.4), np.full(19, 0.05), np.zeros(10)]
+    assert sd.choose_entry(ev, 0, v3, dt) == (15, "slowdown")  # an earlier slowdown wins
     assert sd.choose_entry(ev, 0, np.full(44, 0.3), dt)[1] == "fixed_lead"
     # detected contact lags: entry moved before the last frame >= 3 cm from the object
     dist = np.r_[np.linspace(0.3, 0.031, 20), np.full(24, 0.0)]
@@ -209,3 +211,26 @@ def test_choose_entry_rules():
     assert e == 24 and rule == "pause"  # closing after the entry: already inside the VLA phase
     e, rule = sd.choose_entry(ev, 0, v, dt, None, closings=[(22, 26)], kind="contact")
     assert e == 20 and rule.endswith("before_closing")
+
+
+def test_entry_pause_must_be_near_the_event_and_fallback_takes_the_earlier():
+    dt = 0.05
+    pos = np.zeros((60, 3))
+    pos[:, 0] = np.r_[np.linspace(0, 0.5, 30), np.full(30, 0.5)]  # far pause at frames 10-13, then arrival
+    v = np.r_[np.full(10, 0.3), np.zeros(4), np.full(30, 0.3), np.zeros(16)]
+    ev = {"s": 44, "e": 50}
+    pos[10:14, 0] = 0.1  # the pause happens 0.4 m away from the event position
+    e, rule = sd.choose_entry(ev, 0, v, dt, pos=pos)
+    assert rule == "fixed_lead" and e == 44 - 15
+    # slowdown that starts later than the fixed lead -> the fixed lead (earlier) wins
+    v2 = np.r_[np.full(40, 0.3), np.full(4, 0.02), np.zeros(16)]
+    assert sd.choose_entry(ev, 0, v2, dt)[1] == "fixed_lead"
+
+
+def test_real_short_retreat_is_not_folded():
+    still = np.zeros(100, bool)
+    pos = np.zeros((100, 3))
+    pos[96:, 2] = np.linspace(0.01, 0.06, 4)  # the arm lifts 6 cm after the event
+    ph, flags = sd.skill_phases({"kind": "contact"}, {"s": 60, "e": 95}, 0, 99, still, np.zeros(100, bool),
+                                lead=10, min_rest=8, entry=50, end_fold=8, pos=pos)
+    assert "ends_at_episode_end" not in flags and ph[-1]["phase"] == "retreat"

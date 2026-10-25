@@ -420,3 +420,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Losses on press_switch (3/10 vs 8/10), open_drawer (1/10 vs 5/10), open_microwave, put_plate; equal on basketball, open_box, pick_up_cup, push_button.
 - Point-cloud variant (lora_split_rel_pc) resumed from step 8000 after its training was killed at 9370; evaluation pending.
 - Point-cloud variant (lora_split_rel_pc/10000, entry-relative + wrist point-cloud tokens 0.07-0.2 m read only by the actions): 73/147 (50%); seen 37/75, unseen 36/72. vs relative RGB 68/147: 13 pc-only, 8 rel-only (p ~ 0.38); vs absolute 86/147: 18 abs-only, 5 pc-only (p ~ 0.01). Output: runs/rel_vs_abs_10k_3way_{seen,unseen}.
+
+## Skill-library decomposition (2026-10-25)
+- `src/entry_vla/perception/skill_decompose.py`, `scripts/phase_split/{skill_segment,skill_refine,skill_qa_pack}.py`,
+  `run_skill_library.sh`, `configs/skill_library.yaml`, `docs/skill_library_decomposition.md`, `tests/test_skill_decompose.py` (14).
+- Stage 0 Qwen text plan of core skills -> Stage 1 per-arm skill segmentation on tinted ego + wrist video, tiled in plan
+  order -> Stage 2 ordered DP grounding (pick+place units on one grasp interaction), phases motion_planner / vla / none,
+  entry from planner pauses -> Stage 3 Qwen check (claim or own-description support).
+- Run on 13 ep0 tasks (Qwen3.8-27B, GPU 1): 26 grounded skills, 17 accepted, 9 needs_review, 1 no_physical_event
+  (hanging_mug "rotate", correctly absent). Claude review (3 rounds, 4/4/3 agents): plans + arms right in 13/13; all
+  accepted labels correct; needs_review all real (Stage 3 false negatives). Round-3 grades: 5 good, 7 acceptable, 1 poor
+  (shoes place entries; fixed after, not re-reviewed). Known: shoes S4 entry marginal; Stage 3 unreliable as a filter;
+  Stage 1 still invents claims for the idle arm (Stage 2 overrides). Outputs `data/entry_process/skill_library/<task>/<ep>/qwen38_skill_v1/`.
+- pytest 199 passed / 17 skipped (system python3).

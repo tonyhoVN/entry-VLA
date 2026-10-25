@@ -225,7 +225,8 @@ def main():
             # (or an equivalent verb) while no false-claim control was accepted
             ok3 = st3 == "verified" or bool(st.get("describe_supports") and not st.get("controls_accepted"))
             s["stage3_support"] = "claim" if st3 == "verified" else ("describe" if ok3 else "none")
-            s["label"] = "accepted" if (ok3 and s.get("confidence", 0) >= cfg["verify"]["accept_min_confidence"]) \
+            s["label"] = "accepted" if (ok3 and not s.get("incomplete")
+                                        and s.get("confidence", 0) >= cfg["verify"]["accept_min_confidence"]) \
                 else ("needs_review" if a.verify else "grounded")
         else:
             s["label"] = "no_physical_event"
