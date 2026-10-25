@@ -47,14 +47,20 @@ SKILLS: Dict[str, Dict[str, str]] = {
     "slide": {"kind": "contact", "verb": "slides", "desc": "move to the object and slide it along a surface"},
     "wipe": {"kind": "contact", "verb": "wipes", "desc": "move to the surface and wipe it"},
     "flip": {"kind": "contact", "verb": "flips", "desc": "move to the object and flip it over"},
+    "handover": {"kind": "handover", "verb": "hands over",
+                 "desc": "one arm passes the held object to the other arm (arm: both)"},
 }
 ARMS = ("left", "right")
+PLAN_ARMS = ("left", "right", "both", "any")
+# per-frame bimanual coordination (Stage 2)
+COORDINATION = ("none", "single", "dual_same_object", "dual_parallel")
 # Stage 3 description verbs that count as the same skill (a lid closed by pushing is a close)
 EQUIVALENT = {"pick_up": {"pick_up", "lift"}, "place": {"place", "stack", "insert", "hang"},
               "hang": {"hang", "place", "insert"}, "insert": {"insert", "place", "hang"}, "stack": {"stack", "place"},
               "close": {"close", "push", "press"}, "open": {"open", "pull", "lift", "rotate"},
               "press": {"press", "push", "flip", "rotate"}, "push": {"push", "slide", "press", "close"},
-              "pull": {"pull", "open", "slide"}, "rotate": {"rotate", "flip", "open", "close"}}
+              "pull": {"pull", "open", "slide"}, "rotate": {"rotate", "flip", "open", "close"},
+              "handover": {"handover", "place", "pick_up"}}
 EXECUTOR = {"travel": "motion_planner", "carry": "motion_planner", "retreat": "motion_planner",
             "grasp": "vla", "place": "vla", "manipulate": "vla", "wait": "none", "hold": "none", "rest": "none"}
 
@@ -71,7 +77,8 @@ Rules:
 - A pick-and-place is two skills: pick_up the object, then place / hang / insert / stack it, by the same arm.
 - Repeated steps on different objects are separate skills; name each object so it can be told apart (colour, shape, position).
 - Opening or closing a door, lid or drawer is one skill (open / close), even if the gripper grasps a handle.
-- "arm": "left" or "right" only when the instruction says which arm does the step; otherwise "any". Words such as "left shoe" or "tips aligned left" describe objects, not arms.
+- "arm": "left" or "right" only when the instruction says which arm does the step; "both" when the step needs BOTH arms on the same object at the same time (lifting a pot by its two handles, carrying a large tray, holding a box while opening it); otherwise "any". Words such as "left shoe" or "tips aligned left" describe objects, not arms.
+- Passing an object from one arm to the other is a "handover" skill with "arm": "both", between the giving arm's pick_up and the receiving arm's place.
 - Do not add skills for steps the instruction does not need, and do not add low-level motions (reach, retreat, open the gripper).
 - "vla_instruction": a short imperative command for this skill alone, e.g. "pick up the red block", "place the mug on the table".
 - Order the skills in the order they must happen. If two arms can work at the same time, list them in the order they start.
@@ -103,7 +110,9 @@ def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]
             errs.append(f"skills[{i}].skill {s.get('skill')!r} not in {sorted(SKILLS)}")
             continue
         arm = str(s.get("arm") or "any").strip().lower()
-        arm = arm if arm in ARMS else "any"
+        arm = arm if arm in PLAN_ARMS else "any"
+        if sk == "handover":
+            arm = "both"
         obj_ = str(s.get("object") or "").strip() or "object"
         out.append({"skill": sk, "arm": arm, "object": obj_, "target": s.get("target"),
                     "vla_instruction": str(s.get("vla_instruction") or f"{sk.replace('_', ' ')} the {obj_}").strip()})
@@ -112,16 +121,17 @@ def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]
     fixed = []
     for s in out:
         if SKILLS[s["skill"]]["kind"] == "place":
-            picked = [p for p in fixed if p["skill"] == "pick_up" and p["object"].lower() == s["object"].lower()]
+            picked = [p for p in fixed if p["skill"] in ("pick_up", "handover") and p["object"].lower() == s["object"].lower()]
             if not picked:
                 warns.append(f"{s['skill']} {s['object']!r} has no earlier pick_up: inserted one")
                 fixed.append({"skill": "pick_up", "arm": s["arm"], "object": s["object"], "target": None,
                               "vla_instruction": f"pick up the {s['object']}", "inserted": True})
-            elif s["arm"] == "any" and picked[-1]["arm"] in ARMS:
+            elif s["arm"] == "any" and picked[-1]["skill"] == "pick_up" and picked[-1]["arm"] in ("left", "right", "both"):
                 s["arm"] = picked[-1]["arm"]
         fixed.append(s)
     for k, s in enumerate(fixed, 1):
         s["id"] = f"S{k}"
+        s["order"] = k
         s["kind"] = SKILLS[s["skill"]]["kind"]
     return fixed, [], warns
 
@@ -170,7 +180,7 @@ Step 1, timeline. Go through the frames in order. About every second, and whenev
 Step 2, skills. For EACH plan skill decide from the timeline whether THIS arm performs it ("performed": true) and when.
 - A skill includes the motion that leads to it. pick_up: from when this arm starts moving toward the object until the object is lifted. place / hang / insert / stack: from right after the pick_up until the object is released and the arm has moved away. push / press / open / close / ...: from when this arm starts moving toward the object until it has moved away after the contact.
 - The skills THIS arm performs follow the plan order, do not overlap, and together cover the time this arm is active.
-- "performed": true only if THIS arm (the one with the WRIST camera, tinted as described above) visibly does it. If the other arm does it, or nobody does, "performed": false with null times.
+- "performed": true only if THIS arm (the one with the WRIST camera, tinted as described above) visibly does it. If the other arm does it, or nobody does, "performed": false with null times. For a skill done by BOTH arms together (or a handover), answer for THIS arm's part.
 - If THIS arm does something the plan does not list, describe it in "unplanned".
 Step 3. Return one JSON object and nothing else.
 
@@ -185,7 +195,7 @@ OUTPUT SCHEMA:
 def plan_text(skills: Sequence[Dict[str, Any]]) -> str:
     rows = []
     for s in skills:
-        who = "arm not specified" if s["arm"] == "any" else f"{s['arm']} arm"
+        who = {"any": "arm not specified", "both": "BOTH arms together"}.get(s["arm"], f"{s['arm']} arm")
         tgt = f" -> {s['target']}" if s.get("target") else ""
         rows.append(f"{s['id']}: {s['skill']} {s['object']}{tgt} ({who}): {SKILLS[s['skill']]['desc']}")
     return "\n".join(rows)
@@ -302,10 +312,19 @@ def merge_arms(skills: Sequence[Dict[str, Any]], per_arm: Dict[str, Dict[str, An
                ) -> List[Dict[str, Any]]:
     """Stage 1 arm assignment and tiling. Arm: the only arm that claims the skill (even against the instruction:
     generated instructions often name the wrong arm); the instruction's arm when both or neither claim it; else open
-    (resolved by Stage 2). Each assigned arm's skills are tiled over [0, num_frames - 1] in plan order (frames)."""
+    (resolved by Stage 2). A skill for both arms (arm 'both', handover) becomes one record per arm (id 'S2.left',
+    'S2.right', ``parent`` = plan id, ``dual`` = True), each with that arm's claim only. Each arm's records are tiled
+    over [0, num_frames - 1] in plan order (frames)."""
     out = []
     for s in skills:
         claims = {arm: r["skills"][s["id"]] for arm, r in per_arm.items() if r["skills"].get(s["id"], {}).get("performed")}
+        keep = lambda c: {k: c[k] for k in ("start_frame", "end_frame", "start_time", "end_time", "evidence")}  # noqa
+        if s["arm"] == "both":
+            for arm in ARMS:
+                out.append({**s, "id": f"{s['id']}.{arm}", "parent": s["id"], "dual": True, "dual_source": "plan",
+                            "arm": arm, "stage1_arm": arm, "stage1_arm_source": "both_arms_skill",
+                            "claims": {arm: keep(claims[arm])} if arm in claims else {}})
+            continue
         if s["arm"] in ARMS and (s["arm"] in claims or not claims):
             arm, why = s["arm"], "instruction"
         elif s["arm"] in ARMS and len(claims) == 1:
@@ -315,8 +334,7 @@ def merge_arms(skills: Sequence[Dict[str, Any]], per_arm: Dict[str, Dict[str, An
         else:
             arm, why = None, "both_claim" if claims else "no_claim"
         out.append({**s, "stage1_arm": arm, "stage1_arm_source": why,
-                    "claims": {a: {k: c[k] for k in ("start_frame", "end_frame", "start_time", "end_time", "evidence")}
-                               for a, c in claims.items()}})
+                    "claims": {a: keep(c) for a, c in claims.items()}})
     for arm in ARMS:
         mine = [s for s in out if s["stage1_arm"] == arm]
         iv = [((s["claims"].get(arm) or {}).get("start_frame"), (s["claims"].get(arm) or {}).get("end_frame"))
@@ -400,83 +418,235 @@ def _cost(s: Dict[str, Any], ev: Dict[str, Any], num_frames: int, arm_cost: floa
     return float(c)
 
 
-def skill_units(skills: Sequence[Dict[str, Any]]) -> List[List[int]]:
-    """Plan skills grouped for matching: a pick_up and the next place-kind skill on the same object (no other pick_up
-    of it in between) form one unit, matched to ONE grasp interaction; every other skill is its own unit. Units are
-    ordered by their first skill."""
+def skill_units(skills: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[int]]]:
+    """Records grouped for matching, in plan order, as (type, record indices):
+    single [i]; pickplace [pick, place] (one arm, ONE grasp interaction); dual [left, right] (both arms, same object,
+    same time); dual_pickplace [pick.left, pick.right, place.left, place.right]; handover [left, right]."""
     used, units = set(), []
+    parent_idx: Dict[str, Dict[str, int]] = {}
+    for i, s in enumerate(skills):
+        if s.get("dual"):
+            parent_idx.setdefault(s["parent"], {})[s["arm"]] = i
+    obj = lambda i: skills[i]["object"].lower()  # noqa: E731
     for i, s in enumerate(skills):
         if i in used:
+            continue
+        if s.get("dual"):
+            pair = parent_idx[s["parent"]]
+            ids = [pair[a] for a in ARMS if a in pair]
+            if s["kind"] == "handover":
+                units.append(("handover", ids))
+                used.update(ids)
+                continue
+            if s["kind"] == "grasp" and len(ids) == 2:  # a later dual place of the same object: one unit
+                nxt = None
+                for k in range(i + 1, len(skills)):
+                    o = skills[k]
+                    if k in used or o["object"].lower() != s["object"].lower() or o.get("parent") == s["parent"]:
+                        continue
+                    if o["kind"] in ("grasp", "handover") or not o.get("dual"):
+                        break
+                    if o["kind"] == "place":
+                        nxt = parent_idx[o["parent"]]
+                        break
+                if nxt is not None and len(nxt) == 2:
+                    unit = ids + [nxt["left"], nxt["right"]]
+                    units.append(("dual_pickplace", unit))
+                    used.update(unit)
+                    continue
+            units.append(("dual", ids))
+            used.update(ids)
             continue
         unit = [i]
         if s["kind"] == "grasp":
             for k in range(i + 1, len(skills)):
                 o = skills[k]
-                if o["object"].lower() != s["object"].lower() or k in used:
+                if k in used or o["object"].lower() != obj(i):
                     continue
-                if o["kind"] == "grasp":
+                if o["kind"] in ("grasp", "handover") or o.get("dual"):
                     break
                 if o["kind"] == "place":
                     unit.append(k)
                     break
         used.update(unit)
-        units.append(unit)
-    return units
+        units.append(("pickplace" if len(unit) == 2 else "single", unit))
+    return sorted(units, key=lambda u: min(skills[i].get("order", i) for i in u[1]))
 
 
 def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], num_frames: int,
                  arm_cost: float = 60.0, instructed_arm_cost: float = 60.0, unclaimed_cost: float = 30.0,
-                 object_cost: float = 60.0, short_cost: float = 30.0, skip_cost: float = 150.0,
-                 actor_of: Optional[Dict[str, Optional[str]]] = None) -> List[Optional[int]]:
-    """Ground plan skills on physical events: dynamic programming over the units of ``skill_units`` in plan order.
-    State = the last used frame on each arm, so each arm's skills follow plan order without overlapping (the two arms
-    are independent: simultaneous bimanual skills are allowed). A pick_up + place unit takes the grasp and place
-    events of one interaction (or only the grasp when the object is never released). Costs as in ``_cost``; leaving
-    a skill ungrounded costs max(skip_cost, T/2). Returns the event index per skill (None = no physical event)."""
+                 object_cost: float = 60.0, short_cost: float = 30.0, skip_cost: float = 150.0, sync_s_frames: int = 40,
+                 actor_of: Optional[Dict[str, Optional[str]]] = None) -> Tuple[List[Optional[int]], Dict[int, str]]:
+    """Ground records on physical events: dynamic programming over ``skill_units`` in plan order. State = the last
+    used frame on each arm, so each arm's skills follow plan order without overlapping; single-arm units on different
+    arms may run at the same time. Dual units take one event per arm on the same object, starting within
+    ``sync_s_frames`` of each other (or overlapping); a handover takes the giver's place event and the receiver's grasp
+    event of the same object. Costs as in ``_cost``; leaving a record ungrounded costs max(skip_cost, T/2).
+    Returns (event index per record or None, {record index: kind it was grounded as} for handover roles)."""
     skip = max(skip_cost, num_frames / 2)
     kw = dict(arm_cost=arm_cost, instructed_arm_cost=instructed_arm_cost, unclaimed_cost=unclaimed_cost,
               object_cost=object_cost, short_cost=short_cost)
-    cost = lambda i, j: _cost(skills[i], events[j], num_frames, want=(actor_of or {}).get(skills[i]["id"]), **kw)  # noqa
+
+    def cost(i, j, kind=None):
+        rec = skills[i] if kind is None else {**skills[i], "kind": kind}
+        return _cost(rec, events[j], num_frames, want=(actor_of or {}).get(skills[i]["id"]), **kw)
     by_iid: Dict[Any, Dict[str, int]] = {}
     for j, ev in enumerate(events):
         by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
-    states = {(-1, -1): (0.0, {})}
-    for unit in skill_units(skills):
-        opts = []  # (arm, first frame, last frame, cost, {skill: event})
-        if len(unit) == 2:
+    of_kind = lambda kind, arm: [j for j, e in enumerate(events) if e["kind"] == kind and e["arm"] == arm]  # noqa
+    same_obj = lambda a, b: a["object"] is None or b["object"] is None or a["object"] == b["object"]  # noqa
+    sync = lambda a, b: (a["s"] <= b["e"] and b["s"] <= a["e"]) or abs(a["s"] - b["s"]) <= sync_s_frames  # noqa
+    states: Dict[Tuple[int, int], Tuple[float, Dict[int, Any]]] = {(-1, -1): (0.0, {})}
+    for utype, unit in skill_units(skills):
+        opts = []  # ({arm: (first, last)}, cost, {record: event or (event, kind)})
+        if utype == "pickplace":
             i, k = unit
             for kinds in by_iid.values():
                 if "grasp" in kinds:
                     g = kinds["grasp"]
                     ev = events[g]
-                    opts.append((ev["arm"], ev["s"], ev["e"], cost(i, g) + skip, {i: g}))
+                    opts.append(({ev["arm"]: (ev["s"], ev["e"])}, cost(i, g) + skip, {i: g}))
                     if "place" in kinds:
                         p_ = kinds["place"]
                         # the place's arm and time follow from its grasp interaction: compare only with a claim on
                         # that arm (another arm's claim of the same step is the usual Stage 1 confusion)
                         ck = cost(k, p_) if ev["arm"] in skills[k]["claims"] else unclaimed_cost
-                        opts.append((ev["arm"], ev["s"], events[p_]["e"], cost(i, g) + ck, {i: g, k: p_}))
-        else:
+                        opts.append(({ev["arm"]: (ev["s"], events[p_]["e"])}, cost(i, g) + ck, {i: g, k: p_}))
+        elif utype == "single":
             i = unit[0]
             for j, ev in enumerate(events):
                 if ev["kind"] == skills[i]["kind"]:
-                    opts.append((ev["arm"], ev["s"], ev["e"], cost(i, j), {i: j}))
-        new: Dict[Tuple[int, int], Tuple[float, Dict[int, int]]] = {}
+                    opts.append(({ev["arm"]: (ev["s"], ev["e"])}, cost(i, j), {i: j}))
+        elif utype == "dual" and len(unit) == 2:
+            iL, iR = unit
+            kind = skills[iL]["kind"]
+            for jL in of_kind(kind, "left"):
+                for jR in of_kind(kind, "right"):
+                    a, b = events[jL], events[jR]
+                    if same_obj(a, b) and sync(a, b):
+                        opts.append(({"left": (a["s"], a["e"]), "right": (b["s"], b["e"])},
+                                     cost(iL, jL) + cost(iR, jR) + 0.25 * abs(a["s"] - b["s"]), {iL: jL, iR: jR}))
+        elif utype == "dual_pickplace":
+            pL, pR, qL, qR = unit
+            inter = {arm: [k_ for k_ in by_iid.values() if "grasp" in k_ and events[k_["grasp"]]["arm"] == arm]
+                     for arm in ARMS}
+            for kl in inter["left"]:
+                for kr in inter["right"]:
+                    gL, gR = events[kl["grasp"]], events[kr["grasp"]]
+                    if not (same_obj(gL, gR) and sync(gL, gR)):
+                        continue
+                    c = cost(pL, kl["grasp"]) + cost(pR, kr["grasp"]) + 0.25 * abs(gL["s"] - gR["s"])
+                    asg = {pL: kl["grasp"], pR: kr["grasp"]}
+                    eL, eR = gL["e"], gR["e"]
+                    if "place" in kl and "place" in kr:
+                        c += cost(qL, kl["place"]) + cost(qR, kr["place"])
+                        asg.update({qL: kl["place"], qR: kr["place"]})
+                        eL, eR = events[kl["place"]]["e"], events[kr["place"]]["e"]
+                    else:
+                        c += 2 * skip
+                    opts.append(({"left": (gL["s"], eL), "right": (gR["s"], eR)}, c, asg))
+        elif utype == "handover" and len(unit) == 2:
+            iL, iR = unit
+            for giver, recv, ig, ir in (("left", "right", iL, iR), ("right", "left", iR, iL)):
+                for jg in of_kind("place", giver):
+                    for jr in of_kind("grasp", recv):
+                        a, b = events[jg], events[jr]
+                        if same_obj(a, b) and b["s"] <= a["e"] + sync_s_frames and a["s"] <= b["e"] + sync_s_frames:
+                            opts.append(({giver: (a["s"], a["e"]), recv: (b["s"], b["e"])},
+                                         cost(ig, jg, "place") + cost(ir, jr, "grasp"),
+                                         {ig: (jg, "place"), ir: (jr, "grasp")}))
+        new: Dict[Tuple[int, int], Tuple[float, Dict[int, Any]]] = {}
 
         def push(key, c, asg):
             if key not in new or c < new[key][0]:
                 new[key] = (c, asg)
         for key, (c0, asg0) in states.items():
             push(key, c0 + skip * len(unit), asg0)
-            for arm, s_, e_, c, asg in opts:
-                a = ARMS.index(arm)
-                if s_ > key[a]:
+            for spans, c, asg in opts:
+                if all(s_ > key[ARMS.index(arm)] for arm, (s_, _) in spans.items()):
                     k2 = list(key)
-                    k2[a] = e_
+                    for arm, (_, e_) in spans.items():
+                        k2[ARMS.index(arm)] = e_
                     push(tuple(k2), c0 + c, {**asg0, **asg})
         states = new
     best = min(states.values(), key=lambda x: x[0])[1]
-    return [best.get(i) for i in range(len(skills))]
+    match, roles = [], {}
+    for i in range(len(skills)):
+        v = best.get(i)
+        if isinstance(v, tuple):
+            match.append(v[0])
+            roles[i] = v[1]
+        else:
+            match.append(v)
+    return match, roles
+
+
+def promote_dual(skills: List[Dict[str, Any]], match: List[Optional[int]], events: Sequence[Dict[str, Any]],
+                 min_overlap: float = 0.3) -> None:
+    """Physical bimanual detection, in place: a single-arm record grounded on arm A whose event overlaps (>= min_overlap
+    of the shorter one) an unused event of the same kind on the other arm, on the same object, that no record of that
+    arm overlaps, becomes a dual skill: the record gets id '<id>.<A>' and a partner record '<id>.<B>' is added
+    (``dual_source`` 'physical'). Catches e.g. lifting a pot with both arms when the plan named one arm."""
+    used = {j for j in match if j is not None}
+    n0 = len(skills)
+    for i in range(n0):
+        j = match[i]
+        if j is None or skills[i].get("dual"):
+            continue
+        a = events[j]
+        other = "right" if a["arm"] == "left" else "left"
+        busy = [events[m] for m in match if m is not None and events[m]["arm"] == other]
+        for k, b in enumerate(events):
+            if k in used or b["arm"] != other or b["kind"] != a["kind"]:
+                continue
+            if a["object"] is not None and b["object"] is not None and a["object"] != b["object"]:
+                continue
+            ov = min(a["e"], b["e"]) - max(a["s"], b["s"]) + 1
+            if ov < min_overlap * min(a["e"] - a["s"] + 1, b["e"] - b["s"] + 1):
+                continue
+            if any(x["s"] <= b["e"] and b["s"] <= x["e"] for x in busy):
+                continue
+            pid = skills[i]["id"]
+            skills[i].update({"id": f"{pid}.{a['arm']}", "parent": pid, "dual": True, "dual_source": "physical"})
+            skills.append({**skills[i], "id": f"{pid}.{other}", "arm": other, "stage1_arm": other,
+                           "stage1_arm_source": "physical_partner", "claims": {}})
+            match.append(k)
+            used.add(k)
+            break
+
+
+def coordination(arms_res: Dict[str, Any], T: int) -> Tuple[Dict[str, List[str]], List[Dict[str, Any]]]:
+    """Per frame and arm: 'single' (only this arm is in contact with / holds an object), 'dual_same_object' (both arms
+    on the same object: joint lift, handover), 'dual_parallel' (both arms on different objects), 'none' (this arm is
+    not manipulating). Also the episode-level runs of single_left / single_right / dual_same_object / dual_parallel."""
+    from .event_segment import PHASE
+    active = {}
+    for arm, res in arms_res.items():
+        hold = np.asarray(res.masks.get("holding", np.zeros(T, bool)), bool)
+        active[arm] = [res.owner[t] if (PHASE.get(res.labels[t]) == "manipulation" or hold[t]) and res.owner[t] is not None
+                       else None for t in range(T)]
+    per = {arm: [] for arm in arms_res}
+    ep = []
+    for t in range(T):
+        L, R = active.get("left", [None] * T)[t], active.get("right", [None] * T)[t]
+        if L is not None and R is not None:
+            lab = "dual_same_object" if L == R else "dual_parallel"
+            per.get("left", []).append(lab)
+            per.get("right", []).append(lab)
+            ep_lab = lab
+        else:
+            for arm, o in (("left", L), ("right", R)):
+                if arm in per:
+                    per[arm].append("single" if o is not None else "none")
+            ep_lab = "single_left" if L is not None else ("single_right" if R is not None else "none")
+        if ep and ep[-1]["mode"] == ep_lab:
+            ep[-1]["end_frame"] = t
+        else:
+            ep.append({"mode": ep_lab, "start_frame": t, "end_frame": t})
+    for seg in ep:
+        if seg["mode"] == "dual_same_object":
+            seg["object"] = active["left"][seg["start_frame"]]
+    return per, [x for x in ep if x["mode"] != "none"]
 
 
 def tcp_speed(ee_pos: np.ndarray, dt: float) -> np.ndarray:
@@ -629,14 +799,15 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
     """Stage 2. ``merged``: Stage 1 skills (merge_arms); ``arms_res``: event_segment.ArmResult per arm;
     ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection, gripper events);
     ``distances[arm][object]``: gripper-object distance (m) for the entry standoff; ``entry``: choose_entry options.
-    Returns {"skills": [...], "unexplained_events": [...], "events": [...], "arm_timelines": {arm: [...]}}."""
+    Returns {"skills": [...], "unexplained_events": [...], "events": [...], "arm_timelines": {arm: [...]},
+    "bimanual_skills": [...], "coordination_segments": [...]}."""
     from ..geometry.rotations import matrix_to_quat
     T = len(next(iter(arms_res.values())).labels)
     events = [e for arm in ARMS if arm in arms_res for e in physical_events(arms_res[arm])]
-    match = match_skills(merged, events, T, actor_of=actor_of, **cost_kw)
-    # one arm cannot do two skills at once: overlapping matched events on one arm (e.g. a 'rotate' matched to the
-    # contact event of the interaction whose grasp event a pick_up took) keep the grasp / place match, else the
-    # earlier skill; the other skill loses its event
+    merged = [dict(m) for m in merged]
+    match, roles = match_skills(merged, events, T, actor_of=actor_of, **cost_kw)
+    # one arm cannot do two skills at once: overlapping matched events on one arm keep the grasp / place match, else
+    # the earlier record; the other record loses its event (the DP already forbids this, kept as a guard)
     conflicts = {}
     for i in range(len(match)):
         for k in range(i + 1, len(match)):
@@ -645,22 +816,27 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
             a, b = events[match[i]], events[match[k]]
             if a["arm"] == b["arm"] and a["s"] <= b["e"] and b["s"] <= a["e"]:
                 drop = k if (merged[k]["kind"] == "contact" or merged[i]["kind"] != "contact") else i
-                conflicts[drop] = merged[k if drop == i else i]["id"]
+                conflicts[merged[drop]["id"]] = merged[k if drop == i else i]["id"]
                 match[drop] = None
+    for i, kind in roles.items():  # handover: the giver releases (place template), the receiver grasps
+        merged[i]["kind"], merged[i]["role"] = kind, "giver" if kind == "place" else "receiver"
+    promote_dual(merged, match, events)
     used = {j for j in match if j is not None}
     skills = []
     for s, j in zip(merged, match):
         rec = {k: v for k, v in s.items()}
         if j is None:
             rec.update({"status": "no_physical_event", "arm": s["stage1_arm"]})
-            if merged.index(s) in conflicts:
-                rec["overlaps_skill"] = conflicts[merged.index(s)]
+            if s["id"] in conflicts:
+                rec["overlaps_skill"] = conflicts[s["id"]]
         else:
             ev = events[j]
             rec.update({"status": "grounded" if ev["arm"] == s["stage1_arm"] else
                         ("arm_resolved" if s["stage1_arm"] is None else "arm_corrected"),
                         "arm": ev["arm"], "event": {k: ev[k] for k in ev}, "object_actor": ev["object"],
                         "confidence": round(ev["confidence"], 3)})
+            if s.get("dual_source") == "physical" and s.get("stage1_arm_source") == "physical_partner":
+                rec["status"] = "physical_partner"
         skills.append(rec)
     # tile each arm's grounded skills over its timeline, cutting at physical boundaries
     timelines = {}
@@ -722,11 +898,40 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
             if vla:
                 s["entry"] = {"frame": vla[0]["start_frame"], "time_s": vla[0]["start_time_s"], "tcp": vla[0]["start_tcp"]}
         for a_, b_ in zip(mine, mine[1:]):  # plan order vs physical order on one arm
-            if int(a_["id"][1:]) > int(b_["id"][1:]):
+            if a_.get("order", 0) > b_.get("order", 0):
                 b_.setdefault("order_inversion_with", a_["id"])
         timelines[arm] = arm_timeline(skills, arm, still, T, min_rest)
+    # bimanual coordination of every phase and timeline segment, from the physical contact / holding state
+    coord, modes = coordination(arms_res, T)
+    for s in skills:
+        for p in s.get("phases", []):
+            labs = coord[s["arm"]][p["start_frame"]:p["end_frame"] + 1]
+            act = [x for x in labs if x != "none"]
+            p["coordination"] = max(set(act), key=act.count) if act else "single"
+            p["dual_fraction"] = round(sum(x.startswith("dual") for x in labs) / max(1, len(labs)), 3)
+        vla = [p for p in s.get("phases", []) if p["executor"] == "vla"]
+        if vla:
+            s["coordination"] = vla[0]["coordination"]
+    for arm, tl in timelines.items():
+        for seg in tl:
+            labs = coord[arm][seg["start_frame"]:seg["end_frame"] + 1]
+            act = [x for x in labs if x != "none"]
+            seg["coordination"] = max(set(act), key=act.count) if act else ("none" if seg["phase"] == "idle" else "single")
+    bimanual = []
+    for pid in sorted({s["parent"] for s in skills if s.get("dual")}, key=lambda x: int(x[1:])):
+        mem = [s for s in skills if s.get("parent") == pid]
+        g = [m for m in mem if m.get("phases")]
+        bimanual.append({"id": pid, "skill": mem[0]["skill"], "object": mem[0]["object"],
+                         "source": mem[0].get("dual_source"), "members": [m["id"] for m in mem],
+                         "grounded_arms": [m["arm"] for m in g],
+                         "roles": {m["arm"]: m["role"] for m in mem if m.get("role")},
+                         "entry_by_arm": {m["arm"]: m.get("entry") for m in g},
+                         "start_frame": min(m["start_frame"] for m in g) if g else None,
+                         "end_frame": max(m["end_frame"] for m in g) if g else None,
+                         "coordination": sorted({m.get("coordination") for m in g if m.get("coordination")})})
     unexplained = [{k: e[k] for k in ("kind", "arm", "object", "s", "e", "confidence")}
                    for j, e in enumerate(events) if j not in used and e["kind"] == "contact"
                    and not any(events[u]["arm"] == e["arm"] and events[u]["s"] <= e["e"] and e["s"] <= events[u]["e"]
                                for u in used)]
-    return {"skills": skills, "unexplained_events": unexplained, "events": events, "arm_timelines": timelines}
+    return {"skills": skills, "unexplained_events": unexplained, "events": events, "arm_timelines": timelines,
+            "bimanual_skills": bimanual, "coordination_segments": modes}

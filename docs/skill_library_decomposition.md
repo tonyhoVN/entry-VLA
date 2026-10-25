@@ -9,7 +9,7 @@ it) and split each skill into **phases with an executor**, so that
 - at inference a planner looks up skills in the library and composes them for a new long-horizon instruction.
 
 Library code is in `src/entry_vla/perception/skill_decompose.py` (below: `sd.`). Function names are the stable
-reference; line numbers are as of commit e40ba22.
+reference; line numbers are as of commit e40ba22 (functions added later are named without lines).
 
 ## Pipeline at a glance
 
@@ -72,8 +72,11 @@ template:
 | grasp | pick_up | travel (motion planner) -> grasp (VLA: final approach, close, lift) |
 | place | place, hang, insert, stack | carry (motion planner, holding) -> place (VLA: lower, release) -> retreat (motion planner) |
 | contact | push, pull, press, open, close, rotate, slide, wipe, flip | travel (motion planner) -> manipulate (VLA) -> retreat (motion planner) |
+| handover | handover (both arms) | giver: place template (release into the other hand); receiver: grasp template |
 
-`arm` is set only when the instruction names an arm. A place without an earlier pick_up of the same object gets one
+`arm` is `left` / `right` only when the instruction names the arm, `both` when the step needs both arms on the same
+object at once (lift a pot by its two handles, carry a tray), else `any`. Passing an object between the arms is a
+`handover` skill (always `both`). A place without an earlier pick_up (or handover) of the same object gets one
 inserted. Opening / closing a lid or door is one skill even when the gripper grasps a handle.
 
 **Code** (`sd.`).
@@ -99,14 +102,15 @@ are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real
   when. A skill starts when the arm starts moving toward the object; pick_up ends when the object is lifted; place ends
   after release and moving away.
 - Arm assignment: the only arm that claims the skill, even against the instruction (generated instructions often name
-  the wrong arm); the instruction's arm when both or neither claim it; else open (Stage 2 decides).
+  the wrong arm); the instruction's arm when both or neither claim it; else open (Stage 2 decides). A `both` skill
+  (and a handover) becomes one record per arm, ids `S2.left` / `S2.right`, with `parent` = `S2` and `dual` = true.
 - Tiling: each arm's skills cover its timeline in plan order. Inner boundaries are midpoints between consecutive
   answers, interpolated when missing, then made non-decreasing.
 
 **Code** (`sd.`).
 - Prompt: `SEGMENT_PROMPT` (155), plan rendering `plan_text` (185).
 - Model call: `segment_arm` (229); answer validation: `validate_arm_answer` (194).
-- Arm assignment and tiling: `merge_arms` (301), `tile` (264).
+- Arm assignment, dual expansion and tiling: `merge_arms`, `tile` (264).
 
 ## Stage 2: grounding and phases (physical events)
 
@@ -124,10 +128,18 @@ are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real
    lift / transport / place / release / retreat / push / touch. Each interaction (one object) yields a `contact` event
    (whole interaction), plus a `grasp` event (grasp .. end of lift) and a `place` event (place .. release) when the
    gripper closed on the object.
-2. **Grounding.** A pick_up and its following place of the same object form one unit, matched to ONE grasp
-   interaction. A dynamic program over the units in plan order keeps each arm's events ordered and non-overlapping
-   (the two arms are independent, so simultaneous bimanual skills are allowed). Cost: distance to the Stage 1 interval,
-   arm terms, an object term, a penalty for 1-2 frame events. Unmatched skills keep status `no_physical_event`.
+2. **Grounding.** Records are grouped into units (`skill_units`), matched by a dynamic program in plan order that
+   keeps each arm's events ordered and non-overlapping (single-arm units on different arms may run at the same time):
+   - `pickplace`: a pick_up and its following place of the same object, matched to ONE grasp interaction;
+   - `dual` / `dual_pickplace`: a `both` skill takes one event per arm on the same object, starting within 2 s of
+     each other or overlapping (a dual pick + place takes one grasp interaction per arm);
+   - `handover`: the giver's place event and the receiver's grasp event on the same object (either arm can give);
+   - `single`: any event of the skill's kind.
+   Cost: distance to the Stage 1 interval, arm terms, an object term, a penalty for 1-2 frame events. Unmatched
+   records keep status `no_physical_event`.
+   **Physical dual detection** (`promote_dual`): a single-arm skill whose event overlaps an unused event of the same
+   kind on the other arm, on the same object, becomes a dual skill (partner record with status `physical_partner`,
+   `dual_source` = physical): e.g. a joint lift that the plan gave to one arm.
 3. **Re-tiling.** Each arm's grounded skills are cut at physical boundaries: pick_up -> place of the same object right
    after the lift; otherwise after the retreat. First skill from frame 0, last to the last frame.
 4. **Phases.** From the kind's template:
@@ -144,13 +156,21 @@ are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real
      motion-planner goal is the phase's end pose; the VLA entry pose is the start of the VLA phase.
 5. **Arm timelines.** Every frame of both arms: skill phases, else `idle` (still) or `reposition` (moving without an
    object interaction).
+6. **Single vs dual-arm phases** (`coordination`). Per frame, an arm is *active* when it is in contact with or holds an
+   object. Labels: `single` (only this arm active), `dual_same_object` (both arms on the same object: joint lift /
+   carry, the handover moment), `dual_parallel` (both arms on different objects at once), `none`. Every phase and
+   timeline segment gets its majority `coordination` and `dual_fraction`; each skill its VLA phase's coordination;
+   the episode gets `coordination_segments` (runs of single_left / single_right / dual_same_object / dual_parallel).
+   `bimanual_skills` lists every dual skill once: members, roles (handover giver / receiver), entry pose per arm,
+   frames, coordination, and a group label (accepted only if every member is).
 
 **Code.**
 - Signal loading: `scripts/phase_split/event_phase_split.py` `signals_from_states` (86), `signals_from_cache` (137).
 - Event labelling: `src/entry_vla/perception/event_segment.py` `label_arm_multi` (354), `_object_interactions` (253),
   `gripper_events` (140); skill object -> actor: `match_object` (579).
 - Events per interaction: `sd.physical_events` (331).
-- Grounding: `sd.skill_units` (403), `sd.match_skills` (427), cost `sd._cost` (378).
+- Grounding: `sd.skill_units`, `sd.match_skills`, cost `sd._cost`; physical dual detection `sd.promote_dual`.
+- Single vs dual-arm labels: `sd.coordination`; bimanual groups at the end of `sd.refine_skills`.
 - Re-tiling, lift end, phases, poses, flags: `sd.refine_skills` (624).
 - Entry pose: `sd.choose_entry` (492), speed `sd.tcp_speed` (482).
 - Phase template and episode-end folding: `sd.skill_phases` (560); still holds `sd._split_still` (535).
@@ -191,6 +211,8 @@ on top, right arm below. Each panel has two bands.
 - **Top thin band: what physically happens** (Stage 2 event labeller, before any skill logic).
   - Light grey: the gripper is not touching an object (idle, moving, approaching, retreating).
   - Dark grey: the gripper interacts with an object (from first contact / grasp until release).
+- **Narrow strip under it: bimanual coordination** (drawn in both panels): purple = both arms on the same object
+  (joint lift, handover), green = both arms on different objects at the same time; empty = single-arm or idle.
 - **Lower tall band: the skill phases** (the final segmentation).
   - Black vertical line + label (e.g. "S1 pick_up"): where a skill starts. A skill runs until the next line, or the end.
   - Colours show the phase and who executes it:

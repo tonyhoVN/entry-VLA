@@ -31,6 +31,7 @@ import event_phase_split as eps  # noqa: E402
 DEFAULT_CONFIG = os.path.join(HERE, "..", "..", "configs", "skill_library.yaml")
 EVENT_CONFIG = os.path.join(HERE, "..", "..", "configs", "event_segment.yaml")
 STAGE1_CONFIG = os.path.join(HERE, "..", "..", "configs", "video_segment.yaml")
+COORD_COLORS = {"dual_same_object": "#8a5cc7", "dual_parallel": "#2e9e6b"}
 PHASE_COLORS = {"travel": "#9ec5e8", "carry": "#e3c567", "retreat": "#5b8fb9", "grasp": "#eb6834", "place": "#7cb87c",
                 "manipulate": "#c0504d", "wait": "#d9d9d6", "hold": "#b5b5b0", "rest": "#e8e8e5"}
 
@@ -97,8 +98,10 @@ def contact_sheet(skills, videos, path, names, title):
         row = np.concatenate(tiles, 1)
         ph = " | ".join(f"{p['phase']}({p['executor'][:3]}) {p['start_frame']}-{p['end_frame']}"
                         for p in s.get("phases", []))
-        head = [f"{s['id']} {s['skill']} '{s['object']}' | arm {arm} ({names.get(arm, '')}) | {s.get('status')}"
-                f" | stage3 {s.get('stage3', {}).get('status', '-')}", ph or "no physical event: Stage 1 tile only"]
+        role = f" {s['role']}" if s.get("role") else ""
+        head = [f"{s['id']} {s['skill']} '{s['object']}' | arm {arm} ({names.get(arm, '')}){role} | {s.get('status')}"
+                f" | {s.get('coordination', '-')} | stage3 {s.get('stage3', {}).get('status', '-')}",
+                ph or "no physical event: Stage 1 tile only"]
         rows.append(vs._label(row, head))
     if not rows:
         return
@@ -108,7 +111,7 @@ def contact_sheet(skills, videos, path, names, title):
     cv2.imwrite(path, cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
 
 
-def timeline(skills, results, T, path):
+def timeline(skills, results, T, path, modes=()):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -117,6 +120,10 @@ def timeline(skills, results, T, path):
         for g in results[arm].segments:  # fine primitives (thin, top)
             ax.axvspan(g["start_frame"] - .5, g["end_frame"] + .5, ymin=.78, ymax=.98, color="#ddd" if g["phase"] == "transit"
                        else "#999", lw=0)
+        for m in modes:  # bimanual coordination strip: purple = both arms on one object, green = both on different ones
+            if m["mode"] in COORD_COLORS:
+                ax.axvspan(m["start_frame"] - .5, m["end_frame"] + .5, ymin=.715, ymax=.765, color=COORD_COLORS[m["mode"]],
+                           lw=0)
         for s in skills:
             if s.get("arm") != arm or not s.get("phases"):
                 continue
@@ -128,7 +135,7 @@ def timeline(skills, results, T, path):
             ax.text(s["start_frame"], .03, f"{s['id']} {s['skill']}", fontsize=7, va="bottom")
         ax.set_ylim(0, 1)
         ax.set_yticks([])
-        ax.set_ylabel(f"{arm}\n(top: events)", fontsize=8)
+        ax.set_ylabel(f"{arm}\n(top: events,\nstrip: dual)", fontsize=8)
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
         ax.set_facecolor("#fcfcfb")
@@ -230,10 +237,15 @@ def main():
                 else ("needs_review" if a.verify else "grounded")
         else:
             s["label"] = "no_physical_event"
+    for g in ref["bimanual_skills"]:
+        labs = [s["label"] for s in skills if s.get("parent") == g["id"]]
+        g["label"] = "accepted" if labs and all(x == "accepted" for x in labs) else (
+            "no_physical_event" if all(x == "no_physical_event" for x in labs) else "needs_review")
     lib = {"format": "entry_vla.skill_library/1", "instruction": coarse["instruction"], "coarse": os.path.abspath(a.coarse),
            "signals": meta, "num_frames": T, "plan": coarse["plan"]["skills"], "skills": skills,
            "unexplained_events": ref["unexplained_events"], "physical_events": ref["events"],
-           "arm_timelines": ref["arm_timelines"],
+           "arm_timelines": ref["arm_timelines"], "bimanual_skills": ref["bimanual_skills"],
+           "coordination_segments": ref["coordination_segments"],
            "executors": {"motion_planner": "free-space travel, carrying a held object, retreat",
                          "vla": "contact-rich manipulation from the entry pose (grasp-lift, place-release, push/open/...)",
                          "none": "waiting / holding still"},
@@ -246,14 +258,17 @@ def main():
         with open(os.path.join(a.out, "verification.json"), "w") as f:
             json.dump(ver, f, indent=1, default=str)
     if not a.no_media:
-        timeline(skills, results, T, os.path.join(a.out, "timeline.png"))
+        timeline(skills, results, T, os.path.join(a.out, "timeline.png"), ref["coordination_segments"])
         contact_sheet(skills, videos, os.path.join(a.out, "contact_sheet.png"), names, f"\"{coarse['instruction']}\"")
         write_clips(skills, videos, os.path.join(a.out, "skill_clips"), names)
     for s in skills:
         ph = " ".join(f"{p['phase']}[{p['executor'][:3]}]{p['start_frame']}-{p['end_frame']}" for p in s.get("phases", []))
-        print(f"{s['id']} {s['skill']:8s} {s['object'][:20]:20s} arm={s.get('arm')} {s['status']:17s} "
+        print(f"{s['id']:8s} {s['skill']:8s} {s['object'][:20]:20s} arm={s.get('arm')} {s['status']:17s} "
+              f"{s.get('coordination', '-'):16s} "
               f"stage3={s.get('stage3', {}).get('status', '-'):12s}/{s.get('stage3_support', '-'):8s} {s['label']:13s} "
               f"entry={s.get('entry_rule', '-')} {ph}")
+    for g in ref["bimanual_skills"]:
+        print("bimanual", g["id"], g["skill"], g["object"], g["source"], g["grounded_arms"], g["roles"], g["label"])
     if ref["unexplained_events"]:
         print("unexplained", ref["unexplained_events"])
 

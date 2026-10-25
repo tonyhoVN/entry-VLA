@@ -105,7 +105,8 @@ def test_refine_grounds_skills_on_the_right_arm_and_phases_cover_the_video():
     assert s1["entry"]["frame"] == 22 and len(s1["entry"]["tcp"]["quat_wxyz"]) == 4  # 0.75 s before contact (30)
     assert s1["phases"][-1]["end_frame"] == 43  # grasp lasts until the gripper rose 4 cm (lift starts at 40)
     assert out["arm_timelines"]["right"] == [{"skill": None, "phase": "idle", "executor": "none", "start_frame": 0,
-                                              "end_frame": 119}]
+                                              "end_frame": 119, "coordination": "none"}]
+    assert {p["coordination"] for s in (s1, s2) for p in s["phases"] if p["executor"] == "vla"} == {"single"}
 
 
 def test_unmatched_skill_is_kept_without_phases():
@@ -234,3 +235,68 @@ def test_real_short_retreat_is_not_folded():
     ph, flags = sd.skill_phases({"kind": "contact"}, {"s": 60, "e": 95}, 0, 99, still, np.zeros(100, bool),
                                 lead=10, min_rest=8, entry=50, end_fold=8, pos=pos)
     assert "ends_at_episode_end" not in flags and ph[-1]["phase"] == "retreat"
+
+
+def _two_arm(T2, start_l, start_r, y_r=-0.15):
+    from dataclasses import replace
+    arm_l, obj_l = pick_place(T=T2, start=start_l, y=0.15)
+    arm_r, obj_r = pick_place(T=T2, start=start_r, y=y_r)
+    arm_r = replace(arm_r, arm="right")
+    res = {"left": es.label_arm(arm_l, obj_l), "right": es.label_arm(arm_r, obj_r)}  # same object name: "mug"
+    return res, {"left": arm_l, "right": arm_r}
+
+
+def _claim(a, b):
+    return {"performed": True, "start_frame": a, "end_frame": b, "start_time": a / 10, "end_time": b / 10,
+            "evidence": ""}
+
+
+def test_dual_skill_from_plan_grounds_both_arms_and_marks_coordination():
+    res, sig = _two_arm(120, 0, 0)
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "arm": "both", "object": "mug"},
+                                        {"skill": "place", "arm": "both", "object": "mug"}]})[0]
+    assert [s["arm"] for s in plan] == ["both", "both"]
+    per = {arm: {"skills": {"S1": _claim(0, 45), "S2": _claim(46, 119)}} for arm in ("left", "right")}
+    merged = sd.merge_arms(plan, per, 120)
+    assert [m["id"] for m in merged] == ["S1.left", "S1.right", "S2.left", "S2.right"]
+    assert sd.skill_units(merged) == [("dual_pickplace", [0, 1, 2, 3])]
+    out = sd.refine_skills(merged, res, sig)
+    assert {s["id"]: s["arm"] for s in out["skills"] if s.get("phases")} == {
+        "S1.left": "left", "S1.right": "right", "S2.left": "left", "S2.right": "right"}
+    assert all(s["coordination"] == "dual_same_object" for s in out["skills"])
+    b = {x["id"]: x for x in out["bimanual_skills"]}
+    assert set(b) == {"S1", "S2"} and b["S1"]["grounded_arms"] == ["left", "right"]
+    assert set(b["S1"]["entry_by_arm"]) == {"left", "right"} and b["S1"]["source"] == "plan"
+    assert any(m["mode"] == "dual_same_object" for m in out["coordination_segments"])
+
+
+def test_single_arm_plan_is_promoted_to_dual_by_physics():
+    res, sig = _two_arm(120, 0, 0)
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "arm": "any", "object": "mug"},
+                                        {"skill": "place", "arm": "any", "object": "mug"}]})[0]
+    per = {"left": {"skills": {"S1": _claim(0, 45), "S2": _claim(46, 119)}},
+           "right": {"skills": {"S1": {"performed": False}, "S2": {"performed": False}}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, 120), res, sig)
+    ids = {s["id"]: s for s in out["skills"]}
+    assert set(ids) == {"S1.left", "S2.left", "S1.right", "S2.right"}
+    assert ids["S1.right"]["status"] == "physical_partner" and ids["S1.right"]["dual_source"] == "physical"
+    assert [x["source"] for x in out["bimanual_skills"]] == ["physical", "physical"]
+
+
+def test_handover_left_to_right():
+    # left picks at 30 and releases at 95-99; right grasps at 80 (pick_place shifted by 50) and places at 145-149
+    res, sig = _two_arm(170, 0, 50, y_r=0.15)
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "mug"}, {"skill": "handover", "object": "mug"},
+                                        {"skill": "place", "object": "mug"}]})[0]
+    assert [s["arm"] for s in plan] == ["any", "both", "any"]
+    per = {"left": {"skills": {"S1": _claim(0, 45), "S2": _claim(46, 100), "S3": {"performed": False}}},
+           "right": {"skills": {"S1": {"performed": False}, "S2": _claim(60, 95), "S3": _claim(96, 169)}}}
+    merged = sd.merge_arms(plan, per, 170)
+    assert [u[0] for u in sd.skill_units(merged)] == ["single", "handover", "single"]
+    out = sd.refine_skills(merged, res, sig)
+    ids = {s["id"]: s for s in out["skills"]}
+    assert ids["S1"]["arm"] == "left" and ids["S3"]["arm"] == "right"
+    assert ids["S2.left"]["role"] == "giver" and ids["S2.right"]["role"] == "receiver"
+    assert ids["S2.left"]["kind"] == "place" and ids["S2.right"]["kind"] == "grasp"
+    assert out["bimanual_skills"][0]["roles"] == {"left": "giver", "right": "receiver"}
+    assert ids["S2.left"]["coordination"] == "dual_same_object"
