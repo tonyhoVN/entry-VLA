@@ -183,6 +183,56 @@ final `label`.
 - Items, support and labels: `scripts/phase_split/skill_refine.py` `main` (141), the `if a.verify:` block and the
   label loop after it.
 
+## How to read timeline.png
+
+`timeline.png` (written by `skill_refine.py` `timeline`) shows one episode on a frame axis: one panel per arm, left arm
+on top, right arm below. Each panel has two bands.
+
+- **Top thin band: what physically happens** (Stage 2 event labeller, before any skill logic).
+  - Light grey: the gripper is not touching an object (idle, moving, approaching, retreating).
+  - Dark grey: the gripper interacts with an object (from first contact / grasp until release).
+- **Lower tall band: the skill phases** (the final segmentation).
+  - Black vertical line + label (e.g. "S1 pick_up"): where a skill starts. A skill runs until the next line, or the end.
+  - Colours show the phase and who executes it:
+
+| Colour | Phase | Executor |
+|---|---|---|
+| light blue | travel (empty gripper to the object) | motion planner |
+| yellow | carry (moving with the object held) | motion planner |
+| steel blue | retreat (moving away after release / contact) | motion planner |
+| orange | grasp (final approach, close, lift) | VLA |
+| green | place (lower, release) | VLA |
+| red | manipulate (push / press / open / close ...) | VLA |
+| light grey | wait (still, empty gripper, before moving on) | none |
+| medium grey | hold (still, object held) | none |
+| almost white | rest (still until the episode ends) | none |
+
+An arm without skills has no lower band; its idle / reposition frames are in `skill_library.json` `arm_timelines`.
+
+### Example: hanging_mug episode 0 (374 frames, 0.06 s per frame, about 22 s)
+
+![hanging_mug timeline](figures/hanging_mug_ep0_timeline.png)
+
+Left arm (top panel): **S1 pick_up the mug, then S3 place it on the table.**
+
+- travel 0-20: the arm moves to the pre-grasp pose (motion planner).
+- grasp 21-67: VLA from the pre-grasp pause; the top band turns dark grey at about frame 41, when the fingers
+  actually touch the mug, so the VLA starts about 1.2 s before contact.
+- S3 starts at 68, once the mug is 4 cm up: carry 68-97 (motion planner) to above the table.
+- place 98-135: VLA lowers and releases; the dark grey ends at about 128 (release), and the phase includes the
+  finger opening until 135.
+- retreat 136-177, then rest 178-373: the left arm is done and stays still.
+
+Right arm (bottom panel): **S4 pick_up the mug from the table, then S5 hang it on the rack.**
+
+- wait 0-153: still while the left arm works.
+- travel 154-174, grasp 175-234: the second pick; contact (dark grey) starts at about 198.
+- S5 starts at 235: carry 235-259, a short hold 260-266 (arm still with the mug), carry 267-318 to the rack.
+- place 319-362: VLA hangs the mug; the dark grey ends at 362 (release); retreat 363-373 until the end.
+
+Not shown: the plan's S2 "rotate" (from the instruction) has no physical event, so it has no phases. The instruction
+said "left arm" for every step; the figure shows the second pick and the hang on the right arm, as in the video.
+
 ## Review pack (QA)
 
 **Input.** `skill_library.json` and the per-arm videos.
