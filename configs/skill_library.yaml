@@ -10,10 +10,17 @@ sampling:
   max_frames: 64            # <= the server's image limit (serve_vlm.sh MAX_IMAGES, 64)
   max_side: 960
 refine:
-  entry_lead_s: 0.75        # VLA phase (entry pose) starts this long before the physical event (contact / place)
+  entry_lead_s: 0.75        # fallback VLA entry lead before the physical event (contact / place)
+  entry:                    # skill_decompose.choose_entry: last pause, else final slowdown, else the fixed lead
+    v_stop: 0.02            # m/s: a pause (planners stop at the pre-grasp / pre-place pose)
+    slow_frac: 0.3
+    min_lead_s: 0.3
+    max_lead_s: 2.5
+    standoff_m: 0.03        # grasp / contact: entry before the last frame this far from the object
   lift_m: 0.04              # a pick_up's VLA phase lasts until the gripper rose this much above its grasp height
-  idle_eps: 0.002           # TCP displacement over +-2 frames below this = still (m)
-  min_rest_s: 0.4           # leading / trailing stillness of a motion phase at least this long = wait / hold / rest
+  still_speed: 0.02         # TCP speed below this = still (m/s)
+  min_rest_s: 0.4           # still runs at least this long inside a motion phase = wait / hold / rest
+  end_fold_s: 0.75          # a remainder shorter than this at the episode end is folded into the VLA phase
   arm_cost: 60.0            # matching costs, frames (skill_decompose.match_skills)
   instructed_arm_cost: 60.0   # instructions may name the wrong arm: physics can override
   unclaimed_cost: 30.0

@@ -171,8 +171,8 @@ def main():
     results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in sd.ARMS}
     actor_of = {s["id"]: es.match_object(s["object"], tokens) for s in coarse["skills"]}
     rc = dict(cfg["refine"])
-    ref = sd.refine_skills(coarse["skills"], results, arms, actor_of, entry_lead_s=rc.pop("entry_lead_s"),
-                           idle_eps=rc.pop("idle_eps"), min_rest_s=rc.pop("min_rest_s"), lift_m=rc.pop("lift_m"), **rc)
+    dists = {arm: {o: v[1] for o, v in per_arm[arm].items() if v[1] is not None} for arm in sd.ARMS}
+    ref = sd.refine_skills(coarse["skills"], results, arms, actor_of, distances=dists, **rc)
     skills = ref["skills"]
     videos = coarse["arm_videos"]
     vt = vs.probe_video(next(iter(videos.values()))).timestamps
@@ -213,12 +213,19 @@ def main():
         for s in skills:
             r = byid.get(s["id"])
             if r:
+                own = (r["describe_activity"] or {}).get(s["arm"])
                 s["stage3"] = {"status": r["status"], "controls_accepted": r["controls_accepted"],
-                               "describe": r["describe_activity"]}
+                               "describe": r["describe_activity"],
+                               "describe_supports": bool(own and own in sd.EQUIVALENT.get(s["skill"], {s["skill"]}))}
     for s in skills:
         st3 = s.get("stage3", {}).get("status")
         if s.get("phases"):
-            s["label"] = "accepted" if (st3 == "verified" and s.get("confidence", 0) >= cfg["verify"]["accept_min_confidence"]) \
+            st = s.get("stage3", {})
+            # supported: the claim was verified, or the model's own free description of this arm names the skill
+            # (or an equivalent verb) while no false-claim control was accepted
+            ok3 = st3 == "verified" or bool(st.get("describe_supports") and not st.get("controls_accepted"))
+            s["stage3_support"] = "claim" if st3 == "verified" else ("describe" if ok3 else "none")
+            s["label"] = "accepted" if (ok3 and s.get("confidence", 0) >= cfg["verify"]["accept_min_confidence"]) \
                 else ("needs_review" if a.verify else "grounded")
         else:
             s["label"] = "no_physical_event"
@@ -244,7 +251,8 @@ def main():
     for s in skills:
         ph = " ".join(f"{p['phase']}[{p['executor'][:3]}]{p['start_frame']}-{p['end_frame']}" for p in s.get("phases", []))
         print(f"{s['id']} {s['skill']:8s} {s['object'][:20]:20s} arm={s.get('arm')} {s['status']:17s} "
-              f"stage3={s.get('stage3', {}).get('status', '-'):12s} {s['label']:13s} {ph}")
+              f"stage3={s.get('stage3', {}).get('status', '-'):12s}/{s.get('stage3_support', '-'):8s} {s['label']:13s} "
+              f"entry={s.get('entry_rule', '-')} {ph}")
     if ref["unexplained_events"]:
         print("unexplained", ref["unexplained_events"])
 

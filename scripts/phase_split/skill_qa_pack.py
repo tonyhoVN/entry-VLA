@@ -70,10 +70,11 @@ def main():
     if os.path.exists(cs):
         shutil.copy(cs, os.path.join(a.out, "contact_sheet.png"))
     keep = ("id", "skill", "object", "target", "arm", "stage1_arm", "stage1_arm_source", "claims", "status",
-            "start_frame", "end_frame", "phases", "stage3", "label", "confidence", "object_actor")
+            "start_frame", "end_frame", "phases", "stage3", "stage3_support", "label", "confidence", "object_actor",
+            "ends_at_episode_end", "entry_rule")
     summ = {"instruction": lib["instruction"], "num_frames": lib["num_frames"], "arm_colors": lib["arm_colors"],
             "plan": lib["plan"], "skills": [{k: s.get(k) for k in keep} for s in lib["skills"]],
-            "unexplained_events": lib["unexplained_events"],
+            "unexplained_events": lib["unexplained_events"], "arm_timelines": lib.get("arm_timelines"),
             "fps": round(1.0 / float(np.median(np.diff(next(iter(infos.values())).timestamps))), 3)}
     for s in summ["skills"]:
         for p in s.get("phases") or []:

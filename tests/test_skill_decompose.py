@@ -183,7 +183,29 @@ def test_still_runs_inside_motion_phases_and_episode_end():
     skill = {"kind": "contact"}
     ph, flags = sd.skill_phases(skill, {"s": 50, "e": 95}, 0, 99, np.zeros(100, bool), holding, lead=10, min_rest=8)
     assert flags == {"ends_at_episode_end": True} and [p["phase"] for p in ph] == ["travel", "manipulate"]
-    assert ph[1]["start_frame"] == 40 and ph[1]["end_frame"] == 99 and not any(p["holding"] for p in ph)
+    assert ph[1]["start_frame"] == 40 and ph[1]["end_frame"] == 99
+    assert not any(p["holding_start"] or p["holding_end"] for p in ph)
     tl = sd.arm_timeline([], "left", np.r_[np.ones(20, bool), np.zeros(30, bool), np.ones(50, bool)], 100, 8)
     assert [(x["phase"], x["start_frame"], x["end_frame"]) for x in tl] == [("idle", 0, 19), ("reposition", 20, 49),
                                                                            ("idle", 50, 99)]
+
+
+def test_choose_entry_rules():
+    dt = 0.06
+    # travel 0-20, stop at the pre-grasp pose 21-24, descend 25-33, contact at 34 (RoboTwin blocks profile)
+    v = np.r_[np.full(21, 0.3), np.zeros(4), np.full(9, 0.2), np.zeros(10)]
+    ev = {"s": 34, "e": 40}
+    assert sd.choose_entry(ev, 0, v, dt) == (24, "pause")
+    # no pause: final slowdown start; no slowdown either: fixed lead
+    v2 = np.r_[np.full(25, 0.4), np.full(9, 0.05), np.zeros(10)]
+    assert sd.choose_entry(ev, 0, v2, dt) == (25, "slowdown")
+    assert sd.choose_entry(ev, 0, np.full(44, 0.3), dt)[1] == "fixed_lead"
+    # detected contact lags: entry moved before the last frame >= 3 cm from the object
+    dist = np.r_[np.linspace(0.3, 0.031, 20), np.full(24, 0.0)]
+    e, rule = sd.choose_entry(ev, 0, v, dt, dist)
+    assert e == 19 and rule == "pause+standoff"
+    # contact skill: fingers closed in mid-air before the press -> entry before the closing
+    e, rule = sd.choose_entry(ev, 0, v, dt, None, closings=[(28, 31)], kind="contact")
+    assert e == 24 and rule == "pause"  # closing after the entry: already inside the VLA phase
+    e, rule = sd.choose_entry(ev, 0, v, dt, None, closings=[(22, 26)], kind="contact")
+    assert e == 20 and rule.endswith("before_closing")

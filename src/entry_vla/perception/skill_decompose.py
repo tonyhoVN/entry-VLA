@@ -49,6 +49,12 @@ SKILLS: Dict[str, Dict[str, str]] = {
     "flip": {"kind": "contact", "verb": "flips", "desc": "move to the object and flip it over"},
 }
 ARMS = ("left", "right")
+# Stage 3 description verbs that count as the same skill (a lid closed by pushing is a close)
+EQUIVALENT = {"pick_up": {"pick_up", "lift"}, "place": {"place", "stack", "insert", "hang"},
+              "hang": {"hang", "place", "insert"}, "insert": {"insert", "place", "hang"}, "stack": {"stack", "place"},
+              "close": {"close", "push", "press"}, "open": {"open", "pull", "lift", "rotate"},
+              "press": {"press", "push", "flip", "rotate"}, "push": {"push", "slide", "press", "close"},
+              "pull": {"pull", "open", "slide"}, "rotate": {"rotate", "flip", "open", "close"}}
 EXECUTOR = {"travel": "motion_planner", "carry": "motion_planner", "retreat": "motion_planner",
             "grasp": "vla", "place": "vla", "manipulate": "vla", "wait": "none", "hold": "none", "rest": "none"}
 
@@ -473,13 +479,52 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     return [best.get(i) for i in range(len(skills))]
 
 
-def _still_runs(ee_pos: np.ndarray, eps: float, w: int = 2) -> np.ndarray:
-    T = len(ee_pos)
-    d = np.zeros(T)
-    for t in range(T):
-        a, b = max(0, t - w), min(T - 1, t + w)
-        d[t] = np.linalg.norm(ee_pos[b] - ee_pos[a])
-    return d < eps
+def tcp_speed(ee_pos: np.ndarray, dt: float) -> np.ndarray:
+    """(T,) central-difference TCP speed (m/s)."""
+    p = np.asarray(ee_pos, float)
+    v = np.zeros(len(p))
+    if len(p) > 2:
+        v[1:-1] = np.linalg.norm(p[2:] - p[:-2], axis=1) / (2 * dt)
+        v[0], v[-1] = v[1], v[-2]
+    return v
+
+
+def choose_entry(ev: Dict[str, Any], S: int, speed: np.ndarray, dt: float, dist: Optional[np.ndarray] = None,
+                 closings: Sequence[Tuple[int, int]] = (), *, v_stop: float = 0.02, slow_frac: float = 0.3,
+                 min_lead_s: float = 0.3, max_lead_s: float = 2.5, lead_s: float = 0.75, standoff_m: float = 0.03,
+                 kind: str = "grasp") -> Tuple[int, str]:
+    """VLA entry frame before physical event ``ev`` within its skill tile starting at S. Rules, in order:
+    1. pause: the last frame of the last stop (speed < v_stop) in [ev.s - max_lead, ev.s - min_lead] (motion planners
+       stop at the pre-grasp / pre-place pose before the final approach);
+    2. slowdown: start of the final run of speed < slow_frac x the skill's peak speed before the event;
+    3. fixed lead_s before the event.
+    Then, for grasp / contact skills, the entry is moved before the last frame at >= standoff_m from the object
+    (detected contact can lag the real one), and contact skills start before a gripper closing (start, end) that is
+    still running at the entry (fingers closed in mid-air before pressing a switch). Returns (frame, rule)."""
+    lo = max(S, ev["s"] - int(round(max_lead_s / dt)))
+    hi = max(lo, ev["s"] - int(round(min_lead_s / dt)))
+    # a pause counts only after the arm has moved within the skill (not the initial wait at the tile start)
+    moved = np.cumsum(speed[S:hi + 1] >= 2 * v_stop) > 0
+    stop = np.flatnonzero((speed[lo:hi + 1] < v_stop) & moved[lo - S:])
+    if len(stop):
+        entry, rule = int(lo + stop[-1]), "pause"
+    else:
+        vref = float(np.max(speed[S:ev["s"] + 1])) if ev["s"] > S else 0.0
+        k = ev["s"] - 1
+        while k > lo and vref > 0 and speed[k] < slow_frac * vref:
+            k -= 1
+        if vref > 0 and k < ev["s"] - 1:
+            entry, rule = int(min(max(k + 1, lo), hi)), "slowdown"
+        else:
+            entry, rule = int(min(max(ev["s"] - int(round(lead_s / dt)), lo), hi)), "fixed_lead"
+    if kind != "place" and dist is not None:
+        far = np.flatnonzero(np.nan_to_num(np.asarray(dist[S:ev["s"]], float), nan=-1.0) >= standoff_m)
+        if len(far) and S + far[-1] < entry:
+            entry, rule = int(max(S + far[-1], S)), rule + "+standoff"
+    running = [a_ for a_, b_ in closings if a_ < entry <= b_ + 1 and a_ < ev["s"]]
+    if kind == "contact" and running:
+        entry, rule = int(max(S, min(running) - 2)), rule + "+before_closing"
+    return max(S, entry), rule
 
 
 def _split_still(name: str, a: int, b: int, still: np.ndarray, holding: np.ndarray, min_rest: int, T: int,
@@ -508,15 +553,17 @@ def _runs(mask: np.ndarray) -> List[Tuple[int, int]]:
 
 
 def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, still: np.ndarray, holding: np.ndarray,
-                 lead: int = 15, min_rest: int = 8, T: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict]:
+                 lead: int = 15, min_rest: int = 8, T: Optional[int] = None, entry: Optional[int] = None,
+                 end_fold: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict]:
     """Phases of one grounded skill tile [S, E] (frames, inclusive) from its physical event ``ev`` (with
     ``ev['vla_end']``: end of the contact-rich part, e.g. the lift height reached after a grasp).
-    The VLA phase starts ``lead`` frames before the physical event (the entry pose: before contact, not at it).
-    A place's VLA phase also takes the stillness right after the release (fingers opening). Returns (phases, flags);
-    flags["ends_at_episode_end"] when the demo stops within min_rest frames of the event end (no retreat shown)."""
+    The VLA phase starts at ``entry`` (default ``lead`` frames before the physical event: the entry pose, before
+    contact). A place's VLA phase also takes the stillness right after the release (fingers opening). Returns
+    (phases, flags); flags["ends_at_episode_end"] when the demo stops within ``end_fold`` frames (default min_rest)
+    of the end of the contact-rich part: the short remainder is folded into the VLA phase (no retreat shown)."""
     T = T if T is not None else len(still)
     k = skill["kind"]
-    entry = max(S, ev["s"] - lead)
+    entry = max(S, ev["s"] - lead) if entry is None else int(min(max(entry, S), ev["s"]))
     vend = min(max(ev.get("vla_end", ev["e"]), entry), E)
     if k == "place":
         while vend + 1 <= E and still[vend + 1]:
@@ -524,7 +571,7 @@ def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, stil
     first, vla, after = {"grasp": ("travel", "grasp", "carry"), "place": ("carry", "place", "retreat"),
                          "contact": ("travel", "manipulate", "retreat")}[k]
     flags = {}
-    if E >= T - 1 and E - vend < min_rest:  # the demo stops right after the event: no retreat to learn from
+    if E >= T - 1 and E - vend < (min_rest if end_fold is None else end_fold):  # no retreat to learn from
         vend = E
         flags["ends_at_episode_end"] = True
     holds = k != "contact"  # a push / press / open has no object in the gripper to hold
@@ -536,7 +583,8 @@ def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, stil
         ph += _split_still(after, vend + 1, E, still, holding, min_rest, T, holds)
     out = [{"phase": n, "executor": EXECUTOR[n], "start_frame": int(a), "end_frame": int(b)} for n, a, b in ph if b >= a]
     for p in out:
-        p["holding"] = bool(holds and holding[p["start_frame"]:p["end_frame"] + 1].mean() > 0.5)
+        p["holding_start"] = bool(holds and holding[p["start_frame"]])
+        p["holding_end"] = bool(holds and holding[p["end_frame"]])
     return out, flags
 
 
@@ -566,9 +614,12 @@ def arm_timeline(skills: Sequence[Dict[str, Any]], arm: str, still: np.ndarray, 
 
 def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], arm_signals: Dict[str, Any],
                   actor_of: Optional[Dict[str, Optional[str]]] = None, entry_lead_s: float = 0.75,
-                  idle_eps: float = 0.002, min_rest_s: float = 0.4, lift_m: float = 0.04, **cost_kw) -> Dict[str, Any]:
+                  still_speed: float = 0.02, min_rest_s: float = 0.4, lift_m: float = 0.04, end_fold_s: float = 0.75,
+                  entry: Optional[Dict[str, float]] = None,
+                  distances: Optional[Dict[str, Dict[str, np.ndarray]]] = None, **cost_kw) -> Dict[str, Any]:
     """Stage 2. ``merged``: Stage 1 skills (merge_arms); ``arms_res``: event_segment.ArmResult per arm;
-    ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection).
+    ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection, gripper events);
+    ``distances[arm][object]``: gripper-object distance (m) for the entry standoff; ``entry``: choose_entry options.
     Returns {"skills": [...], "unexplained_events": [...], "events": [...], "arm_timelines": {arm: [...]}}."""
     from ..geometry.rotations import matrix_to_quat
     T = len(next(iter(arms_res.values())).labels)
@@ -611,7 +662,10 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
         dt = float(np.median(np.diff(sig.t))) if len(sig.t) > 1 else 0.05
         lead, min_rest = max(1, int(round(entry_lead_s / dt))), max(1, int(round(min_rest_s / dt)))
         pos = np.asarray(sig.ee_pos, float)
-        still = _still_runs(pos, idle_eps)
+        speed = tcp_speed(pos, dt)
+        still = speed < still_speed
+        from .event_segment import gripper_events
+        closings = gripper_events(np.asarray(sig.aperture, float), 0.005, 0.05)["closing"]
         holding = np.asarray(res.masks.get("holding", np.zeros(T, bool)), bool)
         mine = sorted([s for s in skills if s["arm"] == arm and "event" in s], key=lambda s: s["event"]["s"])
         for k, s in enumerate(mine):  # end of the contact-rich part
@@ -632,15 +686,20 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
                 b = ex["vla_end"] + 1  # after the retreat that follows x, keeping y's entry lead free
                 while b < ey["s"] and res.labels[b] in ("retreat", "unknown"):
                     b += 1
-                b = min(b, max(ex["vla_end"] + 1, ey["s"] - lead))
+                b = min(b, max(ex["vla_end"] + 1, ey["s"] - int(round((entry or {}).get("max_lead_s", 2.5) / dt))))
             bounds.append(int(np.clip(b, ex["vla_end"] + 1, max(ex["vla_end"] + 1, ey["s"]))))
         bounds.append(T)
         for k, s in enumerate(mine):
             S_, E_ = bounds[k], bounds[k + 1] - 1
             s["start_frame"], s["end_frame"] = int(S_), int(E_)
             s["start_time_s"], s["end_time_s"] = float(sig.t[S_]), float(sig.t[E_])
-            s["phases"], flags = skill_phases(s, s["event"], S_, E_, still, holding, lead, min_rest, T)
+            d = (distances or {}).get(arm, {}).get(s["event"]["object"])
+            ent, rule = choose_entry(s["event"], S_, speed, dt, d, closings, kind=s["kind"],
+                                     **{"lead_s": entry_lead_s, **(entry or {})})
+            s["phases"], flags = skill_phases(s, s["event"], S_, E_, still, holding, lead, min_rest, T, ent,
+                                              max(1, int(round(end_fold_s / dt))))
             s.update(flags)
+            s["entry_rule"] = rule
             for p in s["phases"]:
                 for key, f in (("start", p["start_frame"]), ("end", p["end_frame"])):
                     q = matrix_to_quat(np.asarray(sig.ee_rot[f]), "wxyz") if sig.ee_rot is not None else None
