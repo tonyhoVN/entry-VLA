@@ -459,7 +459,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Done 2026-10-26: 460 episodes (23 tasks x 20), 1508 skills: 913 accepted, 500 needs_review, 95 no_physical_event; 93
   two-arm skills, 62 handovers. Summary `logs/phase_split/skill_library_summary_qwen38_skill_v1.txt`. A Stage 1 answer
   that leaves out a skill now means "not performed" (4 episodes had failed on it).
-- Claude review of episode 7 of all 23 tasks: good 9, acceptable 8, poor 6 (open_microwave, stamp_seal,
+- Claude review of episode 7 of all 23 tasks: good 8, acceptable 8, poor 7 (open_microwave, stamp_seal,
   place_burger_fries, handover_block, put_bottles_dustbin, blocks_ranking_size, stack_bowls_three). Main open issues:
   Stage 3 labels unreliable both ways (wrong skills accepted on describe-only support, correct ones needs_review); grasp
   interactions the plan lacks are dropped (burger_fries left box, failed handover re-pick); same-description objects
