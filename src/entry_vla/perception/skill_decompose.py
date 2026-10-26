@@ -269,9 +269,12 @@ def validate_arm_answer(obj: Any, skills: Sequence[Dict[str, Any]], duration: fl
             errs.append(f"{r['id']}: end_time < start_time")
         out[r["id"]] = {"performed": perf, "start_time": ts[0] if perf else None, "end_time": ts[1] if perf else None,
                         "evidence": r.get("evidence")}
-    for s in skills:
+    if not out and not errs:
+        errs.append("no plan skill answered")
+    for s in skills:  # a skill the answer leaves out: not performed by this arm (Stage 2 can still ground it)
         if s["id"] not in out and not errs:
-            errs.append(f"skill {s['id']} missing from 'skills'")
+            out[s["id"]] = {"performed": False, "start_time": None, "end_time": None, "evidence": None,
+                            "missing_from_answer": True}
     return out, errs
 
 

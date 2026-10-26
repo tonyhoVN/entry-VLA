@@ -456,8 +456,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   rotate / before a place); object-target contact within 6 mm; place cost checks table vs named target; size words
   (large / medium / small); wrong object > skip and charged per record. Stage-2-only re-check of 78 episodes: only
   blocks_ranking_size changed (now correct in 6/6). pytest 210 passed / 17 skipped.
-- Running (server tmux `train_VLA_tony:skill_batch`, log `logs/phase_split/skill_batch_20x20.log`): waits for collection
-  ALL_DONE, then all episodes of the 23 tasks; summary in `logs/phase_split/skill_library_summary_qwen38_skill_v1.txt`.
+- Done 2026-10-26: 460 episodes (23 tasks x 20), 1508 skills: 913 accepted, 500 needs_review, 95 no_physical_event; 93
+  two-arm skills, 62 handovers. Summary `logs/phase_split/skill_library_summary_qwen38_skill_v1.txt`. A Stage 1 answer
+  that leaves out a skill now means "not performed" (4 episodes had failed on it).
+- Claude review of episode 7 of all 23 tasks: good 9, acceptable 8, poor 6 (open_microwave, stamp_seal,
+  place_burger_fries, handover_block, put_bottles_dustbin, blocks_ranking_size, stack_bowls_three). Main open issues:
+  Stage 3 labels unreliable both ways (wrong skills accepted on describe-only support, correct ones needs_review); grasp
+  interactions the plan lacks are dropped (burger_fries left box, failed handover re-pick); same-description objects
+  mis-assigned (bottles, identical bowls); Stage 0 merges / splits skills (burger+fries, microwave pull+open, laptop
+  "lift" -> pick_up, "stack" for side-by-side); place entry often right after the lift (fixed_lead).
 
 ## Entry-relative + point cloud at 16k vs absolute RGB at 16k (2026-10-25)
 - lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.

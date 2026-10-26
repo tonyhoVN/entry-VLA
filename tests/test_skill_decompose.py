@@ -53,6 +53,10 @@ def test_arm_answer_validation_and_merge():
                                                    {"id": "S2", "performed": True, "start_time": 4.0, "end_time": 99}]},
                                        skills, 10.0)
     assert errs and "S2.end_time" in errs[0]
+    ans, errs = sd.validate_arm_answer({"skills": [{"id": "S1", "performed": True, "start_time": 0.5,
+                                                    "end_time": 4.0}]}, skills, 10.0)
+    assert not errs and ans["S2"]["performed"] is False and ans["S2"]["missing_from_answer"]
+    assert sd.validate_arm_answer({"skills": []}, skills, 10.0)[1] == ["no plan skill answered"]
     per = {"left": {"skills": {"S1": {"performed": True, "start_frame": 5, "end_frame": 40, "start_time": .5,
                                       "end_time": 4, "evidence": ""},
                                "S2": {"performed": True, "start_frame": 40, "end_frame": 110, "start_time": 4,
