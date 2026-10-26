@@ -107,10 +107,12 @@ def add_size_tokens(tokens, points, entity, min_ratio=1.1):
 
 def signals_from_states(d, cfg, object_name=None):
     """Per arm: base ArmSignals and, for every candidate object, (ObjectSignals, distance, contact).
-    Candidates = actors that move during the episode (or --object); static non-support actors are targets."""
+    Candidates = actors that move during the episode (or --object); static non-support actors are targets.
+    The config section is states.json "backend" (robotwin / libero); only the arms in states.json "arms" are returned
+    (LIBERO: one Panda, recorded as 'right')."""
     S = np.load(os.path.join(d, "states.npz"))
     J = json.load(open(os.path.join(d, "states.json")))
-    rc = cfg["robotwin"]
+    rc = cfg[J.get("backend", "robotwin")]
     actors = J["actors"]
     info = J.get("actor_info", {a: {"entity_name": a} for a in actors})
     ent = {a: info.get(a, {}).get("entity_name", a) for a in actors}
@@ -147,8 +149,8 @@ def signals_from_states(d, cfg, object_name=None):
                                                       max(sep, rc.get("proximity_touch_m", 0.006)))
                                         if targets else None))
     arms, per_arm, proximity = {}, {}, []
-    for arm in ARMS:
-        links = rc["gripper_links"][arm]
+    for arm in J.get("arms", ARMS):
+        links = (J.get("gripper_links") or rc["gripper_links"])[arm]
         tcp = to_T(S[f"tcp_pose/{arm}"])
         ap = S[f"finger_qpos/{arm}"].sum(1) / (2 * rc["finger_max_opening_m"])
         arms[arm] = es.ArmSignals(arm, t, tcp[:, :3, 3], np.clip(ap, 0, 1), "measured", rc["closed_empty_aperture"],

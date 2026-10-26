@@ -50,7 +50,8 @@ def main():
     instr = a.instruction or json.load(open(a.instruction_json))["seen"][0]
     contexts = {arm: json.load(open(os.path.splitext(p)[0] + ".json"))["camera_context"] for arm, p in videos.items()}
     if a.dry_run:
-        print(sd.PLAN_PROMPT.format(skills=sd._skill_list(), instruction=instr))
+        print(sd.PLAN_PROMPT.format(robot=sd.ONE_ARM if len(videos) == 1 else sd.TWO_ARMS, skills=sd._skill_list(),
+                                    instruction=instr))
         print(json.dumps({"videos": videos, "contexts": contexts}, indent=1))
         return
     name = a.backend or cfg["backend"]
@@ -59,7 +60,12 @@ def main():
         bopts["base_url"] = a.base_url
     be = vs.make_backend(name, **bopts)
     pbe = vs.make_backend(name, **{**bopts, **cfg.get("plan", {})})
-    plan = sd.plan_skills(instr, pbe, cfg["retries"])
+    single = next(iter(videos)) if len(videos) == 1 else None  # one-arm robot (LIBERO: 'right')
+    plan = sd.plan_skills(instr, pbe, cfg["retries"], robot=sd.ONE_ARM if single else sd.TWO_ARMS)
+    if single:  # every skill is this arm's (a 'both' / handover answer cannot happen on one arm)
+        for s in plan["skills"]:
+            if s["arm"] != single:
+                s["plan_arm"], s["arm"] = s["arm"], single
     out = {"format": "entry_vla.skill_coarse/1", "instruction": instr, "plan": plan, "arm_videos": videos,
            "contexts": contexts}
     for s in plan["skills"]:

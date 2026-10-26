@@ -115,8 +115,10 @@ def timeline(skills, results, T, path, modes=()):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(2, 1, figsize=(12, 3.6), sharex=True, facecolor="#fcfcfb")
-    for ax, arm in zip(axes, sd.ARMS):
+    present = [arm for arm in sd.ARMS if arm in results]
+    fig, axes = plt.subplots(len(present), 1, figsize=(12, 1.8 * len(present)), sharex=True, facecolor="#fcfcfb",
+                             squeeze=False)
+    for ax, arm in zip(axes[:, 0], present):
         for g in results[arm].segments:  # fine primitives (thin, top)
             ax.axvspan(g["start_frame"] - .5, g["end_frame"] + .5, ymin=.78, ymax=.98, color="#ddd" if g["phase"] == "transit"
                        else "#999", lw=0)
@@ -139,7 +141,7 @@ def timeline(skills, results, T, path, modes=()):
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
         ax.set_facecolor("#fcfcfb")
-    axes[-1].set_xlabel("frame")
+    axes[-1, 0].set_xlabel("frame")
     fig.tight_layout()
     fig.savefig(path, dpi=130, facecolor="#fcfcfb")
     plt.close(fig)
@@ -175,11 +177,12 @@ def main():
         arms, per_arm, meta, tokens = eps.signals_from_states(a.states, ecfg)
     else:
         arms, per_arm, meta, tokens = eps.signals_from_cache(a.signals, ecfg)
-    T = len(arms["left"].t)
-    results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in sd.ARMS}
+    present = [arm for arm in sd.ARMS if arm in arms]  # LIBERO: one arm ('right')
+    T = len(arms[present[0]].t)
+    results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in present}
     actor_of = {s["id"]: es.match_object(s["object"], tokens) for s in coarse["skills"]}
     rc = dict(cfg["refine"])
-    dists = {arm: {o: v[1] for o, v in per_arm[arm].items() if v[1] is not None} for arm in sd.ARMS}
+    dists = {arm: {o: v[1] for o, v in per_arm[arm].items() if v[1] is not None} for arm in present}
     ref = sd.refine_skills(coarse["skills"], results, arms, actor_of, distances=dists, **rc)
     skills = ref["skills"]
     videos = coarse["arm_videos"]
@@ -209,8 +212,9 @@ def main():
             if not vla:
                 continue
             other = "left" if s["arm"] == "right" else "right"
-            busy = any(x.get("arm") == other and x.get("phases") and x["start_frame"] <= s["end_frame"]
-                       and s["start_frame"] <= x["end_frame"] for x in skills)
+            busy = other not in videos or any(  # no video of the other arm (LIBERO): no other-arm control
+                x.get("arm") == other and x.get("phases") and x["start_frame"] <= s["end_frame"]
+                and s["start_frame"] <= x["end_frame"] for x in skills)
             items.append({"id": s["id"], "source": "refined", "arm": s["arm"], "action": s["skill"],
                           "object": s["object"], "start_frame": s["start_frame"], "end_frame": s["end_frame"],
                           "other_arm_busy": busy})

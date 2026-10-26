@@ -411,3 +411,18 @@ def test_unplanned_handover_is_detected_and_timed():
     assert giver_vla["start_frame"] >= 80 - 15  # waits (hold) until the receiver arrives, then hands over
     assert recv_vla["end_frame"] <= ids["H1.left"]["event"]["e"] + 1  # receiver's VLA ends at the release
     assert ids["H1.right"]["coordination"] == "dual_same_object"
+
+
+def test_one_arm_robot_runs_stage2_with_a_single_arm():
+    from dataclasses import replace
+    res, sig = _results()
+    arm = replace(sig["left"], arm="right")  # LIBERO: the only arm is recorded as 'right'
+    _, obj = pick_place()
+    res1 = {"right": es.label_arm(arm, obj)}
+    plan = sd.validate_plan({"skills": [{"skill": "pick_up", "arm": "right", "object": "mug"},
+                                        {"skill": "place", "arm": "right", "object": "mug"}]})[0]
+    per = {"right": {"skills": {"S1": _claim(0, 50), "S2": _claim(51, 119)}}}
+    out = sd.refine_skills(sd.merge_arms(plan, per, 120), res1, {"right": arm})
+    assert [(s["arm"], s["status"]) for s in out["skills"]] == [("right", "grounded"), ("right", "grounded")]
+    assert set(out["arm_timelines"]) == {"right"}
+    assert all(p["coordination"] in ("single", "none") for s in out["skills"] for p in s["phases"])

@@ -68,7 +68,9 @@ EXECUTOR = {"travel": "motion_planner", "carry": "motion_planner", "retreat": "m
 
 # ---------------------------------------------------------------------------------------------- Stage 0: plan
 
-PLAN_PROMPT = """You plan robot tasks for a robot with two arms, "left" and "right" (named from the robot's own point of view).
+TWO_ARMS = 'a robot with two arms, "left" and "right" (named from the robot\'s own point of view)'
+ONE_ARM = 'a robot with ONE arm, called "right" (use "arm": "any" or "right" for every skill; there is no other arm)'
+PLAN_PROMPT = """You plan robot tasks for {robot}.
 Break the task instruction into the ordered list of CORE SKILLS the robot must execute.
 
 A core skill is one arm doing one skill on one object, including the motion to get there. Skills:
@@ -175,11 +177,11 @@ def assign_kinds(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return skills
 
 
-def plan_skills(instruction: str, backend: Any, retries: int = 1) -> Dict[str, Any]:
+def plan_skills(instruction: str, backend: Any, retries: int = 1, robot: str = TWO_ARMS) -> Dict[str, Any]:
     """Stage 0: text-only plan. Returns {"instruction", "skills", "metadata"}; raises RuntimeError if no attempt
     validates."""
     be = make_backend(backend) if isinstance(backend, str) else backend
-    prompt = PLAN_PROMPT.format(skills=_skill_list(), instruction=instruction.replace('"', "'"))
+    prompt = PLAN_PROMPT.format(robot=robot, skills=_skill_list(), instruction=instruction.replace('"', "'"))
     turns = [{"role": "user", "parts": [("text", prompt)]}]
     attempts = []
     for k in range(1 + retries):
