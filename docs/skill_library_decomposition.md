@@ -1,308 +1,447 @@
-# Skill-library decomposition of bimanual demonstrations
+# Splitting two-arm demonstrations into a library of skills
 
-Goal: cut each demonstration into **core skills** (one arm, one object, one skill, including the motion that leads to
-it) and split each skill into **phases with an executor**, so that
+## What this is for
 
-- the VLA is trained only on the contact-rich parts (grasp-lift, place-release, push / open / press ...), each starting
-  from an *entry pose*;
-- the motion planner handles free travel, carrying a held object and retreat;
-- at inference a planner looks up skills in the library and composes them for a new long-horizon instruction.
+We want to cut each robot demonstration into short, reusable **skills**. A skill is one arm doing one action on one
+object, for example "pick up the mug" or "push the box". The skill also includes the free motion that leads to the
+action.
 
-Library code is in `src/entry_vla/perception/skill_decompose.py` (below: `sd.`). Function names are the stable
-reference; line numbers are as of commit e40ba22 (functions added later are named without lines).
+Each skill is then cut into **phases**, and each phase says **who controls the arm**:
 
-## Pipeline at a glance
+- **VLA** (the learned vision-language-action policy): only the parts where the gripper touches the object, such as
+  grasp and lift, lower and release, or push / open / press. Each VLA part starts from an **entry pose**: the pose
+  where control passes from the planner to the VLA.
+- **Motion planner**: moving with an empty gripper, carrying an object that is already held, and moving away after
+  the action.
+- **Nobody**: the arm stands still (waiting, holding, or resting at the end).
 
-| Stage | Model / signal | Input | Output | Entry point |
+The resulting library has two uses. During training, the VLA learns only from the VLA parts. At test time, a
+planner reads a new long instruction, picks matching skills from the library, and chains them.
+
+All main logic lives in `src/entry_vla/perception/skill_decompose.py`. Below, `sd.` means a function in that file.
+We name functions instead of line numbers, because line numbers change with every edit.
+
+## Overview
+
+The method has a preparation step and four stages. Stages 0, 1 and 3 ask a vision-language model (Qwen). Stage 2 uses
+no model: it reads what physically happened in the simulator.
+
+| Step | What it uses | Input | Output | Script to run |
 |---|---|---|---|---|
-| prep | URDF + joints + cameras | demo (RoboTwin HDF5 / DualRLBench episode) | tinted per-arm videos `arm_<arm>.mp4` (+ sidecar `.json`) | `scripts/robotwin/make_multiview_video.py --arm-masks`, `scripts/phase_split/make_rlbench_arm_videos.py --arm-masks` |
-| prep | simulator state | demo | physical signals (`states.npz` / `signals.npz`) | `scripts/robotwin/replay_object_states.py`, `scripts/phase_split/extract_rlbench_signals.py` |
-| 0 | Qwen, text only | instruction | ordered skill plan | `scripts/phase_split/skill_segment.py` |
-| 1 | Qwen, video | plan + `arm_left.mp4`, `arm_right.mp4` | per-arm skill times, merged + tiled skills | `scripts/phase_split/skill_segment.py` |
-| 2 | physical events | Stage 1 JSON + physical signals | grounded skills, phases with executor and poses, arm timelines | `scripts/phase_split/skill_refine.py` |
-| 3 | Qwen, video | grounded skills + `arm_<arm>.mp4` | per-skill verdict, final label | `scripts/phase_split/skill_refine.py --verify` |
-| QA | Claude agents / humans | Stage 2-3 output | review pack images | `scripts/phase_split/skill_qa_pack.py` |
+| Prep A | robot model (URDF), joint angles, camera poses | one demonstration | one video per arm, with the two arms coloured differently | `scripts/robotwin/make_multiview_video.py --arm-masks` (RoboTwin), `scripts/phase_split/make_rlbench_arm_videos.py --arm-masks` (DualRLBench) |
+| Prep B | simulator state | one demonstration | contacts, object poses, gripper opening per frame | `scripts/robotwin/replay_object_states.py` (RoboTwin), `scripts/phase_split/extract_rlbench_signals.py` (DualRLBench) |
+| Stage 0 | Qwen, text only | the task instruction | an ordered list of skills (the plan) | `scripts/phase_split/skill_segment.py` |
+| Stage 1 | Qwen, video | the plan + the two arm videos | a rough start and end time for each skill, and which arm does it | `scripts/phase_split/skill_segment.py` |
+| Stage 2 | simulator signals | Stage 1 result + Prep B signals | exact skill boundaries, phases, who controls each phase, poses | `scripts/phase_split/skill_refine.py` |
+| Stage 3 | Qwen, video | Stage 2 skills + the arm videos | a yes / no check of each skill and a final label | `scripts/phase_split/skill_refine.py --verify` |
+| Review | Claude agents or people | Stage 2 and 3 output | pictures for checking by eye | `scripts/phase_split/skill_qa_pack.py` |
 
-Runner for all stages: `scripts/phase_split/run_skill_library.sh robotwin|rlbench <tasks>`. Config:
-`configs/skill_library.yaml` (backend options from `configs/video_segment.yaml`, Stage 2 event parameters from
-`configs/event_segment.yaml`, tint settings from `configs/arm_masks.yaml`). Tests: `tests/test_skill_decompose.py`.
+- **One command for all steps:** `scripts/phase_split/run_skill_library.sh robotwin|rlbench <tasks>`.
+- **Settings:** `configs/skill_library.yaml`. Model server settings are in `configs/video_segment.yaml`, contact and
+  grasp detection in `configs/event_segment.yaml`, and arm colours in `configs/arm_masks.yaml`.
+- **Tests:** `tests/test_skill_decompose.py`.
 
-Output locations (server, `data/entry_process/`), example hanging_mug episode 0:
+Where the files are written (on the server, under `data/entry_process/`), using hanging_mug episode 0 as the example:
 
 | What | Path |
 |---|---|
-| Stage 1 input videos | `robotwin_views_masked/hanging_mug/episode_0000000/arm_left.mp4`, `arm_right.mp4` (DualRLBench: `rlbench_views_masked/<task>/episode0/`) |
-| Physical signals | `robotwin_states/hanging_mug/episode_0000000/` (DualRLBench: `rlbench_signals/<task>/episode0/`) |
-| Stages 0 + 1 | `skill_coarse/hanging_mug/episode_0000000/qwen38_skill_v1.json` |
-| Stages 2 + 3 | `skill_library/hanging_mug/episode_0000000/qwen38_skill_v1/` (`skill_library.json`, `verification.json`, `skill_clips/`, `contact_sheet.png`, `timeline.png`) |
-| Review pack | `skill_qa/hanging_mug/` |
+| Arm videos (Stage 1 input) | `robotwin_views_masked/hanging_mug/episode_0000000/arm_left.mp4`, `arm_right.mp4` (DualRLBench: `rlbench_views_masked/<task>/episode0/`) |
+| Simulator signals | `robotwin_states/hanging_mug/episode_0000000/` (DualRLBench: `rlbench_signals/<task>/episode0/`) |
+| Stages 0 and 1 | `skill_coarse/hanging_mug/episode_0000000/qwen38_skill_v1.json` |
+| Stages 2 and 3 | `skill_library/hanging_mug/episode_0000000/qwen38_skill_v1/`: `skill_library.json`, `verification.json`, `skill_clips/`, `contact_sheet.png`, `timeline.png` |
+| Review pictures | `skill_qa/hanging_mug/` |
 
-## Preparation: tinted per-arm videos
+## Preparation A: one coloured video per arm
 
-**Input.** RoboTwin: demo HDF5 (`vision/cam_*` RGB + per-frame K and OpenGL extrinsics, `state/<arm>_arm_joint_states`,
-`state/<arm>_ee_joint_states`), the fr3-duo URDF and its `robot_pose`. DualRLBench: episode folder (`front_rgb`,
-`wrist_<arm>_rgb`) plus `kinematics.npz` from `scripts/phase_split/export_rlbench_kinematics.py` (joints, fingers, K,
-T_WC, optional depth) and `duo_layout.json` (rail pose).
+**Why.** The two arms look the same. Without help, the video model often mixes them up. We therefore paint each arm in
+its own see-through colour: **left arm magenta, right arm yellow**. The hand, fingers and wrist camera are not
+painted, so the model can still see the grasp clearly.
 
-**Output.** Per arm, `arm_<arm>.mp4`: fixed view (HEAD / FRONT) | that arm's WRIST camera, both arms tinted (left
-magenta, right yellow; hand / fingers / wrist camera untinted), plus `arm_<arm>.json` whose `camera_context` tells the
-model which colour is the annotated arm. Also `wrist_<arm>.mp4` (wrist only).
+**Input.**
+- RoboTwin: the demonstration file (HDF5) with camera images, camera intrinsics and poses for every frame, arm joint
+  angles and finger joint angles; the robot model file (fr3-duo URDF) and the robot base pose.
+- DualRLBench: the episode folder (front camera and the two wrist cameras), plus `kinematics.npz` written by
+  `scripts/phase_split/export_rlbench_kinematics.py` (joint angles, finger values, camera intrinsics and poses, and depth
+  if present), plus `duo_layout.json` (where the arms' rail sits).
+
+**Output.** For each arm, a video `arm_<arm>.mp4`. Each frame puts the fixed camera (HEAD or FRONT) next to **that
+arm's own wrist camera**. A small file `arm_<arm>.json` sits next to the video. Its `camera_context` text tells the
+model which colour is the arm being asked about. We also write `wrist_<arm>.mp4` (wrist camera only).
+
+**How.** From the joint angles we compute where every arm link is (forward kinematics). We then project the link
+shapes into the camera image and fill them with colour, drawing far parts first and near parts last. When depth is
+available, parts hidden behind objects are not painted.
 
 **Code.**
-- URDF kinematics and geometry: `src/entry_vla/geometry/urdf.py` (`Urdf.fk`, `Urdf.geometry`, `load_geometry`).
-- Mask rendering (painter's algorithm, untinted occluders): `src/entry_vla/perception/arm_masks.py` `ArmMaskRenderer.render`
-  (line 34); blend and outline: `overlay` (104); config-driven wrapper, joint mapping, TCP check: `ArmTint` (149).
-- RoboTwin adapter: `scripts/robotwin/make_multiview_video.py` `robotwin_tint` (66); camera text: `arm_context` (47),
-  `tint_text` (41).
-- DualRLBench adapter: `scripts/phase_split/make_rlbench_arm_videos.py` `rlbench_tint` (52).
+- Robot model, link poses and link shapes: `src/entry_vla/geometry/urdf.py` (`Urdf.fk`, `Urdf.geometry`,
+  `load_geometry`).
+- Drawing the masks: `src/entry_vla/perception/arm_masks.py`, `ArmMaskRenderer.render`. Blending the colour into the
+  image: `overlay`. Reading settings, mapping joints, and checking that the computed gripper position matches the
+  recorded one: `ArmTint`.
+- RoboTwin version: `scripts/robotwin/make_multiview_video.py`, `robotwin_tint`. Camera text: `arm_context`,
+  `tint_text`.
+- DualRLBench version: `scripts/phase_split/make_rlbench_arm_videos.py`, `rlbench_tint`.
 
-## Stage 0: skill plan (language model, text only)
+## Stage 0: make a plan from the instruction (text only)
 
-**Input.** The task instruction (RoboTwin: first `seen` entry of `instruction/<episode>.json`; DualRLBench: first entry
-of `signals.json` `instructions`).
+**Input.** The task instruction. RoboTwin: the first `seen` entry of `instruction/<episode>.json`. DualRLBench: the
+first entry of `instructions` in `signals.json`.
 
-**Output.** `plan.skills` in the Stage 1 JSON: an ordered list of
-`{id, skill, kind, arm (left | right | any), object, target, vla_instruction}`.
+**Output.** `plan.skills` in the Stage 1 file: an ordered list of skills. Each entry has an id, the skill name, its
+type, the arm, the object, the target, and a short instruction for the VLA.
 
-**Method.** The model picks skills from a fixed vocabulary; each skill's kind decides its physical event and phase
-template:
+**How.** The model may only use skill names from a fixed list. Each skill name belongs to a **type**. The type decides
+two things: which physical evidence Stage 2 looks for, and which phases the skill gets.
 
-| kind | skills | phase template (executor) |
+| Type | Skill names | Phases (who controls them) |
 |---|---|---|
-| grasp | pick_up | travel (motion planner) -> grasp (VLA: final approach, close, lift) |
-| place | place, hang, insert, stack | carry (motion planner, holding) -> place (VLA: lower, release) -> retreat (motion planner) |
-| contact | push, pull, press, open, close, rotate, slide, wipe, flip | travel (motion planner) -> manipulate (VLA) -> retreat (motion planner) |
-| handover | handover (both arms) | giver: place template (release into the other hand); receiver: grasp template |
-| held | a contact skill on an object already in the gripper (tool use) | carry (motion planner) -> manipulate (VLA) -> carry |
+| grasp | pick_up | move to the object (planner) → grasp: last approach, close, lift (VLA) |
+| place | place, hang, insert, stack | carry the object (planner) → place: lower, release (VLA) → move away (planner) |
+| contact | push, pull, press, open, close, rotate, slide, wipe, flip | move to the object (planner) → act on it (VLA) → move away (planner) |
+| handover | handover (needs both arms) | giving arm: like place (release into the other hand); taking arm: like grasp |
+| held | a contact skill done with an object already in the hand, i.e. tool use | carry (planner) → act with the tool (VLA) → carry (planner) |
 
-`arm` is `left` / `right` only when the instruction names the arm, `both` when the step needs both arms on the same
-object at once (lift a pot by its two handles, carry a tray), else `any`. Passing an object between the arms is a
-`handover` skill (always `both`). A place without an earlier pick_up (or handover) of the same object gets one
-inserted. Opening / closing a lid or door is one skill even when the gripper grasps a handle.
+Rules for the arm field:
+- `left` or `right` only when the instruction names the arm.
+- `both` when the step needs both arms on the same object at the same time, such as lifting a pot by its two handles.
+- `any` otherwise.
 
-**Code** (`sd.`).
-- Vocabulary and executors: `SKILLS` (35), `EXECUTOR` (58).
-- Prompt: `PLAN_PROMPT` (64).
-- Model call with retries: `plan_skills` (129).
-- Validation, inserted pick_ups, arm inheritance, ids: `validate_plan` (89).
-- CLI: `scripts/phase_split/skill_segment.py` `main` (31); `--plan-only` stops here.
-
-## Stage 1: per-arm skill segmentation (video-language model)
-
-**Input.** The plan, and per arm its tinted video `arm_<arm>.mp4` with the `camera_context` from its sidecar. Frames
-are sampled at 3 fps (at most 64, longer side 960 px), each preceded by its real timestamp.
-
-**Output.** In `skill_coarse/<task>/<episode>/qwen38_skill_v1.json`:
-- `per_arm.<arm>`: the model's timeline; per plan skill `performed`, `start_time` / `end_time` (+ nearest frames),
-  `evidence`; `unplanned`; raw answers in `metadata.attempts`.
-- `skills`: the plan skills with `claims` (per arm), `stage1_arm`, `stage1_arm_source`, and the tiled
-  `stage1_start_frame` / `stage1_end_frame`.
-
-**Method.**
-- One query per arm. The model writes a timeline, then says for every plan skill whether *this* arm performs it and
-  when. A skill starts when the arm starts moving toward the object; pick_up ends when the object is lifted; place ends
-  after release and moving away.
-- Arm assignment: the only arm that claims the skill, even against the instruction (generated instructions often name
-  the wrong arm); the instruction's arm when both or neither claim it; else open (Stage 2 decides). A `both` skill
-  (and a handover) becomes one record per arm, ids `S2.left` / `S2.right`, with `parent` = `S2` and `dual` = true.
-- Tiling: each arm's skills cover its timeline in plan order. Inner boundaries are midpoints between consecutive
-  answers, interpolated when missing, then made non-decreasing.
+Other rules:
+- Passing an object from one arm to the other is always a `handover` skill, done by both arms.
+- If a place step has no earlier pick-up (or handover) of the same object, a pick-up is added before it.
+- Opening or closing a lid or door counts as one skill, even when the gripper grasps a handle to do it.
 
 **Code** (`sd.`).
-- Prompt: `SEGMENT_PROMPT` (155), plan rendering `plan_text` (185).
-- Model call: `segment_arm` (229); answer validation: `validate_arm_answer` (194).
-- Arm assignment, dual expansion and tiling: `merge_arms`, `tile` (264).
+- List of skill names and who controls each phase: `SKILLS`, `EXECUTOR`.
+- The question sent to the model: `PLAN_PROMPT`.
+- Calling the model, with retries: `plan_skills`.
+- Checking the answer, adding missing pick-ups, giving ids: `validate_plan`. Setting the type `held` for tool use:
+  `assign_kinds`.
+- Command line: `scripts/phase_split/skill_segment.py`, `main`. The flag `--plan-only` stops after this stage.
 
-## Stage 2: grounding and phases (physical events)
+## Stage 1: rough timing per arm (video model)
 
-**Input.** The Stage 1 JSON and the physical signals:
-- RoboTwin: replay of the stored joint path (`replay_object_states.py`): PhysX contacts, actor poses (incl. the links
-  of articulated objects: pot, laptop lid, microwave door, switch lever), finger joints, commanded gripper,
-  gripper / object geometry, sim time. Candidate objects move > 1 cm or turn > 10 deg; if nothing moves, all
-  non-support objects. Grasps are also detected on the gripper command (wide objects barely change the measured
-  opening). An arm that never touches an object but comes within 6 mm gets proximity contact (RoboTwin "press" tasks
-  succeed by proximity).
-- DualRLBench: `extract_rlbench_signals.py`: object point-cloud centroids from RGB-D + masks, hand-object distance,
-  finger touch-force contact, aperture.
+**Input.** The plan from Stage 0, and for each arm its coloured video and camera text. We send 3 frames per second (at
+most 64 frames, longer side 960 px), each labelled with its real time.
 
-**Output.** `skill_library.json` (one record per skill, see the last section), `timeline.png`, `contact_sheet.png`,
-`skill_clips/<id>_<skill>.mp4` (phase and executor written on every frame).
+**Output.** The file `skill_coarse/<task>/<episode>/qwen38_skill_v1.json`, which contains:
+- `per_arm.<arm>`: the model's answer for that arm. For every plan skill it says whether this arm did it, with start
+  and end time and the visual reason. Actions the plan does not mention are listed under `unplanned`. Raw answers are
+  kept in `metadata.attempts`.
+- `skills`: the plan skills with the arm chosen and a rough start and end frame.
 
-**Method.**
-1. **Physical events.** The event labeller (docs/event_base_segment.md) labels each arm's frames: approach / grasp /
-   lift / transport / place / release / retreat / push / touch. Each interaction (one object) yields a `contact` event
-   (whole interaction), plus a `grasp` event (grasp .. end of lift) and a `place` event (place .. release) when the
-   gripper closed on the object.
-2. **Grounding.** Records are grouped into units (`skill_units`), matched by a dynamic program in plan order that
-   keeps each arm's events ordered and non-overlapping (single-arm units on different arms may run at the same time):
-   - `pickplace`: a pick_up and its following place of the same object, matched to ONE grasp interaction;
-   - `dual` / `dual_pickplace`: a `both` skill takes one event per arm on the same object, starting within 2 s of
-     each other or overlapping (a dual pick + place takes one grasp interaction per arm);
-   - `handover`: the giver's place event and the receiver's grasp event on the same object (either arm can give);
-   - `single`: any event of the skill's kind.
-   Cost: distance to the Stage 1 interval, arm terms, an object term, a penalty for 1-2 frame events. Unmatched
-   records keep status `no_physical_event`.
-   **Physical dual detection** (`promote_dual`): a single-arm skill whose event overlaps an unused event of the same
-   kind on the other arm, on the same object, becomes a dual skill (partner record with status `physical_partner`,
-   `dual_source` = physical): e.g. a joint lift that the plan gave to one arm.
-   **Physical handovers** (`detect_handovers`): one arm's release (place event) while the other arm has closed on the
-   same object, the giver having held it alone first and the receiver keeping it after the release. These events are
-   reserved for handover skills (no pick_up / place may take them); handovers the plan lacks are added as dual skills
-   `H1`, `H2`, ... (`dual_source` = physical). The giver's VLA phase starts when the receiver starts closing (the wait
-   before is a hold); the receiver's ends at the giver's release.
-   **Held (tool-use) skills**: a contact skill on an object an earlier pick_up still holds (`assign_kinds`: beat with
-   a hammer, stamp a seal, shake a bottle) has kind `held` and grounds on the stretch between lift and release,
-   narrowed to the held object's contact with a target when observed; rotate / flip need measured object rotation. A
-   pick_up, its held skills and its place stay one unit (one interaction).
-   **Second pass**: records the ordered pass left out take unused, non-overlapping events of their kind with a cost
-   without Stage 1 times (demos may do steps in another order than the instruction); flagged `out_of_plan_order`.
-3. **Re-tiling.** Each arm's grounded skills are cut at physical boundaries: pick_up -> place of the same object right
-   after the lift; otherwise after the retreat. First skill from frame 0, last to the last frame.
-4. **Phases.** From the kind's template:
-   - VLA entry: the last pause (speed < 2 cm/s) in the 0.3-2.5 s before the event, after the arm moved within the skill
-     and within 15 cm of the event position (planners stop at the pre-grasp / pre-place pose). Without one: the
-     earlier of the final slowdown start and 0.75 s before the event. Grasp / contact entries stay before the last
-     frame >= 3 cm from the object; contact entries also before a gripper closing still running at the entry.
-     The rule used is stored in `entry_rule`.
-   - VLA end: pick_up until the gripper rose 4 cm; place includes the finger opening; contact at the end of contact.
-   - Still runs (>= 0.4 s below 2 cm/s) inside motion-planner phases become `wait` / `hold` / `rest` (executor none).
-   - A remainder <= 0.75 s at the episode end in which the arm moves < 3 cm is folded into the VLA phase and flagged
-     `ends_at_episode_end`. A place still holding at that point is flagged `incomplete`.
-   - Every phase stores start / end TCP pose (world, quaternion wxyz) and `holding_start` / `holding_end`. The
-     motion-planner goal is the phase's end pose; the VLA entry pose is the start of the VLA phase.
-5. **Arm timelines.** Every frame of both arms: skill phases, else `idle` (still) or `reposition` (moving without an
-   object interaction).
-6. **Single vs dual-arm phases** (`coordination`). Per frame, an arm is *active* when it is in contact with or holds an
-   object. Labels: `single` (only this arm active), `dual_same_object` (both arms on the same object: joint lift /
-   carry, the handover moment), `dual_parallel` (both arms on different objects at once), `none`. Every phase and
-   timeline segment gets its majority `coordination` and `dual_fraction`; each skill its VLA phase's coordination;
-   the episode gets `coordination_segments` (runs of single_left / single_right / dual_same_object / dual_parallel).
-   `bimanual_skills` lists every dual skill once: members, roles (handover giver / receiver), entry pose per arm,
-   frames, coordination, and a group label (accepted only if every member is).
+**How.**
+- **One question per arm.** The model first describes what this arm does over time. It then says, for every plan
+  skill, whether this arm does it and when. A skill starts when the arm starts moving toward the object. A pick-up ends
+  when the object is lifted. A place ends after the release and the move away.
+- **Choosing the arm.**
+  - If only one arm says it did the skill, that arm gets it, even when the instruction names the other arm. Generated
+    instructions often name the wrong arm.
+  - If both arms or neither say so, we use the arm named in the instruction.
+  - If the instruction names no arm either, Stage 2 decides.
+- **Two-arm skills.** A `both` skill or a handover becomes one record per arm, for example `S2.left` and `S2.right`.
+  Both records point back to `S2` (field `parent`) and are marked `dual`.
+- **No gaps.** For each arm, the skills must cover the whole video in plan order. A boundary between two skills is put
+  halfway between the model's end of one skill and its start of the next. Missing times are filled in, and boundaries
+  are kept in time order.
+
+**Code** (`sd.`).
+- The question sent to the model: `SEGMENT_PROMPT`. Writing the plan into the question: `plan_text`.
+- Calling the model: `segment_arm`. Checking its answer: `validate_arm_answer`.
+- Choosing the arm, splitting two-arm skills, covering the video without gaps: `merge_arms`, `tile`.
+
+## Stage 2: exact boundaries and phases (simulator signals, no model)
+
+The video model's times are rough and sometimes wrong. Stage 2 fixes them using what physically happened in the
+simulator: when the fingers touched an object, closed on it, lifted it and let go.
+
+**Input.** The Stage 1 file and the simulator signals.
+- **RoboTwin.** We replay the recorded joint motion in the simulator and record, for every frame:
+  - contacts between gripper and objects;
+  - object poses, including moving parts of objects such as the pot, laptop lid, microwave door and switch lever;
+  - finger joint values and the commanded gripper value;
+  - object shapes and the time.
+
+  Rules for what counts:
+  - An object is a candidate if it moves more than 1 cm or turns more than 10°. If no object moves, every object
+    except the table is a candidate.
+  - Grasps are also read from the gripper command. Wide objects (bottles, bread) barely change the measured finger
+    opening.
+  - If an arm never touches an object but comes within 6 mm of it, we count that as a touch. Some RoboTwin "press"
+    tasks succeed without real contact.
+- **DualRLBench.** `extract_rlbench_signals.py` gives each object's centre (from depth and object masks), the
+  hand-to-object distance, finger contact force and finger opening.
+
+**Output.**
+- `skill_library.json`: one record per skill (see the last section).
+- `timeline.png`: a picture of the result (see "How to read timeline.png").
+- `contact_sheet.png`: one row of frames per skill.
+- `skill_clips/<id>_<skill>.mp4`: one clip per skill, with the phase and its controller written on every frame.
+
+**How.**
+
+1. **Find physical events.** A labeller (see `docs/event_base_segment.md`) marks each arm's frames as approach, grasp,
+   lift, carry, place, release, move away, push or touch. Each time an arm handles one object, we create:
+   - a **contact** event covering the whole time the arm handles it;
+   - if the gripper closed on the object, also a **grasp** event (from closing until the lift ends) and a **place**
+     event (from lowering until release).
+
+2. **Match plan skills to events.**
+   - **Groups.** Some skills must be matched together:
+     - **pick-and-place**: a pick-up and the place of the same object that follows it share one grasp event;
+     - **two-arm skill**: needs one event per arm on the same object, starting within 2 s of each other or overlapping;
+     - **handover**: needs the giving arm's place event and the taking arm's grasp event on the same object;
+     - **single**: any one event of the skill's type.
+   - **Search.** We search for the lowest-cost matching (dynamic programming). The search keeps the plan order and
+     never lets one arm's events overlap. Skills on different arms may happen at the same time.
+   - **Cost.** The cost grows with:
+     - the distance from Stage 1's rough time;
+     - using an arm that Stage 1 or the instruction did not choose;
+     - the wrong object;
+     - events only 1–2 frames long.
+   - **No match.** A skill with no matching event keeps the status `no_physical_event`.
+   - **Two-arm skills the plan missed** (`sd.promote_dual`). The plan may give a skill to one arm while the other arm
+     also handles the same object at the same time, as in a joint lift. Such a skill becomes a two-arm skill. The extra
+     record has status `physical_partner` and `dual_source` = physical.
+   - **Handovers found from physics** (`sd.detect_handovers`). We call it a handover when all of these hold:
+     - one arm releases an object while the other arm has already closed on it;
+     - the giving arm held it alone before;
+     - the taking arm keeps it after the release.
+
+     Handover events are kept for handover skills only. A handover that the plan lacks is added as a new two-arm skill
+     `H1`, `H2`, …. Timing:
+     - for the giving arm, the VLA phase starts when the other arm starts to close (before that it is just holding);
+     - for the taking arm, the VLA phase ends when the giving arm lets go.
+   - **Tool use** (type `held`). Examples are hitting with a hammer, stamping with a seal or shaking a bottle. The
+     skill is matched to the time between lifting and releasing the tool. When the tool touches a target, it is
+     narrowed to that contact. Rotate and flip also need the object to really turn. The pick-up, its tool-use skills
+     and its place stay one group.
+   - **Steps done out of order.** Demonstrations sometimes do steps in a different order than the instruction. Skills
+     that the ordered search could not match get a second chance. This second pass ignores Stage 1's times and takes
+     free events of the right type. Such skills are marked `out_of_plan_order`.
+
+3. **Set skill boundaries.** For each arm, a pick-up followed by a place of the same object is cut right after the
+   lift. Other skills end after the arm moves away. The first skill starts at frame 0 and the last one ends at the last
+   frame.
+
+4. **Cut each skill into phases**, following the table in Stage 0.
+   - **Where the VLA starts (entry pose).** Motion planners usually stop briefly at a "ready" pose just before
+     grasping or placing. We use this stop.
+     - **Pause rule.** The entry is the last pause (speed below 2 cm/s) found 0.3–2.5 s before the event. The arm must
+       have moved before the pause, and the pause must be within 15 cm of where the event happens.
+     - **Fallback rule.** If there is no such pause, the entry is the earlier of two times: when the arm starts its
+       final slow-down, and 0.75 s before the event.
+     - **Grasp and contact.** The entry must also come before the gripper gets closer than 3 cm to the object. For a
+       contact skill, it must also come before any gripper closing that is under way.
+     - The rule used is saved in `entry_rule`.
+   - **Where the VLA ends.**
+     - pick-up: when the gripper has risen 4 cm;
+     - place: after the fingers have opened;
+     - contact: when contact ends.
+   - **Standing still.** If the arm stays still (below 2 cm/s) for at least 0.4 s inside a planner phase, that time
+     becomes `wait` (empty gripper), `hold` (object in hand) or `rest` (until the end). Nobody controls these.
+   - **End of the episode.** A last piece of at most 0.75 s, in which the arm moves less than 3 cm, is added to the VLA
+     phase and marked `ends_at_episode_end`. If the gripper still holds the object at that point, the place is marked
+     `incomplete`.
+   - **Poses.** Every phase stores:
+     - the gripper tip pose at its start and end (world frame, quaternion order w, x, y, z);
+     - whether an object is held at its start and end.
+
+     The planner's goal is the phase's end pose. The VLA entry pose is the start of the VLA phase.
+
+5. **Fill every frame of both arms.** Frames outside any skill are `idle` (arm still) or `reposition` (arm moving
+   without handling an object).
+
+6. **One arm or two arms.** In a frame, an arm is *busy* when it touches or holds an object. Each frame gets one label:
+
+   | Label | Meaning |
+   |---|---|
+   | `single` | only this arm is busy |
+   | `dual_same_object` | both arms are on the same object, e.g. a joint lift or carry, or the moment of a handover |
+   | `dual_parallel` | both arms are busy at once, on different objects |
+   | `none` | no arm is busy |
+
+   What gets these labels:
+   - every phase gets the most common label in it and the share of two-arm frames;
+   - every skill gets the label of its VLA phase;
+   - the episode gets a list of stretches, under `coordination_segments`.
+
+   `bimanual_skills` lists each two-arm skill once. It gives:
+   - the arms taking part and their roles (giver or taker for a handover);
+   - each arm's entry pose and the frames;
+   - the coordination label;
+   - one label for the group, which is `accepted` only if both arms' records are.
 
 **Code.**
-- Signal loading: `scripts/phase_split/event_phase_split.py` `signals_from_states` (86), `signals_from_cache` (137).
-- Event labelling: `src/entry_vla/perception/event_segment.py` `label_arm_multi` (354), `_object_interactions` (253),
-  `gripper_events` (140); skill object -> actor: `match_object` (579).
-- Events per interaction: `sd.physical_events` (331).
-- Grounding: `sd.skill_units`, `sd.match_skills`, cost `sd._cost`; physical dual detection `sd.promote_dual`.
-- Single vs dual-arm labels: `sd.coordination`; bimanual groups at the end of `sd.refine_skills`.
-- Re-tiling, lift end, phases, poses, flags: `sd.refine_skills` (624).
-- Entry pose: `sd.choose_entry` (492), speed `sd.tcp_speed` (482).
-- Phase template and episode-end folding: `sd.skill_phases` (560); still holds `sd._split_still` (535).
-- Arm timelines: `sd.arm_timeline` (600).
-- CLI, outputs and media: `scripts/phase_split/skill_refine.py` `main` (141), `write_clips` (48),
-  `contact_sheet` (74), `timeline` (111).
+- Loading the signals: `scripts/phase_split/event_phase_split.py`, `signals_from_states` (RoboTwin),
+  `signals_from_cache` (DualRLBench).
+- Labelling frames and finding contacts: `src/entry_vla/perception/event_segment.py`, `label_arm_multi`,
+  `_object_interactions`, `gripper_events`. Matching the plan's object name to a simulator object: `match_object`.
+- Building events: `sd.physical_events`.
+- Matching skills to events: `sd.skill_units`, `sd.match_skills`, cost `sd._cost`. Two-arm skills the plan missed:
+  `sd.promote_dual`. Handovers: `sd.detect_handovers`.
+- One arm or two arms: `sd.coordination`. Two-arm groups: the end of `sd.refine_skills`.
+- Boundaries, lift end, phases, poses, flags: `sd.refine_skills`.
+- Entry pose: `sd.choose_entry`. Gripper speed: `sd.tcp_speed`.
+- Phase layout and end-of-episode rule: `sd.skill_phases`. Standing still: `sd._split_still`.
+- Labels for every frame: `sd.arm_timeline`.
+- Command line, files and pictures: `scripts/phase_split/skill_refine.py`, `main`, `write_clips`, `contact_sheet`,
+  `timeline`.
 
-## Stage 3: check (video-language model)
+## Stage 3: check each skill (video model)
 
-**Input.** Each grounded skill's arm, skill, object and whole tile, and the same tinted per-arm videos and camera
-contexts as Stage 1.
+**Input.** For each matched skill: its arm, skill name, object and time span, plus the same coloured arm videos and
+camera text as Stage 1.
 
-**Output.** `verification.json` (every question and raw answer) and, per skill in `skill_library.json`: `stage3`
-(`status`, `controls_accepted`, `describe`, `describe_supports`), `stage3_support` (claim | describe | none) and the
-final `label`.
+**Output.** `verification.json` holds every question and raw answer. For each skill, `skill_library.json` also stores:
+- `stage3`: the check result;
+- `stage3_support`: what supported the skill, one of `claim`, `describe` or `none`;
+- `label`: the final label.
 
-**Method.**
-- Questions on the skill's clip (padded 0.25 s, at most 16 frames): a free description of this arm and of the other
-  arm; the claim "The arm carrying the WRIST camera <verb> the <object>." (yes / no / unclear); false-claim controls
-  (the contrasting action, and the same claim on the other arm's video when that arm is free).
-- Support: `claim` = claim yes and no control yes; `describe` = the model's own description of this arm names the
-  skill or an equivalent verb (e.g. push for close) with no control accepted.
-- Label: `accepted` = grounded + supported + event confidence >= 0.8 + not `incomplete`; `needs_review` = grounded
-  otherwise; `no_physical_event` = Stage 1 only.
+**How.**
+- **The clip.** The model sees the skill's clip, extended by 0.25 s on each side, at most 16 frames.
+- **Three questions.**
+  1. Describe what this arm does, and what the other arm does.
+  2. Answer yes / no / unclear to a statement such as "The arm carrying the WRIST camera picks up the mug."
+  3. Answer the same kind of question for things that should be false: the opposite action, or the same statement
+     about the other arm when that arm is free. These catch a model that says "yes" to everything.
+- **Support.**
+  - `claim`: the model says yes to the statement and no to every false statement.
+  - `describe`: the model's own description of this arm names the skill or a word with the same meaning (for example,
+    "push" for "close"), and it rejects every false statement.
+- **Final label.**
+  - `accepted`: matched to a physical event, supported, event confidence at least 0.8, and not `incomplete`.
+  - `needs_review`: matched to a physical event, but not all of the above.
+  - `no_physical_event`: only Stage 1 found it.
 
 **Code.**
-- Questions and verdicts: `src/entry_vla/perception/segment_verify.py` `verify_items` (132), prompts
-  `DESCRIBE_ARM_PROMPT` (60) and `CLAIM_PROMPT` (52), claim text `claim_text` (70).
-- Equivalent verbs: `sd.EQUIVALENT` (53).
-- Items, support and labels: `scripts/phase_split/skill_refine.py` `main` (141), the `if a.verify:` block and the
-  label loop after it.
+- Questions and answers: `src/entry_vla/perception/segment_verify.py`, `verify_items`. Question texts:
+  `DESCRIBE_ARM_PROMPT`, `CLAIM_PROMPT`. Statement text: `claim_text`.
+- Words with the same meaning: `sd.EQUIVALENT`.
+- Building the questions, deciding support and labels: `scripts/phase_split/skill_refine.py`, `main` (the
+  `if a.verify:` block and the label loop after it).
 
 ## How to read timeline.png
 
-`timeline.png` (written by `skill_refine.py` `timeline`) shows one episode on a frame axis: one panel per arm, left arm
-on top, right arm below. Each panel has two bands.
+`timeline.png` (drawn by `timeline` in `skill_refine.py`) shows one episode from left (first frame) to right (last
+frame). The left arm is in the top panel and the right arm in the bottom panel. Each panel has three rows.
 
-- **Top thin band: what physically happens** (Stage 2 event labeller, before any skill logic).
-  - Light grey: the gripper is not touching an object (idle, moving, approaching, retreating).
-  - Dark grey: the gripper interacts with an object (from first contact / grasp until release).
-- **Narrow strip under it: bimanual coordination** (drawn in both panels): purple = both arms on the same object
-  (joint lift, handover), green = both arms on different objects at the same time; empty = single-arm or idle.
-- **Lower tall band: the skill phases** (the final segmentation).
-  - Black vertical line + label (e.g. "S1 pick_up"): where a skill starts. A skill runs until the next line, or the end.
-  - Colours show the phase and who executes it:
+- **Top thin row: what physically happens**, straight from the simulator, before any skill logic.
+  - Light grey: the gripper does not touch an object (still, moving, approaching or moving away).
+  - Dark grey: the gripper handles an object, from first touch or grasp until release.
+- **Narrow strip below it: two-arm work**, drawn in both panels.
+  - Purple: both arms on the same object (joint lift, handover).
+  - Green: both arms busy with different objects at the same time.
+  - Empty: one arm or none.
+- **Tall bottom row: the skill phases**, which are the final result.
+  - A black vertical line with a label such as "S1 pick_up" marks where a skill starts. The skill lasts until the next
+    line or the end.
+  - The colour gives the phase and who controls it:
 
-| Colour | Phase | Executor |
+| Colour | Phase | Controlled by |
 |---|---|---|
-| light blue | travel (empty gripper to the object) | motion planner |
-| yellow | carry (moving with the object held) | motion planner |
-| steel blue | retreat (moving away after release / contact) | motion planner |
-| orange | grasp (final approach, close, lift) | VLA |
-| green | place (lower, release) | VLA |
-| red | manipulate (push / press / open / close ...) | VLA |
-| light grey | wait (still, empty gripper, before moving on) | none |
-| medium grey | hold (still, object held) | none |
-| almost white | rest (still until the episode ends) | none |
+| light blue | travel: empty gripper moves to the object | motion planner |
+| yellow | carry: moves with the object in hand | motion planner |
+| steel blue | retreat: moves away after release or contact | motion planner |
+| orange | grasp: last approach, close, lift | VLA |
+| green | place: lower, release | VLA |
+| red | manipulate: push, press, open, close, … | VLA |
+| light grey | wait: still, empty gripper | nobody |
+| medium grey | hold: still, object in hand | nobody |
+| almost white | rest: still until the episode ends | nobody |
 
-An arm without skills has no lower band; its idle / reposition frames are in `skill_library.json` `arm_timelines`.
+An arm with no skills has no bottom row. Its still and moving frames are listed in `arm_timelines` in
+`skill_library.json`.
 
-### Example: hanging_mug episode 0 (374 frames, 0.06 s per frame, about 22 s)
+### Example: hanging_mug, episode 0 (374 frames, 0.06 s per frame, about 22 s)
 
 ![hanging_mug timeline](figures/hanging_mug_ep0_timeline.png)
 
-Left arm (top panel): **S1 pick_up the mug, then S3 place it on the table.**
+**Left arm (top panel): S1 picks up the mug, then S3 puts it down on the table.**
 
-- travel 0-20: the arm moves to the pre-grasp pose (motion planner).
-- grasp 21-67: VLA from the pre-grasp pause; the top band turns dark grey at about frame 41, when the fingers
-  actually touch the mug, so the VLA starts about 1.2 s before contact.
-- S3 starts at 68, once the mug is 4 cm up: carry 68-97 (motion planner) to above the table.
-- place 98-135: VLA lowers and releases; the dark grey ends at about 128 (release), and the phase includes the
-  finger opening until 135.
-- retreat 136-177, then rest 178-373: the left arm is done and stays still.
+- Frames 0–20, travel: the arm moves to the ready pose above the mug (planner).
+- Frames 21–67, grasp: the VLA takes over at the pause in the ready pose. The top row turns dark grey at about frame
+  41, when the fingers touch the mug. So the VLA starts about 1.2 s before contact.
+- Frame 68: S3 starts, once the mug is 4 cm up. Frames 68–97, carry: the planner moves the mug above the table.
+- Frames 98–135, place: the VLA lowers and releases the mug. The dark grey ends at about frame 128 (release). The
+  phase also includes the fingers opening, until frame 135.
+- Frames 136–177, retreat. Frames 178–373, rest: the left arm is done and stays still.
 
-Right arm (bottom panel): **S4 pick_up the mug from the table, then S5 hang it on the rack.**
+**Right arm (bottom panel): S4 picks the mug up from the table, then S5 hangs it on the rack.**
 
-- wait 0-153: still while the left arm works.
-- travel 154-174, grasp 175-234: the second pick; contact (dark grey) starts at about 198.
-- S5 starts at 235: carry 235-259, a short hold 260-266 (arm still with the mug), carry 267-318 to the rack.
-- place 319-362: VLA hangs the mug; the dark grey ends at 362 (release); retreat 363-373 until the end.
+- Frames 0–153, wait: the right arm stays still while the left arm works.
+- Frames 154–174, travel. Frames 175–234, grasp: the second pick-up. Contact (dark grey) starts at about frame 198.
+- Frame 235: S5 starts. Frames 235–259, carry. Frames 260–266, a short hold (arm still with the mug in hand). Frames
+  267–318, carry to the rack.
+- Frames 319–362, place: the VLA hangs the mug. The dark grey ends at frame 362 (release). Frames 363–373, retreat
+  until the end.
 
-Not shown: the plan's S2 "rotate" (from the instruction) has no physical event, so it has no phases. The instruction
-said "left arm" for every step; the figure shows the second pick and the hang on the right arm, as in the video.
+**What the picture does not show.**
+- The plan's step S2 "rotate" came from the instruction. It has no physical event in this run, so it has no phases.
+  In later runs it is matched to measured rotation of the mug; a reviewer was unsure about this.
+- The instruction says "left arm" for every step. The picture puts the second pick-up and the hang on the right arm,
+  which is what the video shows.
 
-## Review pack (QA)
+## Review pictures
 
-**Input.** `skill_library.json` and the per-arm videos.
+**Input.** `skill_library.json` and the arm videos.
 
-**Output.** `skill_qa/<task>/`: `overview_<arm>.png` (16 frames per arm), `contact_sheet.png`, `boundaries.png`
-(frames b-6, b-3, b, b+3, b+6 at every phase start), `summary.json` (skills, phases, flags, arm timelines).
+**Output.** In `skill_qa/<task>/`:
+- `overview_<arm>.png`: 16 evenly spaced frames of each arm's video;
+- `contact_sheet.png`: one row of frames per skill;
+- `boundaries.png`: frames b−6, b−3, b, b+3 and b+6 around every phase start b;
+- `summary.json`: skills, phases, flags and per-frame labels.
 
-**Code.** `scripts/phase_split/skill_qa_pack.py` `main` (34).
+**Code.** `scripts/phase_split/skill_qa_pack.py`, `main`.
 
-## Library record (skill_library.json)
+## What a library record contains (skill_library.json)
 
-Top level: `instruction`, `plan`, `skills`, `arm_timelines`, `unexplained_events`, `physical_events`, `arm_colors`,
-`stage3` (summary), `executors`, `signals` (source metadata).
+**Top level.**
+- `instruction`, `plan`, `skills`;
+- `arm_timelines` (labels for every frame), `bimanual_skills`, `coordination_segments`;
+- `unexplained_events` (physical events no skill used), `physical_events`;
+- `arm_colors`, `stage3` (summary), `executors`, `signals` (where the signals came from).
 
-Per skill: `id`, `skill`, `kind`, `arm`, `object`, `object_actor`, `target`, `vla_instruction`, `status` (grounded |
-arm_corrected | arm_resolved | no_physical_event), `start_frame` / `end_frame` and times, `phases` [{`phase`,
-`executor`, start / end frame, time, TCP pose, `holding_start`, `holding_end`}], `entry` {frame, time, TCP},
-`entry_rule`, `ends_at_episode_end`, `incomplete`, `event` (the matched physical event), `claims` (Stage 1),
-`stage3`, `stage3_support`, `label`, `confidence`.
+**Per skill.**
+- **What:** `id`, `skill`, `kind` (type), `arm`, `object`, `object_actor` (simulator object), `target`,
+  `vla_instruction`.
+- **Status:** `status`, one of:
+  - `grounded`: matched to a physical event;
+  - `arm_corrected`: matched, with the arm changed from the instruction;
+  - `arm_resolved`: matched, with the arm chosen in Stage 2;
+  - `no_physical_event`: not matched.
+- **When:** `start_frame` / `end_frame` and times.
+- **Phases:** a list, each with the phase name, who controls it, start and end frame and time, gripper tip pose, and
+  `holding_start` / `holding_end`.
+- **Entry pose:** `entry` (frame, time, gripper tip pose) and `entry_rule`.
+- **Flags:** `ends_at_episode_end`, `incomplete`, `out_of_plan_order`.
+- **Two-arm fields:** `parent`, `dual`, `dual_source`, `role`, `coordination`.
+- **Evidence:** `event` (the matched physical event), `claims` (Stage 1 answers), `stage3`, `stage3_support`, `label`,
+  `confidence`.
 
-## Review (Claude agents, 2026-10-25, 13 episodes)
+## Review by Claude agents (2026-10-25, 13 episodes)
 
-Three review rounds by parallel Claude agents on the QA packs. Plans and arm assignments were correct in all 13 tasks
-(hanging_mug: the generated instruction names the wrong arm; Stage 2 moved the second pick and the hang to the right
-arm). Every `accepted` skill was confirmed correct by the reviewers; all `needs_review` skills are real skills (Stage 3
-false negatives). Fixes driven by the reviews: entry rule (pause / slowdown / standoff / closing), lift-based grasp
-end, still holds, episode-end folding, idle-arm timelines, describe support.
+Several Claude agents checked the review pictures in parallel, over three rounds.
+
+- **Plans and arms:** correct in all 13 tasks. In hanging_mug the generated instruction names the wrong arm; Stage 2
+  moved the second pick-up and the hang to the right arm.
+- **Labels:** the reviewers confirmed every `accepted` skill. All `needs_review` skills were real skills that Stage 3
+  failed to confirm.
+- **Changes made because of the reviews:**
+  - the entry rules (pause, slow-down, 3 cm distance, closing gripper);
+  - ending a grasp at a 4 cm lift;
+  - still holds;
+  - the end-of-episode rule;
+  - labels for frames where an arm has no skill;
+  - support from the model's own description.
 
 ## Limitations
 
-- The physical signals are simulator-privileged (replay contacts / RLBench masks): annotation tooling, not deployable.
-- One episode per task so far; no ground-truth skill boundaries, so accuracy is judged by review (QA packs).
-- A plan skill the demo never performs stays `no_physical_event`; a physical interaction the plan does not mention is
-  reported in `unexplained_events`, not added.
-- Stage 3 misses real skills often; treat `needs_review` as "probably fine, check by eye".
+- **Annotation only.** Stage 2 uses simulator-only information (contacts from replay, RLBench object masks). It is a
+  labelling tool and cannot run on the real robot.
+- **No ground truth.** So far there is one episode per task, and no hand-labelled skill boundaries. Accuracy is judged
+  by review only.
+- **Plan and demo disagree.** A plan skill that the demonstration never performs stays `no_physical_event`. A physical
+  action that the plan does not mention is listed in `unexplained_events`; it is not turned into a skill. The one
+  exception is handovers, which are added as `H1`, `H2`, ….
+- **Stage 3 is weak.** It often fails to confirm real skills. Read `needs_review` as "probably right, check by eye".
