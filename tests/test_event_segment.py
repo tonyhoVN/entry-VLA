@@ -293,3 +293,20 @@ def test_held_until_the_end_is_not_placed_and_lone_motion_is_move():
     other.contact, other.distance = np.zeros(T), np.full(T, 0.3)
     labs = {g["label"] for g in es.label_arm(other, None).segments}
     assert labs <= {"move", "idle"} and "move" in labs
+
+
+def test_size_tokens_rank_same_kind_objects():
+    import importlib.util
+    import os
+    p = os.path.join(os.path.dirname(__file__), "..", "scripts", "phase_split", "event_phase_split.py")
+    spec = importlib.util.spec_from_file_location("event_phase_split", p)
+    eps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eps)
+    cube = lambda h: np.array([[-h, -h, -h], [h, h, h]])  # noqa: E731
+    tok = {"block1": {"block"}, "block2": {"block"}, "block3": {"block"}, "bowl1": {"bowl"}, "bowl2": {"bowl"}}
+    eps.add_size_tokens(tok, {"block1": cube(0.03), "block2": cube(0.025), "block3": cube(0.02),
+                              "bowl1": cube(0.05), "bowl2": cube(0.0505)},
+                        {"block1": "box", "block2": "box", "block3": "box", "bowl1": "bowl", "bowl2": "bowl"})
+    assert es.match_object("large block", tok) == "block1" and es.match_object("medium block", tok) == "block2"
+    assert es.match_object("smallest block", tok) == "block3"
+    assert tok["bowl1"] == {"bowl"} and tok["bowl2"] == {"bowl"}  # equal sizes: no size words

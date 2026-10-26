@@ -25,8 +25,9 @@ refine:
   arm_cost: 60.0            # matching costs, frames (skill_decompose.match_skills)
   instructed_arm_cost: 60.0   # instructions may name the wrong arm: physics can override
   unclaimed_cost: 30.0
-  object_cost: 200.0         # > skip: a known wrong object is worse than leaving the skill to the second pass
+  object_cost: 200.0         # raised to > skip (max(skip_cost, T/2)): a wrong object is worse than the second pass
   short_cost: 30.0
+  target_cost: 60.0          # a place onto the table that ends on a rack / basket, or the reverse
   skip_cost: 150.0
 verify:                     # Stage 3 sees the whole skill (travel .. retreat), padded by pad_s
   pad_s: 0.25

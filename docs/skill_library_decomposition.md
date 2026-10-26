@@ -6,7 +6,7 @@ We want to cut each robot demonstration into short, reusable **skills**. A skill
 object, for example "pick up the mug" or "push the box". The skill also includes the free motion that leads to the
 action.
 
-Each skill is then cut into **phases**, and each phase says **who controls the arm**:
+Each skill is then cut into **phases**, and each phase says **which policy controls the arm**:
 
 - **VLA** (the learned vision-language-action policy): only the parts where the gripper touches the object, such as
   grasp and lift, lower and release, or push / open / press. Each VLA part starts from an **entry pose**: the pose
@@ -36,7 +36,10 @@ no model: it reads what physically happened in the simulator.
 | Stage 3 | Qwen, video | Stage 2 skills + the arm videos | a yes / no check of each skill and a final label | `scripts/phase_split/skill_refine.py --verify` |
 | Review | Claude agents or people | Stage 2 and 3 output | pictures for checking by eye | `scripts/phase_split/skill_qa_pack.py` |
 
-- **One command for all steps:** `scripts/phase_split/run_skill_library.sh robotwin|rlbench <tasks>`.
+- **One command for all steps:** `scripts/phase_split/run_skill_library.sh robotwin|rlbench <tasks>` (one episode,
+  `EP`). For many RoboTwin episodes: `scripts/phase_split/run_skill_library_batch.sh <tasks>` with `EPS=all`. It can
+  wait for a data collection to finish (`WAIT_LOG`), starts the model server, sends `JOBS` episodes to it at once,
+  skips finished episodes, and prints a label count per task (`scripts/phase_split/skill_library_summary.py`).
 - **Settings:** `configs/skill_library.yaml`. Model server settings are in `configs/video_segment.yaml`, contact and
   grasp detection in `configs/event_segment.yaml`, and arm colours in `configs/arm_masks.yaml`.
 - **Tests:** `tests/test_skill_decompose.py`.
@@ -110,6 +113,8 @@ Other rules:
 - Passing an object from one arm to the other is always a `handover` skill, done by both arms.
 - If a place step has no earlier pick-up (or handover) of the same object, a pick-up is added before it.
 - Opening or closing a lid or door counts as one skill, even when the gripper grasps a handle to do it.
+- Using a held object as a tool: the object is the tool and the target is what it acts on, for example press, object
+  "hammer", target "block".
 
 **Code** (`sd.`).
 - List of skill names and who controls each phase: `SKILLS`, `EXECUTOR`.
@@ -168,7 +173,10 @@ simulator: when the fingers touched an object, closed on it, lifted it and let g
   - Grasps are also read from the gripper command. Wide objects (bottles, bread) barely change the measured finger
     opening.
   - If an arm never touches an object but comes within 6 mm of it, we count that as a touch. Some RoboTwin "press"
-    tasks succeed without real contact.
+    tasks succeed without real contact. The same 6 mm rule holds between a held object and a target: the hammer
+    stops about 4 mm above the block.
+  - Objects of the same kind are told apart by size. For example, of three blocks the biggest also answers to "large",
+    the smallest to "small" and the other to "medium" (from each object's shape, when sizes differ by at least 10 %).
 - **DualRLBench.** `extract_rlbench_signals.py` gives each object's centre (from depth and object masks), the
   hand-to-object distance, finger contact force and finger opening.
 
@@ -198,7 +206,9 @@ simulator: when the fingers touched an object, closed on it, lifted it and let g
      - the distance from Stage 1's rough time;
      - using an arm that Stage 1 or the instruction did not choose;
      - the wrong object;
-     - events only 1–2 frames long.
+     - events only 1–2 frames long;
+     - a place that ends on the wrong kind of surface: "put it on the table" should end with the object only on the
+       table, and "hang it on the rack" should end with the object touching the rack.
    - **No match.** A skill with no matching event keeps the status `no_physical_event`.
    - **Two-arm skills the plan missed** (`sd.promote_dual`). The plan may give a skill to one arm while the other arm
      also handles the same object at the same time, as in a joint lift. Such a skill becomes a two-arm skill. The extra
@@ -216,6 +226,11 @@ simulator: when the fingers touched an object, closed on it, lifted it and let g
      skill is matched to the time between lifting and releasing the tool. When the tool touches a target, it is
      narrowed to that contact. Rotate and flip also need the object to really turn. The pick-up, its tool-use skills
      and its place stay one group.
+     - A strike moves down like a place, so the labeller may call it "place". If the tool touches no target before
+       that stretch, the contact is searched up to the end of the interaction. Such a late contact may be used by a
+       tool-use skill, but not by rotate / flip and not before a planned place (it would be the place itself).
+     - The plan may name the target instead of the tool ("beat the block with the hammer"). A contact skill whose
+       command names a held object after "with" is treated as tool use with that object (`sd.assign_kinds`).
    - **Steps done out of order.** Demonstrations sometimes do steps in a different order than the instruction. Skills
      that the ordered search could not match get a second chance. This second pass ignores Stage 1's times and takes
      free events of the right type. Such skills are marked `out_of_plan_order`.

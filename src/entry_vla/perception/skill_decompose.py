@@ -15,6 +15,7 @@ The result is one skill-library record per skill: arm, object, VLA instruction, 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -79,6 +80,7 @@ Rules:
 - Opening or closing a door, lid or drawer is one skill (open / close), even if the gripper grasps a handle.
 - "arm": "left" or "right" only when the instruction says which arm does the step; "both" when the step needs BOTH arms on the same object at the same time (lifting a pot by its two handles, carrying a large tray, holding a box while opening it); otherwise "any". Words such as "left shoe" or "tips aligned left" describe objects, not arms.
 - Passing an object from one arm to the other is a "handover" skill with "arm": "both", between the giving arm's pick_up and the receiving arm's place.
+- Using a held object as a tool (beat with a hammer, stamp with a seal): "object" is the TOOL in the hand, "target" is what the tool acts on, e.g. {{"skill": "press", "object": "hammer", "target": "block"}}.
 - Do not add skills for steps the instruction does not need, and do not add low-level motions (reach, retreat, open the gripper).
 - "vla_instruction": a short imperative command for this skill alone, e.g. "pick up the red block", "place the mug on the table".
 - Order the skills in the order they must happen. If two arms can work at the same time, list them in the order they start.
@@ -135,16 +137,37 @@ def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]
     return assign_kinds(fixed), [], warns
 
 
+_NOT_TOOL = {"the", "a", "an", "its", "it", "left", "right", "both", "arm", "arms", "hand", "hands", "gripper"}
+
+
+def _tool_in(phrase: str, held: List[str]) -> Optional[str]:
+    """The held object named after 'with' in a skill's command ('beat the block with the hammer' -> the held
+    'hammer with claw-shaped end'), else None. Arm words ('with the left arm') do not count."""
+    words = set(re.findall(r"[a-z]+", phrase.lower().split(" with ", 1)[1])) - _NOT_TOOL if " with " in phrase.lower() \
+        else set()
+    for o in reversed(held):
+        if words & (set(re.findall(r"[a-z]+", o)) - _NOT_TOOL):
+            return o
+    return None
+
+
 def assign_kinds(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Set each plan skill's kind (in place, plan order): the vocabulary kind, except a contact skill (push, press,
     flip, rotate ...) on an object that an earlier pick_up holds and nothing has put down yet: 'held' (tool use: beat
-    with a hammer, stamp with a seal, shake a bottle)."""
+    with a hammer, stamp with a seal, shake a bottle). A contact skill whose command names a held object after 'with'
+    ('beat the block with the hammer') is also 'held': its object becomes the tool and the old object its target."""
     holding: Dict[str, bool] = {}
     for s in skills:
         s["kind"] = SKILLS[s["skill"]]["kind"]
         o = s["object"].lower()
         if s["kind"] == "contact" and holding.get(o):
             s["kind"] = "held"
+        elif s["kind"] == "contact":
+            tool = _tool_in(s.get("vla_instruction") or "", [k for k, v in holding.items() if v])
+            if tool:
+                s["kind"], s["target"] = "held", s.get("target") or s["object"]
+                s["object"] = next(x["object"] for x in skills if x["object"].lower() == tool)
+                s["object_from"] = "tool named in vla_instruction"
         if s["kind"] == "grasp":
             holding[o] = True
         elif s["kind"] in ("place", "handover"):
@@ -399,19 +422,29 @@ def physical_events(res, min_frames: int = 1) -> List[Dict[str, Any]]:
                        "e": grp[end_i]["end_frame"], "confidence": conf, "primitives": cands[gi:end_i + 1],
                        "iid": iid})
             # held: what the arm does with the object between the lift and the release (tool use, shaking); narrowed
-            # to the object's contact with a target (hammer on block, seal on paper) when that is observed
+            # to the object's contact with a target (hammer on block, seal on paper) when that is observed. A strike or
+            # stamp moves down like a place (and demos may open the fingers at the end), so without target contact
+            # before the place stretch, it is searched to the end of the interaction ('extended': only tool-use
+            # skills may take such an event, not rotate / flip and not the part before a planned place).
             hs = grp[end_i + 1]["start_frame"] if end_i + 1 < len(grp) else None
             rel = [i for i, c in enumerate(cands) if c in ("place", "release") and i > end_i]
             he = grp[rel[0]]["start_frame"] - 1 if rel else e
+            he_ext, extended = e, False
+            om = (getattr(res, "object_masks", {}) or {}).get(ob, {})
+            tgt = om.get("object_on_target")
+            rot = om.get("object_rotating")
+            on_in = lambda a_, b_: (np.flatnonzero(np.asarray(tgt, bool)[a_:b_ + 1]) + a_  # noqa: E731
+                                    if tgt is not None and hs is not None and b_ >= a_ else np.array([], int))
+            on = on_in(hs, he)
+            if not len(on) and he_ext > he:
+                on = on_in(max(hs, he + 1), he_ext) if hs is not None else on
+                if len(on):
+                    he, extended = he_ext, True
             if hs is not None and he - hs + 1 >= 3:
-                om = (getattr(res, "object_masks", {}) or {}).get(ob, {})
-                tgt = om.get("object_on_target")
-                rot = om.get("object_rotating")
-                on = np.flatnonzero(np.asarray(tgt, bool)[hs:he + 1]) + hs if tgt is not None else np.array([], int)
                 s_h, e_h = (int(on[0]), int(on[-1])) if len(on) else (hs, he)
                 ev.append({"kind": "held", "arm": res.arm, "object": ob, "s": s_h, "e": e_h, "confidence": conf,
                            "primitives": cands[end_i + 1:(rel[0] if rel else len(cands))], "iid": iid,
-                           "target_contact": bool(len(on)),
+                           "target_contact": bool(len(on)), "extended": extended,
                            "rotated": None if rot is None else bool(np.asarray(rot, bool)[hs:he + 1].any())})
             if "release" in cands:
                 ri = max(i for i, c in enumerate(cands) if c == "release")
@@ -420,13 +453,31 @@ def physical_events(res, min_frames: int = 1) -> List[Dict[str, Any]]:
                 carry0 = end_i + 1 if end_i + 1 <= p0 else p0
                 ev.append({"kind": "place", "arm": res.arm, "object": ob, "s": grp[p0]["start_frame"],
                            "e": grp[ri]["end_frame"], "carry_start": grp[carry0]["start_frame"], "confidence": conf,
-                           "primitives": cands[carry0:ri + 1], "iid": iid})
+                           "primitives": cands[carry0:ri + 1], "iid": iid,
+                           "ends_on": _ends_on(om, grp[p0]["start_frame"], grp[ri]["end_frame"])})
     return ev
 
 
+def _ends_on(om: Dict[str, Any], s: int, e: int) -> Optional[str]:
+    """Where a placed object rests in the last frames of its place stretch [s, e]: 'target' (touches a non-support
+    object: rack, basket, plate), 'support' (only the table), or None when neither signal is available."""
+    tgt, sup = om.get("object_on_target"), om.get("object_supported")
+    if tgt is None and sup is None:
+        return None
+    w = slice(max(s, e - 2), e + 1)
+    if tgt is not None and np.asarray(tgt, bool)[w].any():
+        return "target"
+    return "support" if sup is not None and np.asarray(sup, bool)[w].any() else None
+
+
+SUPPORT_WORDS = ("table", "surface", "desk", "ground", "floor", "counter")
+
+
 def _cost(s: Dict[str, Any], ev: Dict[str, Any], num_frames: int, arm_cost: float, instructed_arm_cost: float,
-          unclaimed_cost: float, object_cost: float, short_cost: float, want: Optional[str]) -> float:
-    """Cost (frames) of grounding plan skill ``s`` on physical event ``ev`` of the same kind."""
+          unclaimed_cost: float, object_cost: float, short_cost: float, want: Optional[str],
+          target_cost: float = 60.0) -> float:
+    """Cost (frames) of grounding plan skill ``s`` on physical event ``ev`` of the same kind. A place whose target is
+    the table should end on the table; one onto a named object (rack, basket) should end touching it."""
     claim = s["claims"].get(ev["arm"]) or next(iter(s["claims"].values()), None)
     ref = (claim["start_frame"], claim["end_frame"]) if claim and claim["start_frame"] is not None else \
         (s.get("stage1_start_frame"), s.get("stage1_end_frame"))
@@ -446,6 +497,11 @@ def _cost(s: Dict[str, Any], ev: Dict[str, Any], num_frames: int, arm_cost: floa
         c += object_cost
     if ev["e"] - ev["s"] + 1 <= 2:
         c += short_cost
+    if s["kind"] == "place" and ev.get("ends_on"):
+        tgt = (s.get("target") or "").lower()
+        to_support = not tgt or any(w in tgt for w in SUPPORT_WORDS)
+        if (ev["ends_on"] == "target") == to_support:
+            c += target_cost
     return float(c)
 
 
@@ -539,6 +595,7 @@ def detect_handovers(events: Sequence[Dict[str, Any]], sync_frames: int = 40, al
 def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], num_frames: int,
                  arm_cost: float = 60.0, instructed_arm_cost: float = 60.0, unclaimed_cost: float = 30.0,
                  object_cost: float = 200.0, short_cost: float = 30.0, skip_cost: float = 150.0, sync_s_frames: int = 40,
+                 target_cost: float = 60.0,
                  actor_of: Optional[Dict[str, Optional[str]]] = None) -> Tuple[List[Optional[int]], Dict[int, str]]:
     """Ground records on physical events: dynamic programming over ``skill_units`` in plan order. State = the last
     used frame on each arm, so each arm's skills follow plan order without overlapping; single-arm units on different
@@ -547,12 +604,17 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     event of the same object. Costs as in ``_cost``; leaving a record ungrounded costs max(skip_cost, T/2).
     Returns (event index per record or None, {record index: kind it was grounded as} for handover roles)."""
     skip = max(skip_cost, num_frames / 2)
+    # a known wrong object always costs more than leaving the record to the second pass (skip grows with T)
     kw = dict(arm_cost=arm_cost, instructed_arm_cost=instructed_arm_cost, unclaimed_cost=unclaimed_cost,
-              object_cost=object_cost, short_cost=short_cost)
+              object_cost=max(object_cost, skip + 1.0), short_cost=short_cost, target_cost=target_cost)
 
     def cost(i, j, kind=None):
         rec = skills[i] if kind is None else {**skills[i], "kind": kind}
         return _cost(rec, events[j], num_frames, want=(actor_of or {}).get(skills[i]["id"]), **kw)
+
+    def wrong_object(i, j):
+        want = (actor_of or {}).get(skills[i]["id"])
+        return kw["object_cost"] if want is not None and events[j]["object"] not in (None, want) else 0.0
     by_iid: Dict[Any, Dict[str, int]] = {}
     for j, ev in enumerate(events):
         by_iid.setdefault(ev.get("iid", j), {})[ev["kind"]] = j
@@ -561,6 +623,8 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
     of_kind = lambda kind, arm: [j for j, e in enumerate(events) if e["kind"] == kind and e["arm"] == arm]  # noqa
 
     def held_ok(i, j):  # a held rotate / flip needs the object to rotate (when rotation is observed at all)
+        if events[j]["kind"] == "held" and events[j].get("extended") and skills[i]["skill"] in ("rotate", "flip"):
+            return False  # a strike / stamp at the end of the interaction is no rotation
         if events[j]["kind"] != "held" or skills[i]["skill"] not in ("rotate", "flip"):
             return True
         return events[j].get("rotated") is not False
@@ -581,10 +645,12 @@ def match_skills(skills: Sequence[Dict[str, Any]], events: Sequence[Dict[str, An
                 ev = events[g]
                 # the later parts' arm and time follow from the grasp interaction: compare only with a claim on that
                 # arm (another arm's claim of the same step is the usual Stage 1 confusion)
-                part = lambda r, j: cost(r, j) if ev["arm"] in skills[r]["claims"] else unclaimed_cost  # noqa: E731
+                part = lambda r, j: cost(r, j) if ev["arm"] in skills[r]["claims"] else \
+                    unclaimed_cost + wrong_object(r, j)  # noqa: E731
                 asg, c, last = {i: g}, cost(i, g), ev["e"]
                 for n_, m in enumerate(mids):  # one held stretch per interaction: the first held skill takes it
-                    if n_ == 0 and "held" in kinds and held_ok(m, kinds["held"]):
+                    if n_ == 0 and "held" in kinds and held_ok(m, kinds["held"]) \
+                            and not (k is not None and events[kinds["held"]].get("extended")):
                         asg[m], last = kinds["held"], events[kinds["held"]]["e"]
                         c += part(m, kinds["held"])
                     else:

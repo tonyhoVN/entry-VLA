@@ -324,6 +324,51 @@ def test_tool_use_after_pick_up_grounds_on_the_held_stretch():
     assert all(p["holding_start"] for p in s2["phases"])
 
 
+def test_tool_named_after_with_makes_a_held_skill():
+    plan = sd.validate_plan({"skills": [
+        {"skill": "pick_up", "object": "hammer with claw-shaped end"},
+        {"skill": "press", "object": "block", "vla_instruction": "beat the block with the hammer"},
+        {"skill": "press", "object": "button", "vla_instruction": "press the button with the left arm"}]})[0]
+    assert [s["kind"] for s in plan] == ["grasp", "held", "contact"]
+    assert plan[1]["object"] == "hammer with claw-shaped end" and plan[1]["target"] == "block"
+    assert plan[2]["object"] == "button"
+    assert [s["kind"] for s in sd.assign_kinds(plan)] == ["grasp", "held", "contact"]  # re-run: unchanged
+
+
+def test_strike_inside_the_place_stretch_is_an_extended_held_event():
+    from types import SimpleNamespace
+    seg = lambda c, s, e: {"phase": "manipulation", "label": c, "candidate": c, "object": "hammer",  # noqa: E731
+                           "start_frame": s, "end_frame": e, "confidence": 0.9}
+    tgt = np.zeros(120, bool)
+    tgt[112:118] = True  # the hammer touches the block only at the end, while the fingers already open
+    res = SimpleNamespace(arm="left", segments=[seg("grasp", 40, 60), seg("lift", 61, 70), seg("place", 71, 105),
+                                                seg("release", 106, 119)],
+                          object_masks={"hammer": {"object_on_target": tgt}})
+    held = [e for e in sd.physical_events(res) if e["kind"] == "held"]
+    assert len(held) == 1 and (held[0]["s"], held[0]["e"]) == (112, 117)
+    assert held[0]["extended"] and held[0]["target_contact"]
+    # a tool-use press may take it, a rotate may not
+    events = sd.physical_events(res)
+    for skill, ok in (("press", True), ("rotate", False)):
+        plan = sd.validate_plan({"skills": [{"skill": "pick_up", "object": "hammer"},
+                                            {"skill": skill, "object": "hammer"}]})[0]
+        per = {"left": {"skills": {"S1": _claim(0, 70), "S2": _claim(71, 119)}}}
+        match, _ = sd.match_skills(sd.merge_arms(plan, per, 120), events, 120)
+        assert (match[1] is not None and events[match[1]]["kind"] == "held") == ok, (skill, match)
+
+
+def test_place_target_term_prefers_the_right_surface():
+    kw = dict(num_frames=100, arm_cost=60, instructed_arm_cost=60, unclaimed_cost=30, object_cost=200, short_cost=30,
+              want=None)
+    rack = {"kind": "place", "arm": "left", "object": "mug", "s": 10, "e": 20, "ends_on": "target"}
+    table = {**rack, "ends_on": "support"}
+    put_down = {"kind": "place", "arm": "any", "target": "table", "claims": {}}
+    hang = {**put_down, "target": "smooth rack"}
+    assert sd._cost(put_down, table, **kw) + 60 == sd._cost(put_down, rack, **kw)
+    assert sd._cost(hang, rack, **kw) + 60 == sd._cost(hang, table, **kw)
+    assert sd._cost(hang, {**rack, "ends_on": None}, **kw) == sd._cost(hang, rack, **kw)  # no signal: no term
+
+
 def test_steps_done_in_another_order_than_planned_are_still_grounded():
     from dataclasses import replace
     T2 = 260

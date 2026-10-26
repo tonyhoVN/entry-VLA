@@ -83,6 +83,28 @@ def actor_tokens(uid, info):
     return toks
 
 
+SIZE_WORDS = ({"large", "big", "largest", "biggest", "bigger", "larger"}, {"medium", "middle", "mid"},
+              {"small", "smallest", "tiny", "little", "smaller"})
+
+
+def add_size_tokens(tokens, points, entity, min_ratio=1.1):
+    """In place: among >= 2 candidates of the same entity (three 'box' blocks), the largest (bounding-box diagonal of
+    its own-frame geometry points) gets SIZE_WORDS[0], the smallest SIZE_WORDS[2], a middle one SIZE_WORDS[1], when
+    neighbouring sizes differ by at least ``min_ratio``."""
+    groups = {}
+    for a, p in points.items():
+        if len(p):
+            groups.setdefault(entity.get(a, a), []).append((float(np.linalg.norm(np.ptp(np.asarray(p), 0))), a))
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        g.sort(reverse=True)
+        if any(g[k][0] < min_ratio * g[k + 1][0] for k in range(len(g) - 1)):
+            continue
+        for k, (_, a) in enumerate(g):
+            tokens[a] |= SIZE_WORDS[0] if k == 0 else SIZE_WORDS[2] if k == len(g) - 1 else SIZE_WORDS[1]
+
+
 def signals_from_states(d, cfg, object_name=None):
     """Per arm: base ArmSignals and, for every candidate object, (ObjectSignals, distance, contact).
     Candidates = actors that move during the episode (or --object); static non-support actors are targets."""
@@ -119,7 +141,11 @@ def signals_from_states(d, cfg, object_name=None):
         targets = [a for a in actors if a not in support + ignore + moved + [o]]
         objs[o] = (oT, es.ObjectSignals(o, oT[:, :3, 3], oT[:, :3, :3],
                                         contact_flags(contacts, {o}, set(support), imp, sep) if support else None,
-                                        contact_flags(contacts, {o}, set(targets), imp, sep) if targets else None))
+                                        # target: PhysX pairs within proximity_touch_m count (a hammer stops ~4 mm
+                                        # above the block; RoboTwin's success check counts these pairs)
+                                        contact_flags(contacts, {o}, set(targets), imp,
+                                                      max(sep, rc.get("proximity_touch_m", 0.006)))
+                                        if targets else None))
     arms, per_arm, proximity = {}, {}, []
     for arm in ARMS:
         links = rc["gripper_links"][arm]
@@ -140,6 +166,7 @@ def signals_from_states(d, cfg, object_name=None):
                 proximity.append(f"{arm}/{o}")
             per_arm[arm][o] = (ob, dist, c)
     tokens = {a: actor_tokens(a, info.get(a, {})) for a in cands}
+    add_size_tokens(tokens, {a: S[f"geometry/{a}"] for a in cands if f"geometry/{a}" in S.files}, ent)
     names = {}
     for a_ in cands:  # readable name: colour (when saturated) + task attribute words, e.g. "red block", "left shoe"
         words = [w for w in re.split(r"[^a-z]+", (info.get(a_, {}).get("task_attribute") or a_).lower()) if w]
