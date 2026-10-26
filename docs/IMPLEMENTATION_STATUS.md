@@ -450,6 +450,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   lift_pot acceptable; handover_block, put_bottles_dustbin poor -> handover detection / timing added and re-run (not
   re-reviewed). Known: lift_pot's final lift (88-95) is a carry with holding=false; hanging_mug "rotate" grounded on
   measured rotation (reviewer doubted it). pytest 206 passed / 17 skipped.
+- 2026-10-26, 20 demos per task (collection `logs/robotwin/collect_20x20_fr3duo.log`, same folder, episodes appended):
+  batch now takes `EPS=all JOBS=6 GPU=auto`, skips finished episodes, prints `skill_library_summary.py`. Fixes from
+  episodes 1-5: tool named after "with" -> held skill; strike searched to the interaction end (extended held, not for
+  rotate / before a place); object-target contact within 6 mm; place cost checks table vs named target; size words
+  (large / medium / small); wrong object > skip and charged per record. Stage-2-only re-check of 78 episodes: only
+  blocks_ranking_size changed (now correct in 6/6). pytest 210 passed / 17 skipped.
+- Running (server tmux `train_VLA_tony:skill_batch`, log `logs/phase_split/skill_batch_20x20.log`): waits for collection
+  ALL_DONE, then all episodes of the 23 tasks; summary in `logs/phase_split/skill_library_summary_qwen38_skill_v1.txt`.
 
 ## Entry-relative + point cloud at 16k vs absolute RGB at 16k (2026-10-25)
 - lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
