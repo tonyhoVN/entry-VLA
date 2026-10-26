@@ -463,3 +463,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
 - Success: rel+pc 70/147 (48%, CI 40-56) vs absolute RGB 79/147 (54%); seen 38/75 vs 44/75, unseen 32/72 vs 35/72. Paired: 17 absolute-only, 8 rel+pc-only (exact McNemar p ~ 0.11).
 - rel+pc did not gain from 10k -> 16k (73 -> 70/147); absolute RGB also fell (86 -> 79/147). Output: runs/relpc_vs_abs_16k_{seen,unseen}.
+- Topped up to 20 demos each (2026-10-26, same 20 tasks, resumed from seed.txt; existing episode 0 kept): all 20 tasks
+  20/20, 0 tracebacks, no timeouts. Dataset now 23 tasks x 20 demos = 460 demos, 15 GB. Seeds tried for 20 successes:
+  pick_dual_bottles 978, handover_block 833, put_bottles_dustbin 354, turn_switch 105, beat_block_hammer 82, the rest
+  20-42 (the fr3-duo expert rarely solves the first four; their demos come from a narrow subset of object placements).
