@@ -112,6 +112,10 @@ def main():
     ap.add_argument("--size", type=int, default=512, help="render size (px) of both cameras")
     ap.add_argument("--max-frames", type=int, default=0, help="0 = all (checks: <= 10)")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--model", choices=("auto", "xml", "bddl"), default="auto",
+                    help="scene model: the demo's stored model_file (xml) or the env built from the bddl file; auto = "
+                         "bddl for re-generated files (data attr replay_source: OpenVLA regenerate_libero_dataset.py "
+                         "builds the env from the bddl and only copies model_file from the official file), else xml")
     a = ap.parse_args()
 
     import h5py
@@ -136,7 +140,8 @@ def main():
     states = ep["states"][()]
     actions = ep["actions"][()]
     xml = ep.attrs.get("model_file")
-    if xml is not None:
+    use_xml = a.model == "xml" or (a.model == "auto" and "replay_source" not in D.attrs)
+    if xml is not None and use_xml:
         env.reset_from_xml_string(fix_model_xml(xml, get_libero_path("assets")))
     env.sim.reset()
     sim = env.sim
@@ -262,6 +267,7 @@ def main():
     arr = {k: np.asarray(v, np.float32) for k, v in rec.items()}
     arr["sim_time_s"] = np.arange(T) * dt
     cmd = np.asarray(actions[:T, -1], float)  # LIBERO: -1 open, +1 close
+    cmd = np.concatenate([cmd, np.full(T - len(cmd), cmd[-1] if len(cmd) else -1.0)])  # actions may be 1 shorter
     arr["gripper_cmd/right"] = np.clip((1 - cmd) / 2, 0, 1).astype(np.float32)
     arr.update({f"geometry/{k}": v for k, v in geometry.items()})
     arr.update({f"K/{k}": v for k, v in K.items()})
@@ -269,6 +275,7 @@ def main():
     info = {k: {"entity_name": getattr(objs.get(k.split("/")[0]), "category_name", None) or k.split("/")[0],
                 "task_attribute": k.replace("/", " "), "base_color": None} for k in actors}
     meta = {"backend": "libero", "arms": ["right"], "source": os.path.abspath(a.hdf5), "demo": a.demo,
+            "scene_model": "model_file" if (xml is not None and use_xml) else "bddl",
             "instruction": problem.get("language_instruction"), "problem_name": problem["problem_name"],
             "bddl_file": bddl, "num_frames": T, "timestep_s": dt, "quat_order": QUAT_ORDER, "actors": actors,
             "actor_info": info, "gripper_links": {"right": links}, "cameras": CAMS, "render_size": a.size,
