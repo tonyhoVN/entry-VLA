@@ -434,6 +434,27 @@ An arm with no skills has no bottom row. Its still and moving frames are listed 
 - **Evidence:** `event` (the matched physical event), `claims` (Stage 1 answers), `stage3`, `stage3_support`, `label`,
   `confidence`.
 
+## LIBERO demonstrations (one arm)
+
+LIBERO uses one Panda arm. The pipeline treats it as the arm called "right" and runs the same stages with that arm
+only.
+
+- **Replay** (`scripts/libero/replay_libero_states.py`, run in the LIBERO env). LIBERO stores the full MuJoCo state of
+  every frame. We set each stored state (no physics is stepped) and record the same signals as for RoboTwin:
+  - contacts between gripper parts and objects, and between objects;
+  - the pose of every object, with moving parts (drawers, doors, stove knobs) as separate objects;
+  - finger openings, the gripper command from the recorded action, and the gripper tip pose.
+
+  Both cameras are re-rendered at 512 px, because LIBERO's saved images are only 128 px. The stored model file names
+  asset paths of the machine that recorded the demo, so they are rewritten to the local install first.
+- **Video** (`scripts/libero/make_libero_arm_video.py`): AGENTVIEW next to WRIST. There is no colour overlay, since
+  there is only one arm, and the camera text says so.
+- **Stages 0–3**: the plan prompt says the robot has one arm, and every skill goes to it. Stage 2, the timeline and
+  the Stage 3 check use only the arms that exist.
+- **Run**: `scripts/phase_split/run_skill_library.sh libero <suite>/<task>`. For a whole collection:
+  `scripts/phase_split/run_skill_library_libero_batch.sh`, which can wait for `ALL_DONE` in the collection log.
+  Outputs are under `<suite>__<task>/demo_0/`.
+
 ## Review by Claude agents (2026-10-25, 13 episodes)
 
 Several Claude agents checked the review pictures in parallel, over three rounds.

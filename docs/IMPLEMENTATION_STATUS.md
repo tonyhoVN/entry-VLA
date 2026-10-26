@@ -466,6 +466,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   mis-assigned (bottles, identical bowls); Stage 0 merges / splits skills (burger+fries, microwave pull+open, laptop
   "lift" -> pick_up, "stack" for side-by-side); place entry often right after the lift (fixed_lead).
 
+- LIBERO (2026-10-26): one-arm support (Panda = arm 'right'): `scripts/libero/replay_libero_states.py` (LIBERO env,
+  private `LIBERO_CONFIG_PATH=data/entry_process/libero_cfg`), `scripts/libero/make_libero_arm_video.py`, libero branch
+  of `run_skill_library.sh`, `run_skill_library_libero_batch.sh`. Checked end to end on the official libero_goal
+  open_the_middle_drawer demo_0 (replay success, S1 open grounded on the middle drawer, VLA 70-131). Running: tmux
+  `train_VLA_tony:libero_skill`, log `logs/phase_split/skill_batch_libero.log`, waits for ALL_DONE in
+  `logs/libero/collect_libero.log` (other session: libero_10 + libero_goal, one demo per task in
+  `data/raw/libero/replay/<suite>/<task>_demo.hdf5`).
+
 ## Entry-relative + point cloud at 16k vs absolute RGB at 16k (2026-10-25)
 - lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
 - Success: rel+pc 70/147 (48%, CI 40-56) vs absolute RGB 79/147 (54%); seen 38/75 vs 44/75, unseen 32/72 vs 35/72. Paired: 17 absolute-only, 8 rel+pc-only (exact McNemar p ~ 0.11).
