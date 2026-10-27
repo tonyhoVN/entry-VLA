@@ -149,8 +149,9 @@ def signals_from_states(d, cfg, object_name=None):
                                                       max(sep, rc.get("proximity_touch_m", 0.006)))
                                         if targets else None))
     arms, per_arm, proximity = {}, {}, []
+    gl = J.get("gripper_links")  # per-arm dict (LIBERO); RoboTwin stores one flat list, so use the config
     for arm in J.get("arms", ARMS):
-        links = (J.get("gripper_links") or rc["gripper_links"])[arm]
+        links = (gl if isinstance(gl, dict) else rc["gripper_links"])[arm]
         tcp = to_T(S[f"tcp_pose/{arm}"])
         ap = S[f"finger_qpos/{arm}"].sum(1) / (2 * rc["finger_max_opening_m"])
         arms[arm] = es.ArmSignals(arm, t, tcp[:, :3, 3], np.clip(ap, 0, 1), "measured", rc["closed_empty_aperture"],

@@ -6,6 +6,7 @@ and write the skill library. Library: src/entry_vla/perception/skill_decompose.p
 Signals as in event_phase_split.py: --states (RoboTwin replay) or --signals (signal cache, e.g. DualRLBench).
 Outputs in --out: skill_library.json, timeline.png, contact_sheet.png (per skill: start | VLA entry | VLA end | end,
 from that arm's tinted video), skill_clips/<id>_<skill>.mp4 (per-frame phase label), verification.json (--verify).
+Redraw only the timeline of an existing library (no model call): skill_refine.py --out <library dir> --replot
 
   python scripts/phase_split/skill_refine.py --coarse data/entry_process/skill_coarse/hanging_mug/episode_0000000/qwen38.json \\
       --states data/entry_process/robotwin_states/hanging_mug/episode_0000000 \\
@@ -111,7 +112,16 @@ def contact_sheet(skills, videos, path, names, title):
     cv2.imwrite(path, cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
 
 
-def timeline(skills, results, T, path, modes=()):
+def task_title(out):
+    """Figure title from an output folder .../skill_library/<task>/<episode>/<tag>: '<task>  (<episode>)'."""
+    parts = os.path.normpath(os.path.abspath(out)).split(os.sep)
+    if "skill_library" in parts[:-3]:
+        i = len(parts) - 1 - parts[::-1].index("skill_library")
+        return f"{parts[i + 1].replace('__', ' / ')}  ({parts[i + 2]})"
+    return os.path.basename(os.path.normpath(out))
+
+
+def timeline(skills, results, T, path, modes=(), title=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -142,6 +152,8 @@ def timeline(skills, results, T, path, modes=()):
             ax.spines[sp].set_visible(False)
         ax.set_facecolor("#fcfcfb")
     axes[-1, 0].set_xlabel("frame")
+    if title:
+        fig.suptitle(title, fontsize=10, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(path, dpi=130, facecolor="#fcfcfb")
     plt.close(fig)
@@ -150,8 +162,8 @@ def timeline(skills, results, T, path, modes=()):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=DEFAULT_CONFIG)
-    ap.add_argument("--coarse", required=True, help="skill_segment.py output")
-    src = ap.add_mutually_exclusive_group(required=True)
+    ap.add_argument("--coarse", help="skill_segment.py output (required unless --replot)")
+    src = ap.add_mutually_exclusive_group()
     src.add_argument("--states")
     src.add_argument("--signals")
     ap.add_argument("--out", required=True)
@@ -159,12 +171,29 @@ def main():
     ap.add_argument("--backend", default=None, choices=sorted(vs.BACKENDS))
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--no-media", action="store_true", help="skip clips / contact sheet / plot")
+    ap.add_argument("--title", default=None, help="timeline title; default: task name from --out")
+    ap.add_argument("--replot", action="store_true",
+                    help="only redraw --out/timeline.png from its skill_library.json (signals from the stored path)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("overrides", nargs="*")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config(a.config, a.overrides)
     ecfg = load_config(EVENT_CONFIG, [])
+    title = a.title or task_title(a.out)
+    params = es.EventParams(**{**ecfg["params"], "cap": es.EventParams().cap})
+    if a.replot:  # no model call: fine event strip recomputed from the stored states / signal cache
+        lib = json.load(open(os.path.join(a.out, "skill_library.json")))
+        sig = lib["signals"]
+        arms, per_arm, _, _ = (eps.signals_from_states(sig["states"], ecfg) if "states" in sig
+                               else eps.signals_from_cache(sig["signals"], ecfg))
+        results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in sd.ARMS if arm in arms}
+        timeline(lib["skills"], results, lib["num_frames"], os.path.join(a.out, "timeline.png"),
+                 lib["coordination_segments"], title)
+        print("wrote", os.path.join(a.out, "timeline.png"))
+        return
+    if not (a.coarse and (a.states or a.signals)):
+        ap.error("--coarse and one of --states / --signals are required unless --replot")
     coarse = json.load(open(a.coarse))
     # re-derive the Stage 1 arm assignment / tiling from the saved per-arm answers (deterministic, no model call)
     sd.assign_kinds(coarse["plan"]["skills"])  # kinds from the current rules (plans saved by older versions)
@@ -172,7 +201,6 @@ def main():
     if a.dry_run:
         print(json.dumps({"skills": len(coarse.get("skills", [])), "out": a.out, "refine": cfg["refine"]}, indent=1))
         return
-    params = es.EventParams(**{**ecfg["params"], "cap": es.EventParams().cap})
     if a.states:
         arms, per_arm, meta, tokens = eps.signals_from_states(a.states, ecfg)
     else:
@@ -263,7 +291,7 @@ def main():
         with open(os.path.join(a.out, "verification.json"), "w") as f:
             json.dump(ver, f, indent=1, default=str)
     if not a.no_media:
-        timeline(skills, results, T, os.path.join(a.out, "timeline.png"), ref["coordination_segments"])
+        timeline(skills, results, T, os.path.join(a.out, "timeline.png"), ref["coordination_segments"], title)
         contact_sheet(skills, videos, os.path.join(a.out, "contact_sheet.png"), names, f"\"{coarse['instruction']}\"")
         write_clips(skills, videos, os.path.join(a.out, "skill_clips"), names)
     for s in skills:
