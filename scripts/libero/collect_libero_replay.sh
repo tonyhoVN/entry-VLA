@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # LIBERO demos for entry-VLA: official human teleop demos (HF yifengzhu-hf/LIBERO-datasets, 50 per task, stock single
 # Panda), replayed in sim one demo per task with OpenVLA's regenerate_libero_dataset.py (256x256 agentview + wrist RGB,
-# no-op actions dropped, failed replays dropped). LIBERO's own scripts/create_dataset.py needs raw recordings (data.attrs
+# no-op actions dropped, failed replays dropped), run through regenerate_libero_dataset_lite.py so OpenVLA's model
+# package (prismatic, dlimp) is not imported. LIBERO's own scripts/create_dataset.py needs raw recordings (data.attrs
 # env/env_info), which the release files lack. Run inside tmux train_VLA_tony on the server:
 #   bash entry-VLA/scripts/libero/collect_libero_replay.sh env        # conda env libero (py3.8, robosuite 1.4.0) + deps
 #   bash entry-VLA/scripts/libero/collect_libero_replay.sh download   # official libero_10 + libero_goal (~20 GB)
@@ -41,12 +42,11 @@ case "${1:?usage: collect_libero_replay.sh env|download|replay}" in
 env)
   source "$CONDA/etc/profile.d/conda.sh"
   [ -x "$PY" ] || conda create -y -q -n "$ENV_NAME" python=3.8.13
-  # LIBERO requirements.txt pins (training-only packages skipped) + what OpenVLA's libero_utils/robot_utils import
+  # LIBERO requirements.txt pins (training-only packages skipped); OpenVLA is only read, not installed
   $PY -m pip install -q robosuite==1.4.0 bddl==1.0.1 easydict==1.9 numpy==1.22.4 opencv-python==4.6.0.66 \
     gym==0.25.2 future==0.18.2 matplotlib==3.5.3 cloudpickle==2.1.0 termcolor h5py pyyaml tqdm imageio \
-    huggingface_hub torch tensorflow-cpu transformers
+    huggingface_hub torch
   $PY -m pip install -q --no-deps -e "$LIBERO"
-  $PY -m pip install -q --no-deps -e "$OPENVLA"
   ;;
 download)
   for s in "${SUITES[@]}"; do   # LIBERO's own HF downloader (libero_10 alone is not a choice in its CLI)
@@ -55,7 +55,7 @@ d('$s', '$RAW/official', check_overwrite=False)"
   done
   ;;
 replay)
-  export MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=$GPU MUJOCO_EGL_DEVICE_ID=0
+  export MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=$GPU MUJOCO_EGL_DEVICE_ID=$GPU   # robosuite: must be listed in CUDA_VISIBLE_DEVICES
   cd "$OPENVLA"
   for s in "${SUITES[@]}"; do
     one=$EV/data/libero_cache/official_demo$DEMO/$s;   # derived copies, not raw
@@ -67,7 +67,7 @@ replay)
     done
     echo "=== $s start $(date)" | tee -a "$LOGS/collect_libero.log"
     rc=0   # "y": the script asks before overwriting an existing target dir
-    echo y | $PY experiments/robot/libero/regenerate_libero_dataset.py --libero_task_suite "$s" \
+    echo y | $PY "$EV/scripts/libero/regenerate_libero_dataset_lite.py" --libero_task_suite "$s" \
       --libero_raw_data_dir "$one" --libero_target_dir "$RAW/replay/$s" > "$LOGS/replay_$s.log" 2>&1 || rc=$?
     cp -f "experiments/robot/libero/${s}_metainfo.json" "$RAW/replay/" 2>/dev/null || true   # per-demo success, init state
     for f in "$RAW/replay/$s"/*_demo.hdf5; do   # the regenerate script writes no attrs: keep the official ones
