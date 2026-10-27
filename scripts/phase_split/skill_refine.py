@@ -112,12 +112,19 @@ def contact_sheet(skills, videos, path, names, title):
     cv2.imwrite(path, cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
 
 
+LIBRARY_LABELS = {"skill_library_s2gt": "simulator contacts",
+                  "skill_library_wrist": "wrist depth ROI + gripper state (no simulator contacts)"}
+
+
 def task_title(out):
-    """Figure title from an output folder .../skill_library/<task>/<episode>/<tag>: '<task>  (<episode>)'."""
+    """Figure title from an output folder .../skill_library[_<variant>]/<task>/<episode>/<tag>:
+    '<task>  (<episode>)', plus the contact source for the comparison variants (LIBRARY_LABELS)."""
     parts = os.path.normpath(os.path.abspath(out)).split(os.sep)
-    if "skill_library" in parts[:-3]:
-        i = len(parts) - 1 - parts[::-1].index("skill_library")
-        return f"{parts[i + 1].replace('__', ' / ')}  ({parts[i + 2]})"
+    idx = [i for i, p in enumerate(parts[:-3]) if p.startswith("skill_library")]
+    if idx:
+        i = idx[-1]
+        label = LIBRARY_LABELS.get(parts[i])
+        return f"{parts[i + 1].replace('__', ' / ')}  ({parts[i + 2]})" + (f"  |  {label}" if label else "")
     return os.path.basename(os.path.normpath(out))
 
 
