@@ -5,7 +5,7 @@
 #      AGENTVIEW | WRIST video (PREP_ONLY=1 run_skill_library.sh libero)
 #   3. start Qwen3.8-27B (serve_vlm.sh), 4. Stages 0-3 (JOBS demos at once) + QA packs, 5. stop it, label summary
 #   WAIT_LOG=logs/libero/collect_libero.log bash scripts/phase_split/run_skill_library_libero_batch.sh
-# Env: WAIT_LOG, SUITES ("libero_10 libero_goal"), DEMO (demo_0), GPU (auto = least memory in use), JOBS (4), TAG,
+# Env: WAIT_LOG, WAIT_AFTER (only an ALL_DONE after a line containing this text counts), SUITES ("libero_10 libero_goal"), DEMO (demo_0), GPU (auto = least memory in use), JOBS (4), TAG,
 #      LIBERO_PY (python of the LIBERO env), REDO=1, DRY=1 (list what would run and exit).
 set -uo pipefail
 GPU=${GPU:-auto}; TAG=${TAG:-qwen38_skill_v1}; JOBS=${JOBS:-4}; DEMO=${DEMO:-demo_0}; export TAG
@@ -13,8 +13,9 @@ SUITES=${SUITES:-"libero_10 libero_goal"}
 PY=${PY:-$HOME/miniconda3/envs/robotwin/bin/python}
 mkdir -p logs/phase_split
 if [ -n "${WAIT_LOG:-}" ] && [ "${DRY:-0}" != 1 ]; then
-  echo "waiting for ALL_DONE in $WAIT_LOG ($(date))"
-  until grep -q ALL_DONE "$WAIT_LOG" 2>/dev/null; do sleep 60; done
+  echo "waiting for ALL_DONE${WAIT_AFTER:+ after '$WAIT_AFTER'} in $WAIT_LOG ($(date))"
+  until awk -v a="${WAIT_AFTER:-}" 'a == "" || index($0, a) {s = 1} s && /ALL_DONE/ {f = 1} END {exit !f}' \
+      "$WAIT_LOG" 2>/dev/null; do sleep 60; done
   echo "collection finished ($(date))"
 fi
 [ "$GPU" = auto ] && GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | sort -t, -k2 -n \
