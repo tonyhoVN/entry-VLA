@@ -491,3 +491,22 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Replay: OpenVLA's `regenerate_libero_dataset.py`, run unchanged through `scripts/libero/regenerate_libero_dataset_lite.py` (supplies its two LIBERO helpers so OpenVLA's model package is not imported). The script restores the demo's first sim state, replays its actions, saves 256×256 agentview + wrist RGB, drops no-op actions and keeps only replays that reach the goal.
 - Result: `data/raw/libero/replay/<suite>/<task>_demo.hdf5`, one `demo_0` per task (1.5 GB), official attrs copied in. Demo 0 replayed successfully for 15 of 20 tasks. The `fill` phase used official demo 1 for 4 tasks and demo 2 for one (`put_the_wine_bottle_on_the_rack`). `data.attrs['replay_source']` records the official demo used.
 - Commands: `bash scripts/libero/collect_libero_replay.sh env|download|replay|fill` (server, tmux `train_VLA_tony`, GPU 1).
+
+## Observation-only contact estimate vs simulator contacts, RoboTwin fr3-duo (2026-10-27)
+- Question: can Stage 2 find contacts and entries without simulator contacts, using only what a real robot has?
+  Estimate = wrist depth camera (centre-strip ROI, points between the fingers, gap ahead of the fingertips; fixed
+  hand-eye calibration) + gripper state (commanded closed but stalled open = holding something). No object poses or
+  identities: one anonymous object per arm. Code: `scripts/phase_split/wrist_contact_signals.py`, config
+  `wrist_depth:` in `configs/event_segment.yaml`; ground truth = the same Stage 2 on simulator contacts.
+- Run: `bash scripts/phase_split/run_wrist_contact_batch.sh` (server, GPU 1), 23 tasks x 20 episodes, 0 failures.
+  Both libraries from the same Stage 1 output, current code, no Stage 3. Tuned on dev episodes 0-1; reported on
+  eval episodes 2-19 (414 episodes). Table: `logs/phase_split/wrist_contact_compare.txt` (+ `.json` per episode).
+- Eval result (estimate vs simulator): contact-frame IoU 0.82; 96% of simulator interactions found, 87% of estimated
+  ones real; median onset 8 frames late (the camera sees the object before the pads touch it, and the grasp test
+  needs the closed gripper to stall). Of 1266 skills grounded on simulator contacts, 1162 (92%) are also grounded on
+  the estimate, with the same arm in 92%. Entry: median 4 frames / 1.6 cm from the simulator entry, 53% within 2 cm,
+  p90 19.6 cm (the tail is wrong-skill or wrong-arm matches).
+- Fails: presses/pushes with a closed gripper (click_bell 0/17 grounded, turn_switch and beat_block_hammer partly):
+  the closed fingers leave no space between them in the ROI and nothing stalls, so there is no evidence. Fix to try:
+  a fixed-width slab in front of the closed fingertips. blocks_ranking_size: right arm vs left arm swapped in ~40%
+  of skills (entry error 147 frames); not diagnosed yet. Anonymous objects mean Stage 2 cannot tell two blocks apart.
