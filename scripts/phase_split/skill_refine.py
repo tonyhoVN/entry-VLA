@@ -189,7 +189,7 @@ def main():
                                else eps.signals_from_cache(sig["signals"], ecfg))
         results = {arm: es.label_arm_multi(arms[arm], per_arm[arm], params) for arm in sd.ARMS if arm in arms}
         timeline(lib["skills"], results, lib["num_frames"], os.path.join(a.out, "timeline.png"),
-                 lib["coordination_segments"], title)
+                 lib.get("coordination_segments", []), title)
         print("wrote", os.path.join(a.out, "timeline.png"))
         return
     if not (a.coarse and (a.states or a.signals)):
