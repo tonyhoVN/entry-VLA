@@ -482,3 +482,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   20/20, 0 tracebacks, no timeouts. Dataset now 23 tasks x 20 demos = 460 demos, 15 GB. Seeds tried for 20 successes:
   pick_dual_bottles 978, handover_block 833, put_bottles_dustbin 354, turn_switch 105, beat_block_hammer 82, the rest
   20-42 (the fr3-duo expert rarely solves the first four; their demos come from a narrow subset of object placements).
+
+## LIBERO demos: 20 tasks, 1 replayed demo each (2026-10-26)
+- Source: official LIBERO human teleop demos (single stock Panda, HF `yifengzhu-hf/LIBERO-datasets`), suites LIBERO-10 and LIBERO-Goal, kept untouched in `data/raw/libero/official/`.
+- Replay: OpenVLA's `regenerate_libero_dataset.py`, run unchanged through `scripts/libero/regenerate_libero_dataset_lite.py` (supplies its two LIBERO helpers so OpenVLA's model package is not imported). The script restores the demo's first sim state, replays its actions, saves 256×256 agentview + wrist RGB, drops no-op actions and keeps only replays that reach the goal.
+- Result: `data/raw/libero/replay/<suite>/<task>_demo.hdf5`, one `demo_0` per task (1.5 GB), official attrs copied in. Demo 0 replayed successfully for 15 of 20 tasks. The `fill` phase used official demo 1 for 4 tasks and demo 2 for one (`put_the_wine_bottle_on_the_rack`). `data.attrs['replay_source']` records the official demo used.
+- Commands: `bash scripts/libero/collect_libero_replay.sh env|download|replay|fill` (server, tmux `train_VLA_tony`, GPU 1).
