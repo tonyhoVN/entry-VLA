@@ -510,3 +510,6 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   the closed fingers leave no space between them in the ROI and nothing stalls, so there is no evidence. Fix to try:
   a fixed-width slab in front of the closed fingertips. blocks_ranking_size: right arm vs left arm swapped in ~40%
   of skills (entry error 147 frames); not diagnosed yet. Anonymous objects mean Stage 2 cannot tell two blocks apart.
+- Media for checking by eye (2026-10-27): `WHICH=s2gt|wrist bash scripts/phase_split/run_compare_media.sh` added
+  timeline.png (title names the contact source), contact_sheet.png and skill_clips/ to all 460 libraries of both
+  `skill_library_s2gt` and `skill_library_wrist`, same layout per task/episode; 0 failures, libraries unchanged.
