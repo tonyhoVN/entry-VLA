@@ -15,6 +15,8 @@ Recorded per frame (states.npz + states.json in --out; diagnostics/oracle data, 
   link_pose/<name>, actor_pose/<name>   world poses (xyz + quat wxyz) of gripper links and of every actor, incl. the
                                   links of non-robot articulated objects ('<object>/<link>': pot, lid, door, lever)
   contacts                         per frame: [body0, body1, n_points, sum |impulse| (N s), min separation (m)]
+  --wrist-depth: depth/<arm> (T, H/s, W/s) uint16 mm of each wrist camera (0 = no surface), K/<arm> (scaled to the
+                                  stored size), T_WC/<arm> (T, 4, 4) camera -> world, OpenCV axes (x right, y down, z fwd)
 Geometry (once): surface points sampled on the collision shapes of each gripper link and actor, in that body's frame.
 
   python scripts/robotwin/replay_object_states.py --robotwin-root ext/RoboTwin --task hanging_mug \\
@@ -90,10 +92,11 @@ def body_points(component, spacing, rng):
 
 
 class Recorder:
-    def __init__(self, env, gripper_link_re, spacing, skip_geometry=r"^(ground|wall)$"):
+    def __init__(self, env, gripper_link_re, spacing, skip_geometry=r"^(ground|wall)$", depth_stride=0):
         import sapien
         self.env, self.spacing, self.rng = env, spacing, np.random.default_rng(0)
         self.steps, self.frames = 0, []
+        self.depth_stride, self.depth, self.K = depth_stride, {"left": [], "right": []}, {}
         robot = env.robot
         ents = {id(robot.left_entity): robot.left_entity, id(robot.right_entity): robot.right_entity}
         self.links = {l.get_name(): l for e in ents.values() for l in e.get_links()
@@ -199,7 +202,28 @@ class Recorder:
             contacts.append([n0, n1, len(pts), float(sum(np.linalg.norm(p.impulse) for p in pts)),
                              float(min(p.separation for p in pts))])
         f["contacts"] = contacts
+        if self.depth_stride:
+            self._wrist_depth(f)
         self.frames.append(f)
+
+    def _wrist_depth(self, f):
+        """Render both wrist cameras at the current state (as RoboTwin's get_obs does) and keep their depth."""
+        env, s = self.env, self.depth_stride
+        env._update_render()  # wrist cameras follow the camera links, renderer synced
+        f["T_WC"] = {}
+        flip = np.diag([1.0, -1.0, -1.0, 1.0])  # OpenGL camera axes -> OpenCV
+        for arm in ("left", "right"):
+            cam = getattr(env.cameras, f"{arm}_camera")
+            cam.take_picture()
+            z = -np.asarray(cam.get_picture("Position"))[..., 2]
+            alpha = np.asarray(cam.get_picture("Color"))[..., 3]
+            z = np.where(alpha > 0, z, 0.0)[::s, ::s]
+            self.depth[arm].append(np.clip(np.round(z * 1000.0), 0, 65535).astype(np.uint16))
+            f["T_WC"][arm] = (np.asarray(cam.get_model_matrix(), float) @ flip).tolist()
+            if arm not in self.K:
+                K = np.asarray(cam.get_intrinsic_matrix(), float).copy()
+                K[:2] /= s
+                self.K[arm] = K
 
     def save(self, out, meta):
         os.makedirs(out, exist_ok=True)
@@ -212,6 +236,12 @@ class Recorder:
         for name, p in self.geometry.items():
             arr[f"geometry/{name}"] = p
         np.savez_compressed(os.path.join(out, "states.npz"), **arr)
+        if self.depth_stride:  # separate file: large, and only the observation-only (real-world-like) signals use it
+            np.savez_compressed(os.path.join(out, "wrist_depth.npz"),
+                                **{f"depth/{a}": np.stack(v) for a, v in self.depth.items()},
+                                **{f"K/{a}": k for a, k in self.K.items()},
+                                **{f"T_WC/{a}": np.asarray([f["T_WC"][a] for f in F]) for a in self.depth},
+                                depth_units=np.array("mm, uint16, 0 = no surface"))
         with open(os.path.join(out, "states.json"), "w") as fh:
             json.dump({**meta, "num_frames": len(F), "timestep_s": self.dt, "quat_order": QUAT_ORDER,
                        "gripper_links": sorted(self.links),
@@ -238,7 +268,7 @@ def replay(env, args, a):
     traj = env.load_tran_data(a.episode)
     args["left_joint_path"], args["right_joint_path"] = traj["left_joint_path"], traj["right_joint_path"]
     env.set_path_lst(args)
-    rec = Recorder(env, a.gripper_links, a.point_spacing, a.skip_geometry)
+    rec = Recorder(env, a.gripper_links, a.point_spacing, a.skip_geometry, a.wrist_depth)
     env._take_picture = rec.capture
     t0 = time.time()
     info = env.play_once()
@@ -262,6 +292,8 @@ def main():
                     help="regex of robot links that form the gripper geometry")
     ap.add_argument("--point-spacing", type=float, default=0.004, help="surface sampling spacing (m)")
     ap.add_argument("--skip-geometry", default=r"^(ground|wall)$", help="regex of actors whose geometry is not sampled")
+    ap.add_argument("--wrist-depth", type=int, default=0, metavar="STRIDE",
+                    help="also save wrist-camera depth every STRIDE pixels (wrist_depth.npz); 0 = off")
     ap.add_argument("--dry-run", action="store_true", help="check paths only; no simulator")
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)

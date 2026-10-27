@@ -24,6 +24,18 @@ libero:                          # scripts/libero/replay_libero_states.py (one P
   proximity_touch_m: 0.006
   contact_impulse_eps: 1.0e-6    # N s (MuJoCo normal force * dt)
   contact_separation_eps: 1.0e-3 # m (MuJoCo contact distance)
+wrist_depth:                     # scripts/phase_split/wrist_contact_signals.py (observation-only contact estimate)
+  roi_half_width_px: 6           # vertical strip through the image centre, in stored pixels (replay --wrist-depth 2)
+  roi_rows: [0.0, 1.0]           # fraction of the image height
+  half_width_m: 0.04             # keep points within this distance of the gripper's mid-plane (closing axis) ...
+  finger_margin_m: 0.004         # ... and inside the measured opening by this much (the fingers themselves never count)
+  side_min_m: 0.01               # ... from this far on the side away from the camera ...
+  side_max_m: 0.09               # ... to this far towards the camera (the camera is ~0.11 m out on that side) ...
+  behind_m: 0.10                 # ... and at most this far behind the TCP plane (a held object reaches back)
+  tip_m: 0.033                   # FR3 finger pads reach this far past the TCP along the approach axis (finger geometry)
+  cmd_closed: 0.5                # gripper command below this = commanded closed (1 = open)
+  stall_eps: 0.01                # normalised opening change over 2 frames below this = fingers stopped
+  min_points: 5
 params:                          # entry_vla.perception.event_segment.EventParams
   contact_on: 0.6
   contact_off: 0.4

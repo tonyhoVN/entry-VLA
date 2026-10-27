@@ -193,9 +193,13 @@ def signals_from_cache(d, cfg, object_name=None):
     arms, per_arm = {}, {}
     for arm in ARMS:
         tcp = S[f"tcp/{arm}"]
-        arms[arm] = es.ArmSignals(arm, S["t"], tcp[:, :3, 3], S[f"aperture/{arm}"], "measured", 0.0, None, None,
-                                  "sim_contact", tcp[:, :3, :3])
-        per_arm[arm] = {o: (es.ObjectSignals(o, S[f"object_pos/{o}"], None, None, None, "object_cloud"),
+        cmd = S[f"gripper_cmd/{arm}"] if f"gripper_cmd/{arm}" in S.files else None  # optional (wrist_contact_signals)
+        arms[arm] = es.ArmSignals(arm, S["t"], tcp[:, :3, 3], S[f"aperture/{arm}"], "measured",
+                                  J.get("closed_empty_aperture", 0.0), None, None, "sim_contact", tcp[:, :3, :3], cmd)
+        # an object never seen (wrist_contact_signals: no object position) has no ObjectSignals: lift / place then
+        # follow the TCP, not NaN positions
+        per_arm[arm] = {o: (es.ObjectSignals(o, S[f"object_pos/{o}"], None, None, None, "object_cloud")
+                            if np.isfinite(S[f"object_pos/{o}"]).any() else None,
                             S[f"distance/{arm}/{o}"], S[f"contact/{arm}/{o}"]) for o in objs}
     meta = {"source": J.get("source", "signal_cache"), "signals": os.path.abspath(d), "objects": objs,
             "object_names": J.get("object_names", {}), "object_tokens": {}, "time": J.get("time"),
