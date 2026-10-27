@@ -469,10 +469,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - LIBERO (2026-10-26): one-arm support (Panda = arm 'right'): `scripts/libero/replay_libero_states.py` (LIBERO env,
   private `LIBERO_CONFIG_PATH=data/entry_process/libero_cfg`), `scripts/libero/make_libero_arm_video.py`, libero branch
   of `run_skill_library.sh`, `run_skill_library_libero_batch.sh`. Checked end to end on the official libero_goal
-  open_the_middle_drawer demo_0 (replay success, S1 open grounded on the middle drawer, VLA 70-131). Running: tmux
-  `train_VLA_tony:libero_skill`, log `logs/phase_split/skill_batch_libero.log`, waits for ALL_DONE in
-  `logs/libero/collect_libero.log` (other session: libero_10 + libero_goal, one demo per task in
-  `data/raw/libero/replay/<suite>/<task>_demo.hdf5`).
+  open_the_middle_drawer demo_0 (replay success, S1 open grounded on the middle drawer, VLA 70-131). Batch run on the
+  20 replayed demos (`WAIT_AFTER=unfilled:` waits for the fill phase's ALL_DONE): 55 skills, 41 accepted,
+  9 needs_review, 5 no_physical_event (`logs/phase_split/skill_library_summary_libero_qwen38_skill_v1.txt`).
+  Not reviewed by eye yet. Open issues: Stage 0 adds "open drawer / microwave door" steps in KITCHEN_SCENE4/6 with
+  no matching contact (the scene likely starts open); LIVING_ROOM_SCENE5 matches "white mug" to the white-yellow mug,
+  leaving porcelain_mug_1 unexplained; LIVING_ROOM_SCENE6 has no place event for the pudding; Stage 3 calls presses
+  and pushes "place".
 
 ## Entry-relative + point cloud at 16k vs absolute RGB at 16k (2026-10-25)
 - lora_split_rel_pc resumed 10053 -> 16000 (--resume --steps 16000, as lora_split); compared at 15999 with lora_split/15999. Exact entry, 1000 sim steps, 147 paired scenes.
