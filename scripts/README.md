@@ -11,7 +11,7 @@ script from the repo root, for example `python scripts/phase_split/contact_phase
 | `entry_model/` | Entry-pose prediction | `build_entry_diffusion_cache.py`, `embed_vlm_features.py`, `train_entry_diffusion.py`, `predict_entry_diffusion.py`, `plot_diffusion_ablation.py`, `ablation_args.py`; regression baseline `build_rlbench_entry_cache.py`, `train_single_entry.py` |
 | `visualization/` | Inspection videos and figures | `visualize_detection.py`, `visualize_entry_pose.py`, `episode_rgbd_video.py` |
 | `pi05/` | pi0.5 (openpi) manipulation policy | `export_pi05_lerobot.py`, `train_pi05.py`, `eval_pi05_offline.py`, `pi05_policy_server.py`, `run_pi05_rollouts.sh`, `pi05_rlbench.py` (config + transforms) |
-| `deploy/` | Deployment: compose library skills from an instruction and execute them | `compose_and_execute.py` (`plan`: Stage 0 task graph; `run-mock`: pipeline check on the mock backend) |
+| `deploy/` | Deployment: compose library skills from an instruction and execute them | `compose_and_execute.py` (`plan`: Stage 0 task graph; `run-mock`: pipeline check on the mock backend), `plot_task_graph.py` (per-arm state-machine image) |
 | `xvla/` | X-VLA manipulation policy | `export_xvla_manip.py`, `finetune_xvla_rlbench.py`, `eval_xvla_offline.py`, `xvla_policy_server.py`, `rollout_xvla_rlbench.py`, `run_xvla_rollout.sh`, `chunk_blend.py` |
 
 Cross-folder imports are explicit `sys.path` entries:
