@@ -71,3 +71,21 @@ def test_wrist_only_inputs_mask_other_slots():
     assert list(out["image"]) == ["base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb"]
     assert out["image_mask"]["left_wrist_0_rgb"] and not out["image_mask"]["base_0_rgb"]
     assert not out["image_mask"]["right_wrist_0_rgb"] and out["image"]["base_0_rgb"].max() == 0
+
+
+@pytest.mark.skipif(importlib.util.find_spec("openpi") is None, reason="openpi not installed")
+def test_wrist_head_inputs_fill_two_slots():
+    from openpi.models import model as _model
+    tf = pi05_rlbench.RLBenchInputs(model_type=_model.ModelType.PI05, cameras=("wrist", "head"))
+    w, h = np.full((240, 320, 3), 7, np.uint8), np.full((240, 320, 3), 9, np.uint8)
+    out = tf({"wrist": w, "head": h, "state": np.zeros(10), "prompt": "right arm: pick up the cup"})
+    assert out["image"]["base_0_rgb"].max() == 9 and out["image"]["left_wrist_0_rgb"].max() == 7
+    assert out["image_mask"]["base_0_rgb"] and out["image_mask"]["left_wrist_0_rgb"]
+    assert not out["image_mask"]["right_wrist_0_rgb"]
+
+
+def test_cameras_must_map_to_distinct_slots():
+    if not pi05_rlbench.HAVE_OPENPI:
+        pytest.skip("openpi not installed")
+    with pytest.raises(ValueError):
+        pi05_rlbench.make_train_config(cameras=("front", "head"))

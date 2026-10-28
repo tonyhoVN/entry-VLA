@@ -5,8 +5,8 @@ Observation (no joint state):
   state   (10,) TCP [xyz, rot6d (X-VLA layout R[:, :2] row-major), gripper (1 = closed)], world frame
           (pi0.5 discretises it into the language prompt: discrete_state_input=True, the pi0.5 default)
   prompt  RLBench variation description
-Wrist only (cameras=("wrist",), train_pi05.py --cameras wrist): front / overhead slots get a zero image with
-image_mask False, so the model attends to the wrist RGB alone.
+Camera subsets (cameras=..., train_pi05.py --cameras): e.g. ("wrist",) or the RoboTwin skill set ("wrist", "head");
+slots without a camera get a zero image with image_mask False, so the model ignores them.
 Optional wrist depth (--depth, scripts/pi05/pi0_depth.py): the wrist camera's metric depth clipped to
 [0.05, 0.5] m and scaled to [0, 1] (wrist_depth_u8), fed as a 4th image "left_wrist_0_depth" whose tokens
 attend only to the wrist RGB tokens (and themselves); the action expert reads them.
@@ -23,7 +23,8 @@ import os
 import numpy as np
 
 CAMERAS = ("front", "overhead", "wrist")
-SLOTS = {"front": "base_0_rgb", "wrist": "left_wrist_0_rgb", "overhead": "right_wrist_0_rgb"}   # camera -> pi0.5 slot
+SLOTS = {"front": "base_0_rgb", "wrist": "left_wrist_0_rgb", "overhead": "right_wrist_0_rgb",   # camera -> pi0.5 slot
+         "head": "base_0_rgb"}    # RoboTwin egocentric head camera (export_pi05_skill_lerobot.py)
 FPS = 30
 CONFIG_NAME = "pi05_rlbench_manip"
 DEPTH_KEY = "left_wrist_0_depth"          # pi0.5 image slot of the wrist depth (model input name)
@@ -234,9 +235,9 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # depth_adapter: own depth encoder as a zero-gated residual on the wrist RGB tokens (pi0_depth.Pi0DepthAdapter)
     # init_ckpt: warm start from a trained checkpoint dir (<step>/), LR curve continued at step lr_offset
     # pointcloud: wrist point-cloud tokens read only by the actions (pi0_depth.Pi0PointCloud), depth [0.07, 0.2] m
-    # cameras: dataset image keys fed to the model (subset of CAMERAS); the other slots are masked out
-    if not cameras or set(cameras) - set(CAMERAS):
-        raise ValueError(f"cameras must be a non-empty subset of {CAMERAS}: {cameras}")
+    # cameras: dataset image keys fed to the model (keys of SLOTS, one per slot); the other slots are masked out
+    if not cameras or set(cameras) - set(SLOTS) or len({SLOTS[c] for c in cameras}) < len(cameras):
+        raise ValueError(f"cameras must be distinct-slot keys of {SLOTS}: {cameras}")
     cls, extra = pi0_config.Pi0Config, {}
     if pointcloud:
         from pi0_depth import Pi0PointCloudConfig

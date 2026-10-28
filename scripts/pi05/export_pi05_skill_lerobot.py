@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""LeRobot dataset of the manipulation (VLA) phases of the RoboTwin fr3-duo skill libraries, for a single-arm,
-wrist-camera-only pi0.5 (openpi) fine-tune. Which arm runs a skill is decided elsewhere (arm allocation, later): every
+"""LeRobot dataset of the manipulation (VLA) phases of the RoboTwin fr3-duo skill libraries, for a single-arm pi0.5
+(openpi) fine-tune on RGB only: the skill arm's wrist camera + the egocentric head camera (no depth). Which arm runs a skill is decided elsewhere (arm allocation, later): every
 segment is one arm's own view and motion, and left and right arm segments share one coordinate convention.
 
 Source per RoboTwin episode (frame i of all three == replay / HDF5 frame i; the HDF5 drops the replay's last frame):
   <libraries>/<task>/<episode>/<tag>/skill_library.json   skills, their arm, vla_instruction and phases
   <states>/<task>/<episode>/states.npz                    tcp_pose/<arm> (xyz + quat wxyz, world), gripper_cmd/<arm>
                                                           (1 = open), finger_qpos/<arm>, sim_time_s
-  HDF5 from states.json save_path (or <raw>/<task>/fr3_duo/data/episode_<i>.hdf5): vision/cam_<arm>_wrist/colors
+  HDF5 from states.json save_path (or <raw>/<task>/fr3_duo/data/episode_<i>.hdf5): vision/cam_<arm>_wrist/colors,
+                                                          vision/cam_head/colors
 Segment = one maximal run of consecutive phases with executor "vla" of one skill record (a dual skill has one record
 per arm, so it gives one segment per arm). One LeRobot episode per segment, at the native control rate (one step =
 one RoboTwin frame, 0.06 s; --fps only labels it).
 Per step k of a segment:
   wrist     the skill arm's wrist RGB (uint8), resized to --image-hw (default 240 x 320, aspect kept)
+  head      the egocentric head camera RGB (same size; shows both arms), unless --cameras wrist
   state     (10,) measured TCP [xyz, rot6d (R[:, :2] row-major, pi05_rlbench.rot6d_xvla), gripper closedness =
             1 - opening / max opening (measured, continuous)]
   actions   (10,) derived target: measured TCP at k + 1 (the last step repeats its own pose), and the commanded
             gripper (1 = close, from gripper_cmd < 0.5)
-  task      the skill's vla_instruction (e.g. "pick up the yellow bottle body with tapered neck")
+  task      the skill's vla_instruction, prefixed with the arm ("right arm: pick up the yellow bottle ...") so the
+            policy knows which arm in the head view it drives (arm allocation sets it at run time); --no-arm-prompt
+            drops the prefix
 --frame entry (default): positions and rotations in the frame of the segment's first TCP (the entry / handoff pose,
 pi05_rlbench.to_entry_frame), so left and right arm data look alike; --frame world keeps the world frame.
 Split by RoboTwin episode (scene seed), never by frame: --split val takes --val-eps, train the rest.
@@ -27,8 +31,8 @@ A segment index (task, episode, seed, skill id, arm, label, coordination, frames
 
 Run on the server from the entry-VLA root in the openpi venv (has lerobot, h5py, cv2):
   HF_LEROBOT_HOME=data/pi05 HF_HUB_OFFLINE=1 ~/ws_tony/openpi/.venv/bin/python \\
-      scripts/pi05/export_pi05_skill_lerobot.py --split train --repo-id local/robotwin_skill_wrist_train
-  ... --split val --repo-id local/robotwin_skill_wrist_val
+      scripts/pi05/export_pi05_skill_lerobot.py --split train --repo-id local/robotwin_skill_wristhead_train
+  ... --split val --repo-id local/robotwin_skill_wristhead_val
   ... --dry-run          # segment counts and lengths only (no images read, no dataset written)
 """
 
@@ -151,6 +155,8 @@ def main():
                          "did not confirm it)")
     ap.add_argument("--coordination", default="single,dual_parallel,dual_same_object")
     ap.add_argument("--frame", choices=("entry", "world"), default="entry")
+    ap.add_argument("--cameras", default="wrist,head", help="wrist (skill arm) and/or head (egocentric)")
+    ap.add_argument("--no-arm-prompt", action="store_true", help="prompt without the 'left arm: ' prefix")
     ap.add_argument("--image-hw", type=int, nargs=2, default=[240, 320], metavar=("H", "W"))
     ap.add_argument("--fps", type=int, default=17, help="LeRobot fps label (RoboTwin frames are 0.06 s apart)")
     ap.add_argument("--min-frames", type=int, default=5, help="drop segments shorter than this")
@@ -189,7 +195,8 @@ def main():
     if out.exists():
         shutil.rmtree(out)
     H, W = a.image_hw
-    feats = {"wrist": {"dtype": "image", "shape": (H, W, 3), "names": ["height", "width", "channel"]},
+    cams = a.cameras.split(",")
+    feats = {**{c: {"dtype": "image", "shape": (H, W, 3), "names": ["height", "width", "channel"]} for c in cams},
              "state": {"dtype": "float32", "shape": (10,), "names": ["state"]},
              "actions": {"dtype": "float32", "shape": (10,), "names": ["actions"]}}
     ds = LeRobotDataset.create(repo_id=a.repo_id, robot_type="fr3", fps=a.fps, features=feats,
@@ -204,21 +211,25 @@ def main():
         with h5py.File(h5, "r") as f:
             for s in group:
                 arm = s["arm"]
-                colors = f[f"vision/cam_{arm}_wrist/colors"]
-                e = min(s["end_frame"], len(colors) - 1)        # the HDF5 drops the replay's last frame
+                colors = {c: f[f"vision/cam_{arm}_wrist/colors" if c == "wrist" else "vision/cam_head/colors"]
+                          for c in cams}
+                e = min(s["end_frame"], min(len(v) for v in colors.values()) - 1)   # the HDF5 drops the last frame
                 state, actions = segment_arrays(S, arm, s["start_frame"], e, a.finger_max_opening, a.frame)
+                prompt = s["prompt"] if a.no_arm_prompt else f"{arm} arm: {s['prompt']}"
                 for k, fi in enumerate(range(s["start_frame"], e + 1)):
-                    img = cv2.cvtColor(cv2.imdecode(np.frombuffer(colors[fi], np.uint8), cv2.IMREAD_COLOR),
-                                       cv2.COLOR_BGR2RGB)
-                    if img.shape[:2] != (H, W):
-                        img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
-                    ds.add_frame({"wrist": img, "state": state[k], "actions": actions[k], "task": s["prompt"]})
+                    frame = {"state": state[k], "actions": actions[k], "task": prompt}
+                    for c, col in colors.items():
+                        img = cv2.cvtColor(cv2.imdecode(np.frombuffer(col[fi], np.uint8), cv2.IMREAD_COLOR),
+                                           cv2.COLOR_BGR2RGB)
+                        frame[c] = img if img.shape[:2] == (H, W) else cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
+                    ds.add_frame(frame)
                 ds.save_episode()
-                index.append({**{k: v for k, v in s.items() if k != "states"}, "end_frame": e, "seed": seed,
+                index.append({**{k: v for k, v in s.items() if k != "states"}, "prompt": prompt, "end_frame": e, "seed": seed,
                               "lerobot_episode": len(index), "frames": e - s["start_frame"] + 1})
                 n_frames += e - s["start_frame"] + 1
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
     meta = {"split": a.split, "val_eps": a.val_eps, "frame": a.frame, "libraries": a.libraries, "tag": a.tag,
+            "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,
             "step_s": 0.06, "state": "measured TCP [xyz, rot6d, gripper closedness]",

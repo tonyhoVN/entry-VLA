@@ -54,8 +54,8 @@ def main():
     ap.add_argument("--lr-decay-steps", type=int, default=0, help="with --init-ckpt: cosine length (0 = offset + steps)")
     ap.add_argument("--no-wandb", action="store_true", help="disable the offline wandb log (loss curves)")
     ap.add_argument("--cameras", default=",".join(pi05_rlbench.CAMERAS),
-                    help="dataset cameras fed to the model, comma-separated (e.g. 'wrist' for the RoboTwin skill "
-                         "dataset of export_pi05_skill_lerobot.py); other image slots are masked out")
+                    help="dataset cameras fed to the model, comma-separated (e.g. 'wrist,head' for the RoboTwin "
+                         "skill dataset of export_pi05_skill_lerobot.py); other image slots are masked out")
     ap.add_argument("--config-name", default=pi05_rlbench.CONFIG_NAME,
                     help="openpi config name (checkpoints under <out>/checkpoints/<config-name>/<exp-name>)")
     ap.add_argument("--batch-size", type=int, default=32)
