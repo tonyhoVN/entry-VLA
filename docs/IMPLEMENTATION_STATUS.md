@@ -555,3 +555,6 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Dataset local/robotwin_skill_wristhead_train (1240 segments, 60508 frames; same segments/split as the wrist-only export; head -> base_0_rgb, wrist -> left_wrist_0_rgb, right_wrist_0_rgb masked; arm-prefixed prompts; code commit 20c38c9).
 - Run: train_pi05.py --config-name pi05_robotwin_skill_wristhead --cameras wrist,head --lora --action-horizon 16 --steps 10000 --batch-size 32 --save-interval 2000, GPU 1, XLA mem fraction 0.6. tmux window skill_wristhead, log logs/pi05_skill_wristhead_lora.log, checkpoints runs/pi05/checkpoints/pi05_robotwin_skill_wristhead/skill_wristhead_lora.
 - First 100 steps: 3.9 s/step (~11 h), loss 0.13 -> 0.12; 59 GB on GPU 1 = the 0.6 XLA preallocation (not a profiled peak). Pending: offline val eval adapter, RoboTwin rollout server.
+- Offline val eval (2026-10-28): `scripts/pi05/eval_pi05_skill_offline.py` (H-step chunk error on the val LeRobot set,
+  per task / skill / arm / coordination, hold-pose baseline). Checked on the server: tests, --dry-run (143 segments,
+  1415 samples at stride 5), val loading. Not run on any checkpoint yet. Wrist-only exports deleted.
