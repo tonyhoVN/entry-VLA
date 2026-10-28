@@ -524,3 +524,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   plus `*_segments.json` indexes. `train_pi05.py --cameras wrist --config-name ...` masks the other image slots.
 - Tests: `tests/test_pi05_skill_export.py` (5 offline + 1 openpi, passed on the server). Training handed to the
   "entryVLA" session (LoRA, suggested horizon 16, 10k steps); not run from here.
+
+## RoboTwin skill pi0.5, wrist RGB only (training started 2026-10-28)
+- Requested by the user via the skill-export session; dataset local/robotwin_skill_wrist_train (1240 segments, 60508 frames; entry-frame state/actions; export scripts/pi05/export_pi05_skill_lerobot.py, commit a0c076f).
+- Run: train_pi05.py --config-name pi05_robotwin_skill_wrist --cameras wrist --lora --action-horizon 16 (~1 s at 0.06 s/step) --steps 10000 --batch-size 32 --save-interval 2000, GPU 1, XLA mem fraction 0.6 (another job holds ~6 GB). tmux window skill_wrist, log logs/pi05_skill_wrist_lora.log, checkpoints runs/pi05/checkpoints/pi05_robotwin_skill_wrist/skill_wrist_lora.
+- Started cleanly: norm stats computed, loss 0.13 -> 0.11 by step 100, 6.8 s/step (~19 h). No val loop / rollout server for RoboTwin single-arm yet.
