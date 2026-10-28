@@ -529,3 +529,19 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Requested by the user via the skill-export session; dataset local/robotwin_skill_wrist_train (1240 segments, 60508 frames; entry-frame state/actions; export scripts/pi05/export_pi05_skill_lerobot.py, commit a0c076f).
 - Run: train_pi05.py --config-name pi05_robotwin_skill_wrist --cameras wrist --lora --action-horizon 16 (~1 s at 0.06 s/step) --steps 10000 --batch-size 32 --save-interval 2000, GPU 1, XLA mem fraction 0.6 (another job holds ~6 GB). tmux window skill_wrist, log logs/pi05_skill_wrist_lora.log, checkpoints runs/pi05/checkpoints/pi05_robotwin_skill_wrist/skill_wrist_lora.
 - Started cleanly: norm stats computed, loss 0.13 -> 0.11 by step 100, 6.8 s/step (~19 h). No val loop / rollout server for RoboTwin single-arm yet.
+
+## Deployment: skill composition and execution (2026-10-28)
+- Method `docs/deployment_skill_composition.md`. Code `src/entry_vla/deploy/{task_graph,components,monitor,runtime}.py`,
+  CLI `scripts/deploy/compose_and_execute.py` (`plan`, `run-mock`, `--dry-run`), config `configs/deploy.yaml`,
+  tests `tests/test_deploy.py` (10, mocked model answers + MOCK backend).
+- Stage 0: same skill vocabulary / plan rules as data curation, plus model-written `depends_on`, success and failure
+  conditions (template fallback); object dependencies; arm allocation (instruction > holding arm > object side >
+  balance; handover giver / taker); one FSM per arm; library selection sets the VLA time budget (2 x p90, 5-60 s).
+- Runtime: per skill entry -> planner transit -> settle (two-arm skills hand over together) -> flush -> VLA + video
+  monitor (2 consecutive answers) or timeout; scheduler runs independent arms in parallel; a failed skill ends the
+  episode (no re-execution yet). Task success = simulator predicate, labelling only.
+- Verified: pytest 242 passed / 12 skipped (entryvla); CLI --help, both dry runs, `run-mock` seed 0 (mock + oracle
+  entry + oracle monitor: all skills accepted, 43 steps). No model server, simulator or VLA was run.
+- Not implemented: RoboTwin SimBackend adapter, cuRobo ArmPlanner, one-arm pi0.5 skill server + ArmPolicy client,
+  observation-only entry-diffusion predictor, re-execution. Pending user-run: `compose_and_execute.py plan` on the
+  server (model server up) to check real Stage 0 graphs.

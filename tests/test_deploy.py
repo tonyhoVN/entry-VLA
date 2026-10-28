@@ -1,0 +1,211 @@
+"""Deployment composition (task graph, arm allocation, monitor, scheduler) on mocked model answers and the MOCK
+kinematic backend (no simulator, no model server). Mock end-to-end runs use oracle entry poses and an oracle monitor:
+they test the pipeline, not any policy."""
+
+import json
+
+import numpy as np
+import pytest
+
+from entry_vla.deploy import task_graph as tg
+from entry_vla.deploy.components import (BimanualPolicyArm, HoldArmPolicy, LinearCartesianPlanner,
+                                         OracleEntryPredictor, entry_gripper)
+from entry_vla.deploy.monitor import MonitorDecision, OracleMonitor, SkillMonitor, VideoMonitor
+from entry_vla.deploy.runtime import ExecConfig, Scheduler
+from entry_vla.perception.video_segment import CallableBackend
+from entry_vla.policies.base import MockOraclePolicy
+from entry_vla.sim.contracts import ARMS
+from entry_vla.sim.mock import MockBackend
+
+HANG = {"skills": [
+    {"id": "A", "skill": "pick_up", "arm": "any", "object": "mug", "depends_on": [],
+     "success_condition": "the mug is in the gripper above the table"},
+    {"id": "B", "skill": "handover", "arm": "both", "object": "mug", "depends_on": ["A"]},
+    {"id": "C", "skill": "hang", "arm": "any", "object": "mug", "target": "rack", "depends_on": ["B", "Z"]},
+    {"id": "D", "skill": "press", "arm": "any", "object": "bell", "depends_on": []},
+    {"id": "E", "skill": "place", "arm": "any", "object": "cup", "target": "plate", "depends_on": ["D"]}]}
+
+
+def _graph(obj=HANG, side_of=None, arms=ARMS):
+    nodes, errs, warns = tg.validate_graph(obj)
+    assert not errs, errs
+    return tg.TaskGraph("hand the mug over and hang it", tg.allocate_arms(nodes, side_of, arms), arms), warns
+
+
+def test_graph_ids_dependencies_and_conditions():
+    g, warns = _graph()
+    ids = [(n["id"], n["skill"], n.get("llm_id")) for n in g.nodes]
+    # a pick_up is inserted before the cup place: ids shift, the model's ids are remapped
+    assert ids == [("S1", "pick_up", "A"), ("S2", "handover", "B"), ("S3", "hang", "C"), ("S4", "press", "D"),
+                   ("S5", "pick_up", None), ("S6", "place", "E")]
+    by = g.by_id
+    assert by["S3"]["depends_on"] == ["S2"] and any("'Z' dropped" in w for w in warns)
+    assert by["S2"]["depends_source"] == {"S1": "llm"}
+    assert by["S6"]["depends_on"] == ["S4", "S5"] and by["S6"]["depends_source"]["S5"] == "object"
+    assert by["S1"]["success_condition_source"] == "llm"
+    assert by["S3"]["success_condition_source"] == "template" and "rack" in by["S3"]["success_condition"]
+
+
+def test_arm_allocation_follows_the_held_object():
+    g, _ = _graph()
+    by = g.by_id
+    giver = by["S1"]["arms"][0]
+    taker = "left" if giver == "right" else "right"
+    assert by["S2"]["arms"] == ["left", "right"] and by["S2"]["roles"] == {giver: "giver", taker: "taker"}
+    assert by["S3"]["arms"] == [taker] and by["S3"]["arm_source"] == "holding"
+    assert by["S6"]["arms"] == by["S5"]["arms"] and by["S6"]["arm_source"] == "holding"
+    g2, _ = _graph(side_of=lambda n: "left" if n["object"] == "mug" else None)
+    assert g2.by_id["S1"]["arms"] == ["left"] and g2.by_id["S1"]["arm_source"] == "object_side"
+    with pytest.raises(ValueError, match="two arms"):
+        _graph(arms=("right",))
+
+
+def test_fsm_and_mermaid():
+    g, _ = _graph()
+    fsm = g.fsm()
+    taker = next(a for a, r in g.by_id["S2"]["roles"].items() if r == "taker")
+    st = {s["state"]: s for s in fsm[taker]}
+    assert st["S2"]["sync_with"] and st["S3"]["after"] == "S2" and st["S3"]["on_success"] in ("done", "S4", "S5")
+    assert all(s["on_failure"] == "failed" for a in fsm for s in fsm[a])
+    m = g.to_mermaid()
+    assert m.startswith("flowchart LR") and "sync" in m
+    d = json.loads(json.dumps(g.to_dict()))
+    assert tg.TaskGraph.from_dict(d).arm_sequence(taker) == g.arm_sequence(taker)
+
+
+def test_plan_graph_retries_and_rejects_bad_dependencies():
+    bad = {"skills": [{"skill": "handover", "arm": "both", "object": "cube"}]}   # nobody holds the cube
+    answers = iter(["no json", json.dumps(bad), json.dumps(HANG)])
+    g = tg.plan_graph("x", CallableBackend(lambda t: next(answers)), retries=2)
+    errs = [a["errors"] for a in g.metadata["attempts"]]
+    assert errs[0] == ["no JSON object found"] and "no arm holds" in errs[1][0] and errs[2] == []
+    with pytest.raises(ValueError, match="not an earlier node"):
+        n = _graph()[0].nodes
+        n[0]["depends_on"] = ["S3"]
+        tg.TaskGraph("x", n)
+
+
+def test_library_selection_and_support():
+    recs = [{"source": "lib.json", "id": f"S{i}", "skill": "pick_up", "kind": "grasp", "object": o,
+             "object_actor": o, "label": "accepted", "vla_duration_s": d}
+            for i, (o, d) in enumerate([("mug", 2.0), ("mug", 4.0), ("block", 9.0)])]
+    idx = tg.SkillLibraryIndex(recs)
+    g, _ = _graph()
+    s = idx.select(g.by_id["S1"], timeout_factor=2.0, min_s=1.0, max_s=60.0)
+    assert s["n_same_skill"] == 3 and s["n_object_match"] == 2 and s["vla_timeout_s"] == pytest.approx(2 * 3.8)
+    with pytest.raises(ValueError, match="absent from the library"):
+        tg.attach_library(g, idx)
+    tg.attach_library(g, idx, require_support=False)
+    assert any("handover" in w for w in g.metadata["warnings"])
+
+
+def test_entry_gripper_rule():
+    assert entry_gripper({"kind": "grasp"}, "left", 0.0) == 1.0
+    assert entry_gripper({"kind": "place"}, "left", 0.0) == 0.0
+    assert entry_gripper({"kind": "handover", "roles": {"left": "taker", "right": "giver"}}, "left", 0.0) == 1.0
+    assert entry_gripper({"kind": "handover", "roles": {"left": "taker", "right": "giver"}}, "right", 0.0) == 0.0
+
+
+def _obs_with(t, cams=("head", "wrist_left")):
+    from entry_vla.sim.contracts import CameraFrame, Observation
+    return Observation(step=int(t * 10), time=t, arms={}, cameras={
+        c: CameraFrame(c, np.eye(3), np.eye(4), 8, 6, rgb=np.zeros((6, 8, 3), np.uint8)) for c in cams})
+
+
+def test_video_monitor_needs_consecutive_answers():
+    answers = iter(["success", "in_progress", "success", "success"])
+    seen = []
+
+    def fn(turns):
+        seen.append(turns)
+        return json.dumps({"status": next(answers), "evidence": "x"})
+    m = VideoMonitor(CallableBackend(fn), {"ego": ["head"], "wrist": {"left": "wrist_left"}}, period_s=1.0,
+                     window_s=2.0, frames_per_view=2, confirm_success=2)
+    node = {"id": "S1", "arms": ["left"], "vla_instruction": "pick up the mug", "success_condition": "held",
+            "failure_condition": "dropped"}
+    m.start(node, _obs_with(0.0))
+    out = [m.update(_obs_with(t)).status for t in np.arange(0.5, 4.51, 0.5)]
+    assert out == ["in_progress"] * 7 + ["success", "success"]          # queries at 1, 2, 3, 4 s
+    images = [p for p in seen[-1][0]["parts"] if p[0] == "image"]
+    assert len(images) == 4                                              # 2 frames x (head + left wrist)
+    assert len(m.log()) == 4 and m.log()[-1]["decided"] == "success"
+    with pytest.raises(KeyError):
+        m.start({**node, "arms": ["right"]}, _obs_with(0.0))             # wrist_right missing: no silent skip
+
+
+class _AfterSteps(SkillMonitor):
+    """Test stub: success after ``n`` VLA steps."""
+    name = "after_steps"
+
+    def __init__(self, n):
+        self.n = n
+
+    def start(self, node, obs):
+        self.k = 0
+
+    def update(self, obs):
+        self.k += 1
+        return MonitorDecision("success" if self.k >= self.n else "in_progress")
+
+
+def _offset_entry(dz=0.05):
+    def fn(obs, node):
+        out = {}
+        for a in node["arms"]:
+            T = obs.arms[a].T_WE.copy()
+            T[2, 3] += dz
+            out[a] = T
+        return out, {}
+    return OracleEntryPredictor(fn, "offset_test")
+
+
+def test_scheduler_runs_independent_arms_in_parallel_and_orders_dependencies():
+    obj = {"skills": [{"id": "S1", "skill": "press", "arm": "left", "object": "bell"},
+                      {"id": "S2", "skill": "press", "arm": "right", "object": "button"},
+                      {"id": "S3", "skill": "push", "arm": "left", "object": "box", "depends_on": ["S2"]}]}
+    g, _ = _graph(obj)
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    obs = be.reset(seed=0)
+    out = Scheduler(g, _offset_entry(), LinearCartesianPlanner(0.02), HoldArmPolicy(), lambda: _AfterSteps(3),
+                    ExecConfig(max_total_steps=400)).run(be, obs)
+    assert out["all_skills_succeeded"] and out["terminated_by"] == "all_skills_succeeded", out["terminated_by"]
+    rec = {r["id"]: r for r in out["skills"]}
+    assert rec["S1"]["start_step"] == rec["S2"]["start_step"] == 0                       # parallel
+    assert rec["S3"]["start_step"] >= max(rec["S1"]["end_step"], rec["S2"]["end_step"])   # arm order + dependency
+    assert [s["stage"] for s in rec["S1"]["stages"]] == ["entry", "transit", "settle", "flush", "vla", "done"]
+    assert all(v["pos_err_m"] < 0.01 for v in rec["S1"]["arrival"].values())
+    assert out["task_success_predicate"]["use"] == "labelling only"
+
+
+def test_scheduler_stops_on_vla_timeout_and_keeps_the_rest_unstarted():
+    obj = {"skills": [{"skill": "press", "arm": "left", "object": "bell"},
+                      {"skill": "press", "arm": "left", "object": "bell"}]}
+    g, _ = _graph(obj)
+    g.nodes[0]["library"] = {"vla_timeout_s": 0.5}
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, _offset_entry(), LinearCartesianPlanner(0.02), HoldArmPolicy(), lambda: _AfterSteps(10 ** 6),
+                    ExecConfig(max_total_steps=400)).run(be, be.reset(seed=0))
+    assert out["terminated_by"] == "skill_failed:S1:vla:timeout" and out["not_started"] == ["S2"]
+
+
+def test_mock_bimanual_lift_end_to_end():
+    """MOCK backend + oracle entry + oracle monitor: the dual pick_up (arm both) hands over to the mock policy at the
+    same step for both arms and the bar ends up lifted."""
+    g = tg.plan_graph("lift the bar with both hands", CallableBackend(lambda t: json.dumps({"skills": [
+        {"skill": "pick_up", "arm": "both", "object": "bar", "success_condition": "the bar is lifted"}]})))
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    obs = be.reset(seed=3)
+
+    def above_handles(o, node):
+        return {a: MockBackend.downward_pose(o.oracle["handles"][a] + [0, 0, 0.12]) for a in node["arms"]}, {}
+    out = Scheduler(g, OracleEntryPredictor(above_handles, "above_handle"), LinearCartesianPlanner(0.02),
+                    BimanualPolicyArm(MockOraclePolicy()), lambda: OracleMonitor("success"),
+                    ExecConfig(n_action_steps=4, max_total_steps=400)).run(be, obs)
+    assert out["all_skills_succeeded"], out["terminated_by"]
+    r = out["skills"][0]
+    assert r["arms"] == ["left", "right"] and r["entry"]["source"] == "oracle:above_handle"
+    assert out["task_success_predicate"]["value"] is True
+    assert ("acquire" in [e["event"] for e in out["arbiter_log"]])

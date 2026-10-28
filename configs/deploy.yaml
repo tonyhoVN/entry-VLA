@@ -1,0 +1,51 @@
+# Deployment: compose library skills from a user instruction and execute them.
+# Code src/entry_vla/deploy/, CLI scripts/deploy/compose_and_execute.py, method docs/deployment_skill_composition.md.
+seed: 0
+arms: [left, right]
+
+plan:                         # Stage 0: task graph (language model, text only)
+  backend: qwen38             # backend options come from configs/video_segment.yaml (backends.<name>)
+  retries: 1
+  generation:
+    temperature: 0.0          # deterministic plan
+
+library:                      # skill-library records from data curation (docs/skill_library_decomposition.md)
+  glob: data/entry_process/skill_library/*/*/qwen38_skill_v1/skill_library.json
+  require_support: true       # error if a planned skill never occurs in the library (no VLA data behind it)
+  timeout_factor: 2.0         # VLA time budget = factor x p90 VLA-phase duration of the matching library skills
+  min_timeout_s: 5.0
+  max_timeout_s: 60.0
+
+monitor:                      # video-reasoning termination agent (deploy/monitor.py, VideoMonitor)
+  backend: qwen38
+  views:                      # RoboTwin fr3-duo camera names
+    ego: [head_camera]
+    wrist: {left: left_camera, right: right_camera}
+  period_s: 1.0               # simulated seconds between queries
+  window_s: 2.0               # frames span this much time
+  frames_per_view: 4
+  max_side: 640
+  confirm_success: 2          # consecutive identical answers needed
+  confirm_failure: 2
+  retries: 1
+  context: ""                 # extra scene text (e.g. arm colours if the views are tinted)
+
+execution:                    # deploy/runtime.py, ExecConfig
+  n_action_steps: 8
+  max_total_steps: 3000
+  pos_tol: 0.01
+  rot_tol: 0.05
+  vel_tol: 0.02
+  settle_steps: 3
+  max_settle_steps: 30
+  default_vla_timeout_s: {grasp: 20.0, place: 20.0, contact: 20.0, held: 25.0, handover: 30.0}
+  success_key: success        # simulator task predicate, labelling only
+
+planner:                      # motion planner to the entry pose
+  name: linear_cartesian      # only implemented planner (no collision checking; mock / diagnostics)
+  max_step_m: 0.02
+  max_step_rad: 0.1
+
+sim:
+  backend: mock               # only the mock backend is wired; see the doc's "Not implemented yet"
+  max_episodes: 1

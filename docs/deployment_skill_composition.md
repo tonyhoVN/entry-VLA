@@ -1,0 +1,221 @@
+# Deployment: composing library skills from a user instruction
+
+## What this is for
+
+Data curation (`docs/skill_library_decomposition.md`) cuts demonstrations into a library of **skills**. A skill is one
+arm (or both arms) doing one action on one object. Each skill has a **VLA phase**, which starts at an **entry pose**.
+
+At deployment, a user gives a new instruction, for example "pick up the mug, hand it to the other arm and hang it on
+the rack". The robot must:
+
+1. turn the instruction into skills from the library, decide which arm does each one, and decide which skills must
+   wait for others (**Stage 0**);
+2. execute the skills one after another on each arm, and at the same time on the two arms when they are independent;
+3. inside every skill: predict the entry pose, move there with a motion planner, then hand control to the frozen VLA;
+4. decide when each skill has finished, using a video-reasoning model that watches the cameras (**monitor**).
+
+Retrying a failed skill is not part of this version. A failed skill ends the episode.
+
+All code lives in `src/entry_vla/deploy/`:
+
+| File | Content |
+|---|---|
+| `task_graph.py` | Stage 0: prompt, validation, dependencies, arm allocation, library selection, per-arm state machines |
+| `components.py` | Interfaces for the three per-skill parts: entry predictor, motion planner, VLA (one arm) |
+| `monitor.py` | Video-reasoning termination monitor, and an oracle monitor for tests |
+| `runtime.py` | One skill's execution (`SkillRun`) and the two-arm scheduler (`Scheduler`) |
+
+The command-line tool is `scripts/deploy/compose_and_execute.py`, its settings are in `configs/deploy.yaml`, and the
+tests are in `tests/test_deploy.py`.
+
+## Overview
+
+| Step | Uses | Input | Output |
+|---|---|---|---|
+| Stage 0: task graph | language model (text only) | user instruction | skills with arm, object, VLA instruction, dependencies, success and failure conditions |
+| Library selection | skill-library records | task graph | for every skill: matching library skills and a VLA time budget |
+| Execution | entry model, planner, VLA, monitor, simulator | task graph + live observations | per-skill record: entry pose, arrival error, VLA time, monitor answers, outcome |
+
+## Stage 0: the task graph
+
+**Input.** The user instruction.
+
+**Output.** `task_graph.json`: a list of skill nodes, plus one **finite-state machine per arm** (`fsm`), plus a
+diagram (`task_graph.mmd`, Mermaid format).
+
+**How.**
+
+The language model gets the same skill vocabulary and rules as the data-curation plan (pick_up, place, hang, push,
+open, handover, ...; see the Stage 0 table in `docs/skill_library_decomposition.md`). Using the same vocabulary is
+what makes the plan composable from the library. For every skill the model also writes:
+
+- `depends_on`: the earlier skills that must have finished first, because the task needs it ("then", "after", open
+  the drawer before putting something in it);
+- `success_condition`: one sentence describing the end state a camera sees when the skill has succeeded, for example
+  "the mug is held in the gripper above the table". It describes the scene, not the motion;
+- `failure_condition`: one sentence describing what a camera sees when the skill has failed, for example "the mug
+  fell".
+
+The answer is then checked and completed:
+
+1. **Plan rules** (shared with data curation, `skill_decompose.validate_plan`): unknown skill names are rejected, a
+   missing pick-up before a place is inserted, and tool use is recognised.
+2. **Dependency ids.** An inserted pick-up shifts the skill ids, so the model's ids are mapped to the new ones. A
+   dependency on an unknown or later skill is dropped, with a warning.
+3. **Object dependencies.** A skill on an object always waits for the previous skill on the same object, whatever arm
+   does it. For example, the hang waits for the handover, and the handover waits for the pick-up.
+4. **Arm allocation** (`allocate_arms`). Each skill gets a concrete arm:
+   - the arm named in the instruction, if any;
+   - otherwise the arm that holds the object, because an object stays with the arm that picked it up until it is
+     placed or handed over;
+   - a handover uses both arms. The holder is the **giver**, the other arm is the **taker**, and afterwards the taker
+     holds the object;
+   - a free skill goes to the side of the workspace where the object is, when perception provides it (`side_of`).
+     Otherwise it goes to the arm with fewer skills so far.
+5. **Missing conditions** are filled in from a template for the skill type, for example "the mug rests on the table
+   and the gripper has let go of it". The source of each condition (`llm` or `template`) is stored.
+
+If the answer cannot be used, the model gets the errors and one more try (as in data curation).
+
+**State machines.** Each arm executes its skills in plan order. For every arm and skill, `fsm` lists:
+
+- the previous state (`after`);
+- the other-arm skills it waits for (`wait_for`);
+- the arm it must start with, for a two-arm skill (`sync_with`);
+- the next state on success.
+
+Every failure leads to the state `failed`.
+
+**Why there is no deadlock.** Dependencies only point to earlier skills, and each arm runs its skills in plan order.
+So the lowest-numbered unfinished skill never waits for anything unfinished, and it can always start once its arms
+are free.
+
+## Library selection
+
+`SkillLibraryIndex` reads every `skill_library.json` from data curation. It keeps the skills that have a VLA phase and
+a physical event. For each graph node, `select` finds the library skills with the same skill name, and among those the
+ones with a matching object word. It stores:
+
+- how many library skills match, and how many of them are `accepted`;
+- three example records;
+- the median and 90th-percentile duration of their VLA phases.
+
+The VLA time budget of the node is 2 × the 90th percentile, clipped to 5–60 s (`configs/deploy.yaml`, `library`).
+
+If a planned skill never occurs in the library, the VLA was never trained on it. The tool then stops with an error,
+or records a warning when `library.require_support` is false.
+
+## Execution
+
+### One skill (`SkillRun`)
+
+| Stage | What happens | Who commands the arm |
+|---|---|---|
+| entry | The entry predictor proposes the entry pose for each arm of the skill. The gripper is open for a grasp (and for the taker of a handover); otherwise it keeps its current command, so a held object stays held. | — |
+| transit | The motion planner's waypoints move the arm(s) to the entry. | motion planner |
+| settle | The arm holds the entry until it has arrived (1 cm, 0.05 rad) and stopped for 3 steps; at most 30 steps. A two-arm skill waits until **both** arms have settled. | motion planner |
+| flush | The measured pose is commanded once, so no old target stays queued. | motion planner |
+| vla | The policy history is reset. The VLA then runs on the skill's `vla_instruction`, executing 8 waypoints per query. The monitor is asked at a fixed rate whether the skill has succeeded or failed. | VLA |
+| done | Success, or failure with a reason: `entry:error`, `planning:<arm>:...`, `transit:not_arrived`, `monitor:failure` or `vla:timeout`. | — |
+
+Only one owner commands an arm at a time. Every hand-over of control is logged (`arbiter_log`).
+
+### Both arms (`Scheduler`)
+
+Both arms share one control loop and one simulator step. At every step the scheduler:
+
+1. **starts** each skill that is next for each of its arms, whose arms are free, and whose dependencies have
+   succeeded. Independent skills of the two arms therefore start in the same step and run in parallel;
+2. **collects commands** from the running skills. An arm without a skill holds its last pose and gripper command, so
+   an object in the hand stays held between skills;
+3. **steps** the simulator once with the combined two-arm command, then passes the new observation to every running
+   skill.
+
+The episode ends when:
+
+- all skills have succeeded;
+- a skill fails (`skill_failed:<id>:<reason>`);
+- the step budget is used up;
+- the simulator ends the episode.
+
+Skills that were running at that moment are recorded as interrupted. Skills that never started are listed in
+`not_started`.
+
+### The termination monitor (`VideoMonitor`)
+
+**Input.** The latest frames from the ego / exo cameras and the wrist camera of each arm in the skill, plus the
+skill's instruction and its success and failure conditions.
+
+**How.**
+- The monitor keeps the last 4 frames of each camera, spread over the last 2 s.
+- Every 1 s of simulated time during the VLA phase, it asks the vision-language model for
+  `{"status": "in_progress" | "success" | "failure", "evidence": ...}`.
+- The prompt asks it to judge only the end state already visible in the latest frames, not one that is about to
+  happen.
+- **Debouncing.** A status counts only after 2 consecutive identical answers. One optimistic answer therefore does
+  not end a skill, at the cost of about one extra query period.
+- An unusable answer counts as `in_progress`.
+- A missing camera is an error, never silently skipped.
+
+In simulation the query blocks the control loop: simulated time stops while the model answers. Each answer's wall
+latency is recorded. On a real robot the query would run beside the controller; this is not implemented.
+
+`OracleMonitor` reads the simulator's success flag instead. It exists only for pipeline tests and labelled
+diagnostics, and its result is never reported as a monitor result.
+
+### What is measured
+
+- **Task success** is read from the simulator's task predicate at the end (`task_success_predicate`). It is used only
+  as a label. Neither the monitor nor any policy reads it.
+- A run is a success only if the predicate holds. `all_skills_succeeded` only says that the monitor accepted every
+  skill. The two can disagree, and that disagreement measures the monitor.
+- Every record names its components (`components`), including whether the entry predictor or the monitor is an
+  oracle.
+
+## Running it
+
+```bash
+# Stage 0 only (model server running: scripts/phase_split/serve_vlm.sh serve qwen38_27b); on the server checkout,
+# where the skill libraries are
+python scripts/deploy/compose_and_execute.py plan \
+    --instruction "pick up the mug, hand it to the other arm and hang it on the rack" --out runs/deploy/plan_mug
+
+# pipeline check on the MOCK backend (oracle entry, oracle monitor, mock policy)
+python scripts/deploy/compose_and_execute.py run-mock --out runs/deploy/mock_lift --seed 0
+
+# --dry-run on either: check the config (and print the Stage 0 prompt); no model, no simulator
+```
+
+Outputs:
+- `task_graph.json`: nodes, `fsm` and metadata with all model attempts;
+- `task_graph.mmd`: the state-machine diagram;
+- for `run-mock`, `episode_seed<k>.json` per episode.
+
+## Status and what is not implemented yet
+
+**Checked.**
+- 10 offline tests with mocked model answers:
+  - graph ids, dependencies and arm allocation, including a handover;
+  - monitor debouncing;
+  - parallel and ordered scheduling;
+  - VLA timeout;
+  - a mock end-to-end two-arm lift.
+- One `run-mock` episode: all skills accepted, task predicate true.
+
+All of these use the MOCK backend and oracle parts. They test the pipeline only, not any model.
+
+**Not implemented yet**, needed before the first simulator run:
+
+1. **RoboTwin backend adapter.** RoboTwin is not a `SimBackend` yet. Deployment needs `reset`, `step` with absolute
+   TCP targets for both arms, the head and wrist cameras, and the task's success check.
+2. **Planner adapter.** A collision-aware planner (RoboTwin's cuRobo) behind `ArmPlanner`. The included straight-line
+   planner checks no collisions.
+3. **One-arm VLA client.** An `ArmPolicy` that talks to a pi0.5 server for the wrist-only, entry-frame skill
+   checkpoint (training started 2026-10-28). That server does not exist yet.
+4. **Entry model wiring.** A `CallableEntryPredictor` that builds the diffusion model's inputs from observations only:
+   - the object point cloud from detection masks, with views merged, not filtered;
+   - ego / exo crops;
+   - the skill's instruction.
+
+   Until then, entry poses can only come from labelled oracles.
+5. **Re-execution after a failed skill.**
