@@ -5,6 +5,8 @@ Observation (no joint state):
   state   (10,) TCP [xyz, rot6d (X-VLA layout R[:, :2] row-major), gripper (1 = closed)], world frame
           (pi0.5 discretises it into the language prompt: discrete_state_input=True, the pi0.5 default)
   prompt  RLBench variation description
+Wrist only (cameras=("wrist",), train_pi05.py --cameras wrist): front / overhead slots get a zero image with
+image_mask False, so the model attends to the wrist RGB alone.
 Optional wrist depth (--depth, scripts/pi05/pi0_depth.py): the wrist camera's metric depth clipped to
 [0.05, 0.5] m and scaled to [0, 1] (wrist_depth_u8), fed as a 4th image "left_wrist_0_depth" whose tokens
 attend only to the wrist RGB tokens (and themselves); the action expert reads them.
@@ -21,6 +23,7 @@ import os
 import numpy as np
 
 CAMERAS = ("front", "overhead", "wrist")
+SLOTS = {"front": "base_0_rgb", "wrist": "left_wrist_0_rgb", "overhead": "right_wrist_0_rgb"}   # camera -> pi0.5 slot
 FPS = 30
 CONFIG_NAME = "pi05_rlbench_manip"
 DEPTH_KEY = "left_wrist_0_depth"          # pi0.5 image slot of the wrist depth (model input name)
@@ -148,12 +151,14 @@ if HAVE_OPENPI:
     class RLBenchInputs(_t.DataTransformFn):
         model_type: _model.ModelType
         depth: bool = False
+        cameras: tuple = CAMERAS
 
         def __call__(self, data: dict) -> dict:
+            imgs = {SLOTS[c]: _img(data[c]) for c in self.cameras}
+            blank = np.zeros_like(next(iter(imgs.values())))
             out = {"state": np.asarray(data["state"], np.float32),
-                   "image": {"base_0_rgb": _img(data["front"]), "left_wrist_0_rgb": _img(data["wrist"]),
-                             "right_wrist_0_rgb": _img(data["overhead"])},
-                   "image_mask": {"base_0_rgb": np.True_, "left_wrist_0_rgb": np.True_, "right_wrist_0_rgb": np.True_}}
+                   "image": {slot: imgs.get(slot, blank) for slot in SLOTS.values()},
+                   "image_mask": {slot: np.bool_(slot in imgs) for slot in SLOTS.values()}}
             if self.depth:
                 out["image"][DEPTH_KEY] = _img(data["wrist_depth"])
                 out["image_mask"][DEPTH_KEY] = np.True_
@@ -199,14 +204,15 @@ if HAVE_OPENPI:
     @dataclasses.dataclass(frozen=True)
     class RLBenchDataConfig(_cfg.DataConfigFactory):
         depth: bool = False
+        cameras: tuple = CAMERAS
 
         def create(self, assets_dirs, model_config):
-            keys = {"front": "front", "overhead": "overhead", "wrist": "wrist", "state": "state",
-                    "actions": "actions", "prompt": "prompt"}
+            keys = {**{c: c for c in self.cameras}, "state": "state", "actions": "actions", "prompt": "prompt"}
             if self.depth:
                 keys["wrist_depth"] = "wrist_depth"
             repack = _t.Group(inputs=[_t.RepackTransform(keys)])
-            data_tf = _t.Group(inputs=[RLBenchInputs(model_type=model_config.model_type, depth=self.depth)],
+            data_tf = _t.Group(inputs=[RLBenchInputs(model_type=model_config.model_type, depth=self.depth,
+                                                     cameras=tuple(self.cameras))],
                                outputs=[RLBenchOutputs()])
             return dataclasses.replace(self.create_base_config(assets_dirs, model_config), repack_transforms=repack,
                                        data_transforms=data_tf,
@@ -216,7 +222,8 @@ if HAVE_OPENPI:
 def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench_manip_all", steps=20000,
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
                       assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False, depth_adapter=False,
-                      depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None, pointcloud=False):
+                      depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None, pointcloud=False,
+                      cameras=CAMERAS, config_name=CONFIG_NAME):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
@@ -227,6 +234,9 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # depth_adapter: own depth encoder as a zero-gated residual on the wrist RGB tokens (pi0_depth.Pi0DepthAdapter)
     # init_ckpt: warm start from a trained checkpoint dir (<step>/), LR curve continued at step lr_offset
     # pointcloud: wrist point-cloud tokens read only by the actions (pi0_depth.Pi0PointCloud), depth [0.07, 0.2] m
+    # cameras: dataset image keys fed to the model (subset of CAMERAS); the other slots are masked out
+    if not cameras or set(cameras) - set(CAMERAS):
+        raise ValueError(f"cameras must be a non-empty subset of {CAMERAS}: {cameras}")
     cls, extra = pi0_config.Pi0Config, {}
     if pointcloud:
         from pi0_depth import Pi0PointCloudConfig
@@ -247,11 +257,11 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     if assets_base_dir:
         kw["assets_base_dir"] = assets_base_dir
     return _cfg.TrainConfig(
-        name=CONFIG_NAME,
+        name=config_name,
         exp_name=exp_name,
         model=model,
         freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
-        data=RLBenchDataConfig(repo_id=repo_id, depth=depth, base_config=_cfg.DataConfig(prompt_from_task=True)),
+        data=RLBenchDataConfig(repo_id=repo_id, depth=depth, cameras=tuple(cameras), base_config=_cfg.DataConfig(prompt_from_task=True)),
         weight_loader=(WarmStartWeightLoader(os.path.join(os.path.abspath(init_ckpt), "params")) if init_ckpt else
                        WarmStartWeightLoader(base) if (pointcloud or depth_adapter) else
                        weight_loaders.CheckpointWeightLoader(base)),

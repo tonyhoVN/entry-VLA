@@ -53,6 +53,11 @@ def main():
                     help="with --init-ckpt: read the cosine LR curve at step + offset (continue the source run)")
     ap.add_argument("--lr-decay-steps", type=int, default=0, help="with --init-ckpt: cosine length (0 = offset + steps)")
     ap.add_argument("--no-wandb", action="store_true", help="disable the offline wandb log (loss curves)")
+    ap.add_argument("--cameras", default=",".join(pi05_rlbench.CAMERAS),
+                    help="dataset cameras fed to the model, comma-separated (e.g. 'wrist' for the RoboTwin skill "
+                         "dataset of export_pi05_skill_lerobot.py); other image slots are masked out")
+    ap.add_argument("--config-name", default=pi05_rlbench.CONFIG_NAME,
+                    help="openpi config name (checkpoints under <out>/checkpoints/<config-name>/<exp-name>)")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=5e-5)
     ap.add_argument("--save-interval", type=int, default=2000)
@@ -79,14 +84,14 @@ def main():
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
         save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, depth_adapter=a.depth_adapter, pointcloud=a.pointcloud,
-        init_ckpt=a.init_ckpt, lr_offset=a.lr_offset, lr_decay_steps=a.lr_decay_steps or None, wandb=not a.no_wandb,
+        cameras=tuple(a.cameras.split(",")), config_name=a.config_name, init_ckpt=a.init_ckpt, lr_offset=a.lr_offset, lr_decay_steps=a.lr_decay_steps or None, wandb=not a.no_wandb,
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
         import dataclasses
         cfg = pi05_rlbench.register(dataclasses.replace(cfg, resume=True))
     ds_dir = os.path.join(os.environ["HF_LEROBOT_HOME"], a.repo_id)
     print(f"config {cfg.name}/{cfg.exp_name}: steps {cfg.num_train_steps}, batch {cfg.batch_size}, "
-          f"horizon {cfg.model.action_horizon}, model {type(cfg.model).__name__}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
+          f"horizon {cfg.model.action_horizon}, cameras {a.cameras}, model {type(cfg.model).__name__}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
     if a.dry_run:
         return
     stats = os.path.join(str(cfg.assets_dirs), a.repo_id, "norm_stats.json")

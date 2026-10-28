@@ -1,0 +1,73 @@
+import importlib.util
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts", "pi05"))
+import export_pi05_skill_lerobot as ex  # noqa: E402
+import pi05_rlbench  # noqa: E402
+
+
+def _quat_wxyz_z(theta):
+    return np.array([np.cos(theta / 2), 0.0, 0.0, np.sin(theta / 2)])
+
+
+def _states(T=6):
+    tcp = np.stack([np.r_[[0.1 * k, 0.2, 1.0], _quat_wxyz_z(0.1 * k)] for k in range(T)])
+    return {"tcp_pose/right": tcp,
+            "finger_qpos/right": np.stack([[0.04, 0.04]] * 3 + [[0.01, 0.01]] * (T - 3)),
+            "gripper_cmd/right": np.r_[[1.0] * 2, [0.0] * (T - 2)]}
+
+
+def test_vla_runs_merges_consecutive_vla_phases_only():
+    sk = {"phases": [{"executor": "motion_planner", "start_frame": 0, "end_frame": 9},
+                     {"executor": "vla", "start_frame": 10, "end_frame": 20},
+                     {"executor": "vla", "start_frame": 21, "end_frame": 30},
+                     {"executor": "motion_planner", "start_frame": 31, "end_frame": 40},
+                     {"executor": "vla", "start_frame": 41, "end_frame": 50}]}
+    assert ex.vla_runs(sk) == [(10, 30), (41, 50)]
+    assert ex.vla_runs({"phases": []}) == [] and ex.vla_runs({}) == []
+
+
+def test_tcp10_rotation_matches_quaternion():
+    v = ex.tcp10(np.r_[[1.0, 2.0, 3.0], _quat_wxyz_z(0.5)][None], [0.25])[0]
+    c, s = np.cos(0.5), np.sin(0.5)
+    np.testing.assert_allclose(v[:3], [1, 2, 3])
+    np.testing.assert_allclose(v[3:9], np.array([[c, -s], [s, c], [0, 0]]).reshape(6), atol=1e-6)
+    assert v[9] == pytest.approx(0.25)
+
+
+def test_segment_world_frame_targets_and_gripper():
+    state, act = ex.segment_arrays(_states(), "right", 1, 4, 0.04, frame="world")
+    assert state.shape == act.shape == (4, 10)
+    np.testing.assert_allclose(act[:-1, :9], state[1:, :9], atol=1e-6)    # target = next measured pose
+    np.testing.assert_allclose(act[-1, :9], state[-1, :9], atol=1e-6)     # last step holds
+    np.testing.assert_allclose(state[:, 9], [0, 0, 0.75, 0.75])           # measured closedness
+    np.testing.assert_allclose(act[:, 9], [1, 1, 1, 1])                   # commanded close at frames 2..5
+
+
+def test_segment_entry_frame_starts_at_identity_and_round_trips():
+    S = _states()
+    w_state, w_act = ex.segment_arrays(S, "right", 1, 4, 0.04, frame="world")
+    state, act = ex.segment_arrays(S, "right", 1, 4, 0.04, frame="entry")
+    np.testing.assert_allclose(state[0, :9], [0, 0, 0, 1, 0, 0, 1, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(pi05_rlbench.from_entry_frame(w_state[0], act), w_act, atol=1e-5)
+    np.testing.assert_allclose(state[:, 9], w_state[:, 9])
+
+
+def test_eps_range():
+    assert ex.eps_range("18-19") == {18, 19}
+    assert ex.eps_range("0,3-4") == {0, 3, 4}
+
+
+@pytest.mark.skipif(importlib.util.find_spec("openpi") is None, reason="openpi not installed")
+def test_wrist_only_inputs_mask_other_slots():
+    from openpi.models import model as _model
+    tf = pi05_rlbench.RLBenchInputs(model_type=_model.ModelType.PI05, cameras=("wrist",))
+    img = np.full((240, 320, 3), 7, np.uint8)
+    out = tf({"wrist": img, "state": np.zeros(10), "actions": np.zeros((4, 10)), "prompt": "pick up the cup"})
+    assert list(out["image"]) == ["base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb"]
+    assert out["image_mask"]["left_wrist_0_rgb"] and not out["image_mask"]["base_0_rgb"]
+    assert not out["image_mask"]["right_wrist_0_rgb"] and out["image"]["base_0_rgb"].max() == 0
