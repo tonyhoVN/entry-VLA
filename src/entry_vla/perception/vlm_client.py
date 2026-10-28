@@ -9,9 +9,11 @@ import re
 import urllib.request
 
 
-def post(base_url, payload, timeout):
+def post(base_url, payload, timeout, api_key=None):
+    """api_key: hosted APIs (DeepSeek); local vLLM servers take any token."""
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer EMPTY"})
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": f"Bearer {api_key or 'EMPTY'}"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 

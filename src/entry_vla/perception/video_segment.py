@@ -567,16 +567,19 @@ def _jpeg_data_url(img: np.ndarray, quality: int) -> str:
 
 
 class OpenAICompatBackend:
-    """VLM served by vLLM's OpenAI-compatible API (Cosmos 3 Reasoner, Qwen3-VL). Frames mode sends
-    one image per frame: the server needs an image limit >= the frame count (vLLM --limit-mm-per-prompt)."""
+    """VLM served by vLLM's OpenAI-compatible API (Cosmos 3 Reasoner, Qwen3-VL), or a hosted one (DeepSeek: key from
+    the environment variable api_key_env, never from a config file). Frames mode sends one image per frame: the
+    server needs an image limit >= the frame count (vLLM --limit-mm-per-prompt)."""
 
     supports = ("frames", "video")
 
     def __init__(self, name: str = "vllm", base_url: str = "http://localhost:8000/v1", model: Optional[str] = None,
                  temperature: float = 0.0, top_p: float = 1.0, repetition_penalty: float = 1.0, max_tokens: int = 4096,
                  seed: int = 0, timeout: float = 600, jpeg_quality: int = 90,
-                 extra_body: Optional[Dict[str, Any]] = None):
+                 extra_body: Optional[Dict[str, Any]] = None, api_key_env: Optional[str] = None,
+                 supports: Sequence[str] = ("frames", "video")):
         self.name, self.base_url, self.model, self.timeout, self.jpeg_quality = name, base_url, model, timeout, jpeg_quality
+        self.api_key_env, self.supports = api_key_env, tuple(supports)
         self.gen = {"temperature": temperature, "top_p": top_p, "repetition_penalty": repetition_penalty,
                     "max_tokens": max_tokens, "seed": seed, **(extra_body or {})}
 
@@ -601,9 +604,14 @@ class OpenAICompatBackend:
 
     def generate(self, turns: List[Turn]) -> Tuple[str, Dict[str, Any]]:
         from .vlm_client import post, served_model
+        key = None
+        if self.api_key_env:
+            key = os.environ.get(self.api_key_env)
+            if not key:
+                raise RuntimeError(f"{self.name}: set the API key in ${self.api_key_env}")
         if self.model is None:
             self.model = served_model(self.base_url)
-        rep = post(self.base_url, {"model": self.model, **self.payload(turns)}, self.timeout)
+        rep = post(self.base_url, {"model": self.model, **self.payload(turns)}, self.timeout, api_key=key)
         ch = rep["choices"][0]
         return ch["message"]["content"] or "", {"finish_reason": ch.get("finish_reason"), "usage": rep.get("usage")}
 
@@ -673,6 +681,10 @@ BACKENDS: Dict[str, Callable[..., Any]] = {
         **kw, "extra_body": {"top_k": 20, "presence_penalty": 1.5,
                              "chat_template_kwargs": {"enable_thinking": False}, **(kw.get("extra_body") or {})}}),
     "qwen3vl": lambda **kw: Qwen3VLBackend(**kw),
+    # hosted DeepSeek V4.1-Flash (text + images, no video input): key in $DEEPSEEK_API_KEY
+    "deepseek": lambda **kw: OpenAICompatBackend(**{"name": "deepseek", "base_url": "https://api.deepseek.com/v1",
+                                                    "model": "deepseek-flash", "api_key_env": "DEEPSEEK_API_KEY",
+                                                    "supports": ("frames",), **kw}),
 }
 
 

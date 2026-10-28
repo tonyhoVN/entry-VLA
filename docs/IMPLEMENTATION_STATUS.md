@@ -558,3 +558,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Offline val eval (2026-10-28): `scripts/pi05/eval_pi05_skill_offline.py` (H-step chunk error on the val LeRobot set,
   per task / skill / arm / coordination, hold-pose baseline). Checked on the server: tests, --dry-run (143 segments,
   1415 samples at stride 5), val loading. Not run on any checkpoint yet. Wrist-only exports deleted.
+
+## Stage 0 + 1 with a hosted model: DeepSeek V4.1-Flash, one episode (2026-10-28)
+- **What:** new backend `deepseek` (`video_segment.BACKENDS`, `configs/video_segment.yaml`): DeepSeek's OpenAI-compatible API, model `deepseek-flash` (text + images, no video input, so frames mode only). The key is read from `$DEEPSEEK_API_KEY` and is never stored in a config or the repo. `vlm_client.post` takes an optional key.
+- **Media for Stage 1 alone:** `scripts/phase_split/coarse_media.py` writes one clip per skill, a labelled full video per arm and a timeline comparing several coarse JSONs. No Stage 2 is needed.
+- **Run (one episode, hanging_mug episode 0, server):** `skill_segment.py --backend deepseek` → `skill_coarse/hanging_mug/episode_0000000/deepseek_skill_v1.json`; media in `skill_coarse_media/hanging_mug/episode_0000000/deepseek_skill_v1/`.
+- **Arm assignment vs the simulator-contact library (s2gt):**
+  - The instruction says "left arm", but in the demo the left arm picks up and sets down the mug, and the right arm picks it up again and hangs it.
+  - DeepSeek gives pick up / set down to the left arm and pick up / hang to the right arm, which matches s2gt. Its only arm error is the rotation: it gives it to the left arm, while s2gt puts it on the right.
+  - Qwen3.8-27B follows the instruction and gives everything to the left arm.
+- **Caveat:** this is one episode, not an evaluation. Stage 2/3 were not run on the DeepSeek output.
+- **Tests:** `tests/test_coarse_media.py` (3 passed; mocked, no API call).
