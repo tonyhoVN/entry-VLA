@@ -41,7 +41,7 @@ backends:
     base_url: https://api.deepseek.com/v1
     model: deepseek-flash
     temperature: 0.0
-    max_tokens: 16384       # reasoning tokens count against this
+    max_tokens: 65536       # reasoning tokens count against this (16384 truncated a handover answer)
     seed: 0
     timeout: 900
   qwen3vl:                  # local transformers, HF cache only (no downloads)

@@ -567,5 +567,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - The instruction says "left arm", but in the demo the left arm picks up and sets down the mug, and the right arm picks it up again and hangs it.
   - DeepSeek gives pick up / set down to the left arm and pick up / hang to the right arm, which matches s2gt. Its only arm error is the rotation: it gives it to the left arm, while s2gt puts it on the right.
   - Qwen3.8-27B follows the instruction and gives everything to the left arm.
-- **Caveat:** this is one episode, not an evaluation. Stage 2/3 were not run on the DeepSeek output.
+- **Three more tasks (episode 0 each):**
+  - *lift_pot* (both arms lift one pot): matches s2gt (both arms pick up together).
+  - *handover_block*: arms match s2gt. The handover boundary is earlier than the s2gt contact (right arm receives at frame 130–170; s2gt hands off at frame 220).
+  - *place_dual_shoes* (parallel): the per-arm answers are physically right (each arm picks up one shoe and places it), but the Stage 0 plan did not name the shoes apart. It gave two identical "pick up shoe" and two "place shoe" skills with arm "any", and both arms claimed S1 and S3. Stage 1 merging therefore assigned no skill to either arm. Qwen3.8's plan named them "left shoe" and "right shoe". Open fix: a plan rule that names parallel duplicates by side, or merging two arms' claims of one "any" skill as a per-arm pair.
+  - The first handover run failed because reasoning used up the 16384-token cap and the JSON answer was cut off. The cap is now 65536.
+- **Caveat:** single episodes, not an evaluation. Stage 2/3 were not run on the DeepSeek output.
 - **Tests:** `tests/test_coarse_media.py` (3 passed; mocked, no API call).
