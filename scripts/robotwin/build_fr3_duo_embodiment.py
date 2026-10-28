@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Build the RoboTwin 2.0 embodiment ``fr3-duo`` from the prismatic_fr3_duo URDF; optionally register it.
 
-Writes <robotwin_root>/assets/embodiments/fr3-duo/:
+Writes <robotwin_root>/assets/embodiments/<name>/ (name from the config: fr3-duo, fr3-duo-soft):
   fr3_duo.urdf (slider fixed, no mimic tags, relative meshes, left/right_camera links), fr3_duo.srdf,
   config.yml, curobo_{left,right}_tmp.yml (+ resolved curobo_{left,right}.yml), collision_fr3_{left,right}.yml,
-  meshes/ (only the referenced franka_description meshes), build_report.json
---register also edits RoboTwin's env_cfg/task_config: _embodiment_config.yml (+fr3-duo), _camera_config.yml
-(+wrist camera type) and writes demo_clean_fr3duo.yml (demo_clean with embodiment [fr3-duo]) and
-demo_smoke_fr3duo.yml (the same with episode_num 1).
+  meshes/ (only the referenced meshes), build_report.json
+--register also edits RoboTwin's env_cfg/task_config: _embodiment_config.yml (+<name>), _camera_config.yml
+(+wrist camera type) and writes demo_{clean,smoke,robodojo,single}_<tag>.yml (tag from the config, e.g. fr3duo).
 
 No SAPIEN/cuRobo needed; nothing is simulated. Run in any env with numpy/scipy/pyyaml (e.g. entryvla):
   python scripts/robotwin/build_fr3_duo_embodiment.py --robotwin-root ext/RoboTwin --register
   python scripts/robotwin/build_fr3_duo_embodiment.py --robotwin-root ext/RoboTwin --dry-run
+  python scripts/robotwin/build_fr3_duo_embodiment.py --config configs/robotwin/fr3_duo_soft.yaml \
+      --robotwin-root ext/RoboTwin --register --mesh-roots prismatic_fr3_duo_description=<package dir>
 """
 
 import argparse
@@ -53,6 +54,8 @@ def main():
     p.add_argument("--no-meshes", action="store_true", help="skip copying meshes (structure-only build)")
     p.add_argument("--save-path", default="./data",
                    help="save_path of demo_robodojo_fr3duo.yml (RoboTwin appends <config>/<task>/<embodiment>)")
+    p.add_argument("--mesh-roots", nargs="*", default=[], metavar="PKG=DIR",
+                   help="override config mesh_roots (ROS package dirs that package://PKG/ resolves to)")
     p.add_argument("--dry-run", action="store_true", help="validate and print a summary; write nothing")
     for k in ("urdf", "srdf", "mesh_root", "panda_collision_spheres"):
         p.add_argument("--" + k.replace("_", "-"), help=f"override config '{k}' (input path)")
@@ -67,6 +70,9 @@ def main():
     if not os.path.isdir(os.path.join(rt, "envs", "robot")):
         sys.exit(f"{rt} does not look like a RoboTwin checkout (no envs/robot)")
     name = cfg.get("name", F.EMBODIMENT_NAME)
+    tag = cfg.get("task_config_tag", "fr3duo")
+    mesh_roots = {"franka_description": cfg["mesh_root"], **cfg.get("mesh_roots", {}),
+                  **dict(kv.split("=", 1) for kv in a.mesh_roots)}
     out = os.path.join(rt, "assets", "embodiments", name)
 
     src_urdf = F.expand(cfg["urdf"], REPO)
@@ -74,7 +80,8 @@ def main():
     with open(F.expand(cfg["wrist_camera_from"], REPO)) as f:
         wc = (yaml.safe_load(f) or {}).get("wrist_camera")
     spec = WristCameraSpec(**wc) if wc else None
-    urdf_text, meshes = F.build_urdf(src_urdf, layout, spec, float(cfg.get("slider", 0.0)))
+    urdf_text, meshes = F.build_urdf(src_urdf, layout, spec, float(cfg.get("slider", 0.0)), packages=list(mesh_roots),
+                                     link_colors=cfg.get("link_colors"))
     q_home = F.home_q(layout, cfg["home_tcp_root"])
     emb = F.embodiment_config(cfg, q_home)
     spheres_tmp = {arm: f"${{ASSETS_PATH}}/assets/embodiments/{name}/collision_fr3_{arm}.yml" for arm in ARMS}
@@ -93,11 +100,11 @@ def main():
         print(json.dumps({k: v for k, v in report.items() if k != "T_tcp_camera_sapien"}, indent=1))
         return
 
-    mesh_root = F.expand(cfg["mesh_root"], REPO)
+    src = {m: os.path.join(F.expand(mesh_roots[m[0]], REPO), m[1]) for m in meshes}
     if not a.no_meshes:
-        missing = [m for m in meshes if not os.path.isfile(os.path.join(mesh_root, m))]
+        missing = [p for p in src.values() if not os.path.isfile(p)]
         if missing:
-            sys.exit(f"meshes missing under {mesh_root}: {missing[:5]}")
+            sys.exit(f"meshes missing: {missing[:5]}")
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "fr3_duo.urdf"), "w") as f:
         f.write('<?xml version="1.0" ?>\n' + urdf_text + "\n")
@@ -107,7 +114,7 @@ def main():
     panda = load_panda_spheres(F.expand(cfg["panda_collision_spheres"], REPO))
     assets_root = rt
     for arm in ARMS:
-        dump(os.path.join(out, f"collision_fr3_{arm}.yml"), F.collision_spheres(panda, arm))
+        dump(os.path.join(out, f"collision_fr3_{arm}.yml"), F.collision_spheres(panda, arm, cfg.get("extra_spheres")))
         tmp = os.path.join(out, f"curobo_{arm}_tmp.yml")
         dump(tmp, curobo[arm])
         with open(tmp) as f:   # what RoboTwin's update_embodiment_config_path.py produces
@@ -116,9 +123,9 @@ def main():
             f.write(resolved)
     if not a.no_meshes:
         for m in meshes:
-            dst = os.path.join(out, F.MESH_DIR, m)
+            dst = os.path.join(out, F.mesh_dst(*m))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(os.path.join(mesh_root, m), dst)
+            shutil.copy2(src[m], dst)
     with open(os.path.join(out, "build_report.json"), "w") as f:
         json.dump(report, f, indent=1)
 
@@ -140,18 +147,17 @@ def main():
         demo["embodiment"] = [name]
         if cam_type is not None:
             demo.setdefault("camera", {})["wrist_camera_type"] = cfg["wrist_camera_type"]
-        dump(os.path.join(tc, "demo_clean_fr3duo.yml"), demo)
+        dump(os.path.join(tc, f"demo_clean_{tag}.yml"), demo)
         smoke = dict(demo, episode_num=1)   # bounded first collection run
-        dump(os.path.join(tc, "demo_smoke_fr3duo.yml"), smoke)
+        dump(os.path.join(tc, f"demo_smoke_{tag}.yml"), smoke)
         # RoboDojo-task collection: 20 demos, object poses/models random per seed, table + background fixed
         fixed = {"random_background": False, "cluttered_table": False, "clean_background_rate": 1,
                  "random_head_camera_dis": 0, "random_table_height": 0, "random_light": False,
                  "crazy_random_light_rate": 0}
         robodojo = dict(demo, episode_num=20, domain_randomization=fixed, save_path=a.save_path)
-        dump(os.path.join(tc, "demo_robodojo_fr3duo.yml"), robodojo)
-        dump(os.path.join(tc, "demo_single_fr3duo.yml"), dict(robodojo, episode_num=1))   # 1 demo per task
-        print(f"registered {name} in {tc} (+ demo_clean_fr3duo.yml, demo_smoke_fr3duo.yml, demo_robodojo_fr3duo.yml, "
-              f"demo_single_fr3duo.yml)")
+        dump(os.path.join(tc, f"demo_robodojo_{tag}.yml"), robodojo)
+        dump(os.path.join(tc, f"demo_single_{tag}.yml"), dict(robodojo, episode_num=1))   # 1 demo per task
+        print(f"registered {name} in {tc} (+ demo_{{clean,smoke,robodojo,single}}_{tag}.yml)")
     print(f"wrote {out}: {len(meshes)} meshes, home_q {np.round(q_home['left'], 3).tolist()} / "
           f"{np.round(q_home['right'], 3).tolist()}")
 

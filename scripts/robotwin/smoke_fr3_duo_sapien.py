@@ -64,8 +64,8 @@ def main():
         cfg = yaml.safe_load(f)
     urdf = os.path.join(d, cfg["urdf_path"])
     joints = parse_urdf_joints(urdf)
-    layout = DuoFrankaLayout.from_urdf(os.path.join(REPO, "configs/robots/prismatic_fr3_duo.urdf"),
-                                       rail_xyz=(0, 0, 0))
+    with open(os.path.join(d, "build_report.json")) as f:   # the source URDF this embodiment was built from
+        layout = DuoFrankaLayout.from_urdf(json.load(f)["source_urdf"], rail_xyz=(0, 0, 0))
 
     if a.rt:
         sapien.render.set_camera_shader_dir("rt")

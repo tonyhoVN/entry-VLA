@@ -29,7 +29,9 @@ EMBODIMENT_NAME = "fr3-duo"
 ROOT_LINK = "rail_link"
 # OpenCV optical frame -> SAPIEN camera frame (x forward = cv z, y left = -cv x, z up = -cv y).
 R_CV_SAPIEN = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
-PACKAGE_PREFIX = "package://franka_description/"
+PACKAGE_PREFIX = "package://"
+# ROS package -> sub-folder of meshes/ ("" keeps the franka_description paths of the first fr3-duo build)
+PACKAGE_DIRS = {"franka_description": ""}
 MESH_DIR = "meshes"
 # franka-panda cuRobo link names -> FR3 duo link names ("{a}" = arm prefix).
 PANDA_LINK_MAP = {**{f"panda_link{i}": f"{{a}}_fr3_link{i}" for i in range(9)}, "panda_hand": "{a}_fr3_hand",
@@ -51,9 +53,17 @@ def T_tcp_camera_sapien(layout: DuoFrankaLayout, arm: str, spec: WristCameraSpec
     return invert_T(layout.T_flange_tcp(arm)) @ spec.T_flange_cam(layout, arm) @ make_T(R_CV_SAPIEN)
 
 
+def mesh_dst(package: str, rel: str) -> str:
+    """Embodiment-relative path of a ``package://<package>/<rel>`` mesh."""
+    return "/".join(x for x in (MESH_DIR, PACKAGE_DIRS.get(package, package), rel) if x)
+
+
 def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCameraSpec],
-               slider: float = 0.0) -> Tuple[str, List[str]]:
-    """Rewritten URDF text and the ``package://franka_description/`` relative mesh paths it needs."""
+               slider: float = 0.0, packages: Sequence[str] = ("franka_description",),
+               link_colors: Optional[Dict[str, Sequence[float]]] = None) -> Tuple[str, List[Tuple[str, str]]]:
+    """Rewritten URDF text and the ``(package, relative path)`` of every mesh it needs.
+
+    ``link_colors``: link-name suffix -> rgba, given to visuals of those links that have no material."""
     tree = ET.parse(src_urdf)
     root = tree.getroot()
     root.set("name", "fr3_duo_robotwin")
@@ -72,11 +82,17 @@ def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCamer
     meshes = []
     for m in root.iter("mesh"):
         fn = m.get("filename")
-        if not fn.startswith(PACKAGE_PREFIX):
-            raise ValueError(f"unexpected mesh path {fn}")
-        rel = fn[len(PACKAGE_PREFIX):]
-        meshes.append(rel)
-        m.set("filename", f"{MESH_DIR}/{rel}")
+        pkg, _, rel = fn[len(PACKAGE_PREFIX):].partition("/")
+        if not fn.startswith(PACKAGE_PREFIX) or pkg not in packages:
+            raise ValueError(f"unexpected mesh path {fn} (packages: {list(packages)})")
+        meshes.append((pkg, rel))
+        m.set("filename", mesh_dst(pkg, rel))
+    for link in root.findall("link"):
+        rgba = next((c for suf, c in (link_colors or {}).items() if link.get("name").endswith(suf)), None)
+        for v in link.findall("visual") if rgba is not None else []:
+            if v.find("material") is None:
+                mat = ET.SubElement(v, "material", name=f"{link.get('name')}_color")
+                ET.SubElement(mat, "color", rgba=_fmt(rgba))
     if spec is not None:
         for arm in ARMS:
             ET.SubElement(root, "link", name=f"{arm}_camera")
@@ -102,8 +118,11 @@ def clean_srdf(src_srdf: str, link_names: Sequence[str]) -> str:
 
 
 def home_q(layout: DuoFrankaLayout, home_tcp_root: Dict[str, Sequence[float]]) -> Dict[str, List[float]]:
-    """URDF/DH joint angles (no simulator offsets: RoboTwin loads the URDF directly)."""
-    return {a: layout.home_q(a, home_tcp_root[a]).tolist() for a in ARMS}
+    """URDF/DH joint angles (no simulator offsets: RoboTwin loads the URDF directly). The hand is top-down
+    (hand x = world +x, z down) whatever the URDF's hand -> hand_tcp rotation."""
+    R_down = np.array([[1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]])
+    return {a: layout.home_q(a, home_tcp_root[a], R=R_down @ layout.joints[f"{a}_fr3_hand_tcp_joint"]
+                             .T_parent_child[:3, :3]).tolist() for a in ARMS}
 
 
 def embodiment_config(cfg: Dict, q_home: Dict[str, List[float]]) -> Dict:
@@ -139,10 +158,11 @@ def _rename(name: str, arm: str) -> str:
     return PANDA_LINK_MAP[name].format(a=arm)
 
 
-def collision_spheres(panda_spheres: Dict, arm: str) -> Dict:
+def collision_spheres(panda_spheres: Dict, arm: str, extra: Optional[Dict[str, List[Dict]]] = None) -> Dict:
     """franka-panda cuRobo spheres renamed to one duo arm. The FR3 right finger frame is the Panda one yawed by
     pi (axis +y with rpy 0 0 pi vs. axis -y), so its sphere centres become (-x, -y, z). Panda link geometry is used
-    as an approximation of the FR3 links."""
+    as an approximation of the FR3 links. ``extra``: FR3 link suffix (``hand``, ``leftfinger``, ..) -> spheres
+    already in that FR3 link frame (attachments such as soft fingers or a camera mount)."""
     out = {}
     for link, spheres in panda_spheres["collision_spheres"].items():
         new = []
@@ -152,6 +172,9 @@ def collision_spheres(panda_spheres: Dict, arm: str) -> Dict:
                 c = [-c[0], -c[1], c[2]]
             new.append({"center": c, "radius": float(s["radius"])})
         out[_rename(link, arm)] = new
+    for suf, spheres in (extra or {}).items():
+        out[f"{arm}_fr3_{suf}"] += [{"center": list(map(float, s["center"])), "radius": float(s["radius"])}
+                                    for s in spheres]
     return {"collision_spheres": out}
 
 

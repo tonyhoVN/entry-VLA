@@ -4,6 +4,7 @@
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh curobo   # CUDA 12.8 nvcc + cuRobo v0.7.8 (sm_120)
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh assets   # RoboTwin assets (HF TianxingChen/RoboTwin2.0)
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh embodiment  # build + register fr3-duo
+#   EMB=fr3_duo_soft bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh embodiment   # soft-gripper variant
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh robodojo # RoboDojo source (read-only reference, no install)
 # Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
@@ -14,7 +15,8 @@ WS=${WS:-$HOME/ws_tony}
 EV=${EV:-$WS/entry-VLA}
 RT=${RT:-$EV/ext/RoboTwin}   # git-ignored ext/, as in the local checkout
 RD=${RD:-$EV/ext/RoboDojo}
-INPUTS=${INPUTS:-$EV/ext/fr3_duo_inputs}   # git-ignored: SRDF, franka_description meshes, Panda collision spheres
+INPUTS=${INPUTS:-$EV/ext/fr3_duo_inputs}   # git-ignored: SRDF, franka_description + prismatic_fr3_duo_description
+                                           # meshes, Panda collision spheres
 ENV_NAME=${ENV_NAME:-robotwin}
 ROBOTWIN_COMMIT=ea8b21121ebb3cd201ff5b3fe361944ac94eda3f
 ROBODOJO_COMMIT=f57e163
@@ -65,10 +67,12 @@ assets)
   done
   (cd "$RT" && $PY scripts/update_embodiment_config_path.py)
   ;;
-embodiment)
+embodiment)   # EMB=fr3_duo_soft: soft-gripper + D405-mount variant (configs/robotwin/fr3_duo_soft.yaml)
+  EMB=${EMB:-fr3_duo}
   $PY "$EV/scripts/robotwin/build_fr3_duo_embodiment.py" --robotwin-root "$RT" --register \
-    --urdf "$EV/configs/robots/prismatic_fr3_duo.urdf" --srdf "$INPUTS/prismatic_fr3_duo.srdf" \
+    --config "$EV/configs/robotwin/$EMB.yaml" --srdf "$INPUTS/prismatic_fr3_duo.srdf" \
     --mesh-root "$INPUTS/franka_description" --panda-collision-spheres "$INPUTS/collision_franka.yml" \
+    --mesh-roots prismatic_fr3_duo_description="$INPUTS/prismatic_fr3_duo_description" \
     --save-path "${DATA_ROOT:-$WS/entry-VLA/data/raw/robotwin}"   # RoboDojo-task demos go into the entry-VLA data tree
   ;;
 robodojo)

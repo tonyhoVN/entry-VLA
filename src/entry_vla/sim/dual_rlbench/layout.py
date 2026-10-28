@@ -137,9 +137,11 @@ class DuoFrankaLayout:
                 raise ValueError(f"{arm}_fr3_joint8 is not the 0.107 m flange offset")
 
     def home_q(self, arm: str, tcp_xyz_W: Sequence[float], q_seed: Optional[Sequence[float]] = None,
-               margin: float = 0.05) -> np.ndarray:
-        """IK (FR3 limits) for a top-down TCP at ``tcp_xyz_W``: gripper z = -world z, x = world +x."""
-        R = np.array([[1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]])  # x fwd, z down
+               margin: float = 0.05, R: Optional[np.ndarray] = None) -> np.ndarray:
+        """IK (FR3 limits) for a TCP at ``tcp_xyz_W`` with rotation ``R`` in world (default top-down:
+        gripper z = -world z, x = world +x)."""
+        if R is None:
+            R = np.array([[1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]])  # x fwd, z down
         model = self.arm_model(arm)
         model.q_min, model.q_max = model.q_min + margin, model.q_max - margin
         seed = np.clip(PANDA_Q_READY if q_seed is None else np.asarray(q_seed, float), model.q_min, model.q_max)

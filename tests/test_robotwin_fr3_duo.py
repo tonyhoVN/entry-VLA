@@ -132,3 +132,39 @@ def test_xyz_rpy_round_trip():
     xyz, rpy = F.T_to_xyz_rpy(T)
     np.testing.assert_allclose(origin_T(xyz, rpy), T, atol=1e-12)
     np.testing.assert_allclose(invert_T(T) @ T, np.eye(4), atol=1e-12)
+
+
+def test_soft_gripper_variant():
+    """fr3-duo-soft: same hand home pose and camera as fr3-duo; red soft fingers; meshes of both packages."""
+    with open(os.path.join(REPO, "configs/robotwin/fr3_duo_soft.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    soft = DuoFrankaLayout.from_urdf(os.path.join(REPO, cfg["urdf"]), rail_xyz=(0.0, 0.0, 0.0))
+    base = DuoFrankaLayout.from_urdf(DEFAULT_URDF, rail_xyz=(0.0, 0.0, 0.0))
+    np.testing.assert_allclose(soft.T_flange_tcp("left")[:3, 3], [0, 0, 0.15], atol=1e-9)
+    q_soft = F.home_q(soft, cfg["home_tcp_root"])
+    q_base = F.home_q(base, {"left": [0.35, 0.25, 0.383], "right": [0.35, -0.25, 0.383]})
+    for a in ("left", "right"):
+        T_hand_s = soft.arm_model(a).fk(q_soft[a]) @ invert_T(soft.joints[f"{a}_fr3_hand_tcp_joint"].T_parent_child)
+        T_hand_b = base.arm_model(a).fk(q_base[a]) @ invert_T(base.joints[f"{a}_fr3_hand_tcp_joint"].T_parent_child)
+        np.testing.assert_allclose(T_hand_s, T_hand_b, atol=2e-3)
+        np.testing.assert_allclose(soft.T_flange_tcp(a) @ F.T_tcp_camera_sapien(soft, a, SPEC),
+                                   base.T_flange_tcp(a) @ F.T_tcp_camera_sapien(base, a, SPEC), atol=1e-9)
+    text, meshes = F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, SPEC, packages=list(cfg["mesh_roots"]) +
+                                ["franka_description"], link_colors=cfg["link_colors"])
+    r = ET.fromstring(text)
+    assert {p for p, _ in meshes} == {"franka_description", "prismatic_fr3_duo_description"}
+    assert F.mesh_dst("franka_description", "meshes/x.dae") == "meshes/meshes/x.dae"   # fr3-duo paths unchanged
+    fingers = [l for l in r.findall("link") if l.get("name").endswith("_soft_finger")]
+    assert len(fingers) == 4
+    for l in fingers:
+        assert l.find("visual/material/color").get("rgba").startswith("0.8 0.05 0.05")
+    with pytest.raises(ValueError):
+        F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None)   # prismatic_fr3_duo_description not allowed
+    emb = F.embodiment_config(cfg, q_soft)
+    assert abs(emb["gripper_bias"] - (0.08 + 0.15 - 0.1034)) < 1e-9
+    sph = F.collision_spheres({"collision_spheres": {"panda_hand": [], "panda_leftfinger": [],
+                                                     "panda_rightfinger": []}}, "left", cfg["extra_spheres"])
+    sph = sph["collision_spheres"]
+    assert len(sph["left_fr3_leftfinger"]) == len(sph["left_fr3_rightfinger"]) == 4 and len(sph["left_fr3_hand"]) == 3
+    tip = max(s["center"][2] + s["radius"] for s in sph["left_fr3_leftfinger"])
+    assert 0.0584 + tip >= 0.0584 + 0.1499 - 1e-9   # spheres reach the pad tip (0.208 m below the hand)

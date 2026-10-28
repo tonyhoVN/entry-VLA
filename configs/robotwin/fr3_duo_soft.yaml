@@ -1,0 +1,57 @@
+# RoboTwin 2.0 embodiment "fr3-duo-soft": the fr3-duo (configs/robotwin/fr3_duo.yaml) with the user's soft-gripper
+# fingers and D405 wrist-camera mounts (prismatic_fr3_duo_description @ 4577268, xacro output copied unchanged to
+# configs/robots/prismatic_fr3_duo_soft.urdf). Same arm chain, base, table placement and wrist-camera optics as fr3-duo.
+# Differences that matter for RoboTwin:
+#   * hand_tcp is 0.15 m below the hand (soft-pad centre; was 0.1034) and yawed +90 deg about the hand z axis.
+#   * gripper_bias (hand -> grasp point along the approach axis) = 0.08 + (0.15 - 0.1034): same grasp depth on the pads.
+#   * home TCP z is 0.0466 m lower, so the hand starts where fr3-duo's does (home_q keeps the hand top-down).
+#   * cuRobo plans against the table: extra spheres cover the soft pads (finger links) and the camera mount (hand).
+#   * The soft-finger visuals have no material in the URDF: coloured red here (the real pads are red).
+name: fr3-duo-soft
+task_config_tag: fr3duo_soft     # demo_{clean,smoke,robodojo,single}_fr3duo_soft.yml
+urdf: configs/robots/prismatic_fr3_duo_soft.urdf
+srdf: ~/Projects/dual_manipulation_isaac_sim/env/urdf/prismatic_fr3_duo.srdf   # only disable_collisions are kept
+mesh_root: ~/Projects/dual_manipulation_isaac_sim/env/franka_description        # resolves package://franka_description/
+mesh_roots:                      # other ROS packages the URDF references (override: --mesh-roots PKG=DIR)
+  prismatic_fr3_duo_description: ~/Projects/dual_arm_ws/src/prismatic_fr3_duo_description
+panda_collision_spheres: ~/.cache/huggingface/hub/datasets--TianxingChen--RoboTwin2.0/snapshots/3dc3b798668feb99ac61cc9086d84cbcc3d79186/embodiments.zip
+slider: 0.0
+robot_pose: [0.0, -0.475, 0.755, 0.7071068, 0.0, 0.0, 0.7071068]
+home_tcp_root:
+  left: [0.35, 0.25, 0.3364]
+  right: [0.35, -0.25, 0.3364]
+delta_matrix: [[0, 0, 1], [0, -1, 0], [1, 0, 0]]
+global_trans_matrix: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+gripper_bias: 0.1266
+gripper_scale: [-0.01, 0.05]
+joint_stiffness: 1000
+joint_damping: 200
+gripper_stiffness: 1000
+gripper_damping: 200
+planner: curobo
+rotate_lim: [0, 1]
+grasp_perfect_direction: [front_right, front_left]
+link_colors:
+  _soft_finger: [0.8, 0.05, 0.05, 1.0]
+# cuRobo spheres in FR3 link frames. Soft pad (each finger frame, both fingers alike since each frame's +y points
+# outward): box x +-0.02, y 0..0.04, z 0.0265..0.15. Camera mount (hand frame): box x 0.015..0.133, y +-0.03,
+# z 0.0005..0.0645; D405 body centred at (0.117, 0.0115, 0.052).
+extra_spheres:
+  leftfinger: &pad
+    - {center: [0.0, 0.02, 0.047], radius: 0.02}
+    - {center: [0.0, 0.02, 0.075], radius: 0.02}
+    - {center: [0.0, 0.02, 0.103], radius: 0.02}
+    - {center: [0.0, 0.02, 0.13], radius: 0.02}
+  rightfinger: *pad
+  hand:
+    - {center: [0.047, 0.0, 0.0325], radius: 0.032}
+    - {center: [0.101, 0.0, 0.0325], radius: 0.032}
+    - {center: [0.117, 0.0115, 0.052], radius: 0.026}
+wrist_camera_from: configs/scene/dual_rlbench.yaml   # user's calibrated tool0 -> camera_color_optical (matches the
+                                                     # URDF's D405 link: same view axis, lens face ~2.5 cm ahead)
+wrist_camera_type: D435i_fr3duo
+static_camera_list:
+  - name: head_camera
+    position: [-0.032, -0.45, 1.35]
+    forward: [0, 0.6, -0.8]
+    left: [-1, 0, 0]
