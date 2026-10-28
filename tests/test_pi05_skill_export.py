@@ -89,3 +89,22 @@ def test_cameras_must_map_to_distinct_slots():
         pytest.skip("openpi not installed")
     with pytest.raises(ValueError):
         pi05_rlbench.make_train_config(cameras=("front", "head"))
+
+
+def test_offline_eval_chunks_and_metrics():
+    import eval_pi05_skill_offline as ev
+    acts = np.arange(5, dtype=np.float32)[:, None].repeat(10, 1)
+    np.testing.assert_array_equal(ev.chunk_targets(acts, 3, 4)[:, 0], [3, 4, 4, 4])
+    assert ev.sample_steps(11, 5) == [0, 5, 10]
+    G = np.zeros((2, 3, 10), np.float32)
+    G[..., 3], G[..., 6] = 1, 1                             # identity rotation
+    P = G.copy()
+    P[0, :, 0] = 0.02                                        # sample 0: 2 cm off, gripper wrong
+    P[0, :, 9] = 1
+    pos, rot, ok = ev.errors(P, G)
+    np.testing.assert_allclose(pos[0], 0.02, atol=1e-6)
+    np.testing.assert_allclose(rot, 0, atol=1e-6)
+    r = ev.summarize(pos, rot, ok, [{"task": "a", "skill": "pick_up", "arm": "left", "coordination": "single"},
+                                    {"task": "b", "skill": "pick_up", "arm": "right", "coordination": "single"}])
+    assert r["n"] == 2 and r["pos_m_mean"] == pytest.approx(0.01) and r["grip_acc"] == pytest.approx(0.5)
+    assert r["per_task"]["a"]["pos_m_mean"] == pytest.approx(0.02) and r["per_arm"]["right"]["grip_acc"] == 1.0
