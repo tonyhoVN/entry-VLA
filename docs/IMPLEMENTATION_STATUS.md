@@ -514,7 +514,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   timeline.png (title names the contact source), contact_sheet.png and skill_clips/ to all 460 libraries of both
   `skill_library_s2gt` and `skill_library_wrist`, same layout per task/episode; 0 failures, libraries unchanged.
 
-## Wrist-only single-arm pi0.5 dataset from the skill libraries (2026-10-28)
+## Single-arm pi0.5 dataset from the skill libraries, wrist + head RGB (2026-10-28)
 - `scripts/pi05/export_pi05_skill_lerobot.py`: one LeRobot episode per manipulation (VLA) phase of each RoboTwin skill
   record (simulator-contact libraries `data/entry_process/skill_library`), the skill arm's wrist RGB only, TCP state and
   derived next-TCP actions in the entry-pose frame (arm-agnostic until arm allocation exists), skill vla_instruction as
@@ -545,3 +545,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Not implemented: RoboTwin SimBackend adapter, cuRobo ArmPlanner, one-arm pi0.5 skill server + ArmPolicy client,
   observation-only entry-diffusion predictor, re-execution. Pending user-run: `compose_and_execute.py plan` on the
   server (model server up) to check real Stage 0 graphs.
+- Spec corrected (2026-10-28): cameras = skill arm's wrist + egocentric head RGB (no depth); the wrist-only run was
+  stopped at step 309. Re-export `--cameras wrist,head` (default) with arm-prefixed prompts ("right arm: ..."; the head
+  view shows both arms): `data/pi05/local/robotwin_skill_wristhead_train` 1240 / 60508 frames (5.3 GB), `_val` 143 /
+  6790. Training config `pi05_robotwin_skill_wristhead` / `skill_wristhead_lora` handed to the "entryVLA" session.
+  The wrist-only exports `robotwin_skill_wrist_*` (3.1 GB) are superseded.
