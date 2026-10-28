@@ -146,6 +146,8 @@ def embodiment_config(cfg: Dict, q_home: Dict[str, List[float]]) -> Dict:
         "rotate_lim": list(cfg["rotate_lim"]),
         "grasp_perfect_direction": list(cfg["grasp_perfect_direction"]),
         "static_camera_list": copy.deepcopy(cfg["static_camera_list"]),
+        # extra links RoboTwin counts as gripper in contact-based success checks (as its ur5-wsg config)
+        **({"fix_gripper_name": list(cfg["fix_gripper_name"])} if cfg.get("fix_gripper_name") else {}),
     }
 
 
@@ -223,7 +225,7 @@ def check_names(urdf_text: str, emb: Dict, curobo: Dict[str, Dict]) -> None:
     links, joints = urdf_link_joint_names(urdf_text)
     need_j = set(emb["ee_joints"]) | {j for a in emb["arm_joints_name"] for j in a}
     need_j |= {g["base"] for g in emb["gripper_name"]} | {m[0] for g in emb["gripper_name"] for m in g["mimic"]}
-    need_l = set(emb["move_group"]) | {"left_camera", "right_camera", ROOT_LINK}
+    need_l = set(emb["move_group"]) | {"left_camera", "right_camera", ROOT_LINK} | set(emb.get("fix_gripper_name", []))
     for c in curobo.values():
         k = c["robot_cfg"]["kinematics"]
         extra = set(k["extra_links"])

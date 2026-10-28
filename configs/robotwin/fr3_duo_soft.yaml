@@ -7,6 +7,7 @@
 #   * home TCP z is 0.0466 m lower, so the hand starts where fr3-duo's does (home_q keeps the hand top-down).
 #   * cuRobo plans against the table: extra spheres cover the soft pads (finger links) and the camera mount (hand).
 #   * The soft-finger visuals have no material in the URDF: coloured red here (the real pads are red).
+#   * The pads are listed in fix_gripper_name so contact-based success checks see them.
 name: fr3-duo-soft
 task_config_tag: fr3duo_soft     # demo_{clean,smoke,robodojo,single}_fr3duo_soft.yml
 urdf: configs/robots/prismatic_fr3_duo_soft.urdf
@@ -31,6 +32,10 @@ gripper_damping: 200
 planner: curobo
 rotate_lim: [0, 1]
 grasp_perfect_direction: [front_right, front_left]
+# The pads are their own links (fixed to the fingers): RoboTwin only counts contacts of gripper links (finger joint
+# children + fix_gripper_name) in its success checks, e.g. click_bell, so the pads must be listed here.
+fix_gripper_name: [left_fr3_leftfinger_soft_finger, left_fr3_rightfinger_soft_finger,
+                   right_fr3_leftfinger_soft_finger, right_fr3_rightfinger_soft_finger]
 link_colors:
   _soft_finger: [0.8, 0.05, 0.05, 1.0]
 # cuRobo spheres in FR3 link frames. Soft pad (each finger frame, both fingers alike since each frame's +y points

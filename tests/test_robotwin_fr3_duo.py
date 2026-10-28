@@ -162,6 +162,8 @@ def test_soft_gripper_variant():
         F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None)   # prismatic_fr3_duo_description not allowed
     emb = F.embodiment_config(cfg, q_soft)
     assert abs(emb["gripper_bias"] - (0.08 + 0.15 - 0.1034)) < 1e-9
+    assert {l.get("name") for l in fingers} == set(emb["fix_gripper_name"])
+    assert "fix_gripper_name" not in F.embodiment_config(dict(cfg, fix_gripper_name=None), q_soft)
     sph = F.collision_spheres({"collision_spheres": {"panda_hand": [], "panda_leftfinger": [],
                                                      "panda_rightfinger": []}}, "left", cfg["extra_spheres"])
     sph = sph["collision_spheres"]
