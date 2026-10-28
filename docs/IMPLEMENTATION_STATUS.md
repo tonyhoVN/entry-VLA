@@ -513,3 +513,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Media for checking by eye (2026-10-27): `WHICH=s2gt|wrist bash scripts/phase_split/run_compare_media.sh` added
   timeline.png (title names the contact source), contact_sheet.png and skill_clips/ to all 460 libraries of both
   `skill_library_s2gt` and `skill_library_wrist`, same layout per task/episode; 0 failures, libraries unchanged.
+
+## Wrist-only single-arm pi0.5 dataset from the skill libraries (2026-10-28)
+- `scripts/pi05/export_pi05_skill_lerobot.py`: one LeRobot episode per manipulation (VLA) phase of each RoboTwin skill
+  record (simulator-contact libraries `data/entry_process/skill_library`), the skill arm's wrist RGB only, TCP state and
+  derived next-TCP actions in the entry-pose frame (arm-agnostic until arm allocation exists), skill vla_instruction as
+  prompt, native 0.06 s steps. Split by episode: val = episodes 18-19. Segments over 300 frames dropped (expert
+  retries in open_microwave / shake_bottle / open_laptop); needs_review skills kept (physically grounded).
+- Exported on the server: `data/pi05/local/robotwin_skill_wrist_train` 1240 segments / 60508 frames, `_val` 143 / 6790,
+  plus `*_segments.json` indexes. `train_pi05.py --cameras wrist --config-name ...` masks the other image slots.
+- Tests: `tests/test_pi05_skill_export.py` (5 offline + 1 openpi, passed on the server). Training handed to the
+  "entryVLA" session (LoRA, suggested horizon 16, 10k steps); not run from here.
