@@ -273,14 +273,26 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Gains on open_microwave (5/10 vs 2/10) and open_drawer / pick_up_cup; RGB@16k under this budget (79/147) is below RGB@10k (86/147).
 - Fix 170e5e4: adapter runs in float32 (openpi serves bf16 weights). Depth-off ablation stopped at the user's request. Output: runs/adapter_vs_rgb_16k_2way_{seen,unseen}.
 
-## DeFM depth encoder (Pi0DepthDeFM) vs RGB-only at 16k (2026-10-29, running)
+## DeFM depth encoder (Pi0DepthDeFM) vs RGB-only at 16k (2026-10-29)
+- Result (exact entry, 1000 sim steps, 147 paired scenes):
+
+  | Model | Success | 95% CI | Seen | Unseen |
+  |---|---|---|---|---|
+  | DeFM | 83/147 (56%) | 48–64 | 45/75 | 38/72 |
+  | RGB | 79/147 (54%) | 46–61 | 44/75 | 35/72 |
+  | Depth adapter | 83/147 (56%) | 48–64 | 45/75 | 38/72 |
+
+  - Paired DeFM vs RGB: 11 DeFM-only, 7 RGB-only (exact McNemar p ≈ 0.48). DeFM vs adapter: 9 vs 9 (p = 1.0).
+  - Neither difference is significant.
+  - DeFM gains most on open_microwave (7/10 vs RGB 2/10) and loses on press_switch (4/10 vs 6/10).
+- Training: lora_split_defm/5999, 5.6 h on GPU 1, logged loss 0.0009 → 0.0009 (0.0015 at step 1000), no NaN or OOM. Output: runs/defm_vs_rgb_16k_{seen,unseen}, runs/defm_adapter_rgb_16k_{seen,unseen}.
 - docs/new_idea.md: the wrist depth is embedded by DeFM (github.com/leggedrobotics/defm @ 4849a36, Apache-2.0; ViT-S/14, chosen by the user), a depth foundation model pretrained on ~60M depth images. It replaces the from-scratch conv encoder of the depth adapter; the rest is unchanged: zero-gated residual on the wrist RGB tokens, depth dropout 0.25, 2 mm Z noise, warm start from lora_split/10000, +6000 LoRA steps on the 16k LR curve.
 - DeFM is frozen and ported to JAX (scripts/pi05/defm_jax.py). Its input is DeFM's metric 3-channel encoding of the same [0.05, 0.5] m wrist depth, and it outputs 16 x 16 x 384 tokens on the SigLIP wrist grid. A trainable MLP (384 -> 1024 -> 2048) then applies the zero-init gate. Serving casts all weights to bf16 (as openpi does for SigLIP); training uses float32.
 - Checks:
   - parity with the torch model on the pretrained weights: max token difference 1.7e-5 at token std 1.48;
   - 6 tests in tests/test_pi05_depth.py pass;
   - dummy-Gemma CPU smoke: gate 0 leaves the actions unchanged, gate > 0 changes them, the fusion gets gradients and the ViT gets none.
-- Server: weights in data/pi05/defm/defm_vit_s14.npz; pipeline logs/defm_pipeline.sh (tmux window defm) trains lora_split_defm, then runs exact-entry, 1000-sim-step rollouts on the 147 paired scenes. Output: runs/defm_vs_rgb_16k_{seen,unseen} and runs/defm_adapter_rgb_16k_{seen,unseen}. No results yet.
+- Server: weights in data/pi05/defm/defm_vit_s14.npz; pipeline logs/defm_pipeline.sh (tmux window defm) trains lora_split_defm, then runs exact-entry, 1000-sim-step rollouts on the 147 paired scenes. (finished).
 
 ## RoboDojo (read-only look, 2026-10-21)
 - RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
