@@ -4,7 +4,10 @@
 Per skill: the runtime outcome (monitor success, monitor failure, VLA timeout, planning / arrival failure, not started),
 the VLA time, the transit arrival error, and a SIM CHECK from privileged simulator state (oracle, diagnostics only;
 never used by the runtime): grasp = the object touches that arm's links and rose > 2 cm since the handoff;
-place-kind = the object no longer touches that arm (the last place-kind skill also needs the task predicate).
+place-kind = that arm's gripper is open (closedness < 0.2) and the object went down > 2 cm since the handoff (open
+fingers may still touch it: the VLA phase ends at the release, the retreat belongs to the planner); the last
+place-kind skill also needs the task predicate. Gripper closedness: diagnostics 'gripper_width' when recorded, else
+the policy client's measured closedness at its last query of the skill.
 The object is the task actor whose name occurs in the node's object text (e.g. "mug").
 
   python scripts/deploy/summarize_deploy.py runs/deploy/hanging_mug_robotwin      # -> summary.md beside the records
@@ -16,7 +19,15 @@ import json
 import os
 
 
-def sim_check(rec, node_kind, arm, last_place):
+def closedness_at_end(rec, arm, queries):
+    w = ((rec.get("oracle_diagnostics_at_end") or {}).get("gripper_width") or {}).get(arm)
+    if w is not None:
+        return 1.0 - w / 0.08
+    q = [x for x in queries if x["arm"] == arm and x["step"] <= rec.get("end_step", -1)]
+    return q[-1]["closedness_now"] if q else None
+
+
+def sim_check(rec, node_kind, arm, last_place, queries=()):
     h, e = rec.get("oracle_diagnostics_at_handoff"), rec.get("oracle_diagnostics_at_end")
     if not h or not e:
         return None
@@ -26,7 +37,8 @@ def sim_check(rec, node_kind, arm, last_place):
     if node_kind == "grasp":
         return actor in e["touching"][arm] and e["actor_xyz"][actor][2] - h["actor_xyz"][actor][2] > 0.02
     if node_kind == "place":
-        ok = actor not in e["touching"][arm]
+        c = closedness_at_end(rec, arm, queries)
+        ok = c is not None and c < 0.2 and e["actor_xyz"][actor][2] - h["actor_xyz"][actor][2] < -0.02
         return ok and e["task_success"] if last_place else ok
     return None
 
@@ -63,7 +75,7 @@ def main():
                 continue
             per_skill[n["id"]][2] += 1
             per_skill[n["id"]][0] += r.get("success") is True
-            sc = sim_check(r, n["kind"], n["arms"][0], places and n["id"] == places[-1])
+            sc = sim_check(r, n["kind"], n["arms"][0], places and n["id"] == places[-1], ep.get("policy_queries", []))
             per_skill[n["id"]][1] += sc is True
             vla = (r.get("vla") or {}).get("sim_time_s")
             arr = r.get("arrival") or {}
@@ -82,8 +94,8 @@ def main():
     md += [f"- {n['id']} {n['skill']} ({'+'.join(n['arms'])}): {per_skill[n['id']][0]} / {per_skill[n['id']][1]} / "
            f"{per_skill[n['id']][2]}" for n in nodes]
     md += ["", "Outcome = what the runtime decided (monitor success / failure, VLA time budget, planner). sim = privileged "
-           "simulator check (grasp: object touches the arm and rose > 2 cm; place: arm let go; last place also needs "
-           "the task predicate); diagnostics only, never seen by the runtime."]
+           "simulator check (grasp: object touches the arm and rose > 2 cm; place: gripper open and object lowered > 2 cm; "
+           "last place also needs the task predicate); diagnostics only, never seen by the runtime."]
     out = a.out or os.path.join(a.run_dir, "summary.md")
     open(out, "w").write("\n".join(md) + "\n")
     print("\n".join(md))

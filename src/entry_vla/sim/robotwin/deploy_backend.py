@@ -22,7 +22,7 @@ Observations: TCP = robot.get_<arm>_tcp_pose() (xyz + quaternion wxyz -> 4x4), a
 width = sum of the two finger joints (m), RGB of head_camera / left_camera / right_camera with intrinsics and
 camera-to-world (OpenGL model matrix -> OpenCV axes). No depth (not used by the deployment).
 Oracle namespace (labelling / diagnostics only): task success (env.check_success()), and 'diagnostics' = positions of
-the task's actors and which actors touch each arm's links.
+the task's actors, which actors touch each arm's links, and each gripper's width.
 """
 
 from __future__ import annotations
@@ -238,8 +238,10 @@ class RoboTwinDeployBackend(SimBackend):
                 for a in ARMS:
                     if actor and names[i].startswith(f"{a}_"):
                         touch[a].add(actor)
+        width = {a: round(float(np.asarray(self.entity[a].get_qpos())[self.finger_idx[a]].sum()), 4) for a in ARMS}
         return {"actor_xyz": {k: [round(float(v), 4) for v in act.get_pose().p] for k, act in self.actors.items()},
-                "touching": {a: sorted(v) for a, v in touch.items()}, "task_success": bool(self.env.check_success())}
+                "touching": {a: sorted(v) for a, v in touch.items()}, "gripper_width": width,
+                "task_success": bool(self.env.check_success())}
 
 
 class RoboTwinCuroboPlanner(ArmPlanner):

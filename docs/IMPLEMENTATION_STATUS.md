@@ -595,3 +595,33 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Cost of the pads:** some tasks need many more attempts per kept demo than with fr3-duo, e.g. `place_dual_shoes` 992 tries, `handover_block` 619, `hanging_mug` 344, `move_can_pot` 283 for 20 demos. The pads are rigid boxes in sim, and they fill much of the wrist view when the gripper closes.
 - **Commands (server, tmux `train_VLA_tony`, GPU 1):** `EMB=fr3_duo_soft bash scripts/robotwin/setup_robotwin_server.sh embodiment`, then `CONFIG=demo_robodojo_fr3duo_soft DATASET=demo_robodojo_fr3duo_soft TASK_TIMEOUT=3600 bash scripts/robotwin/collect_robodojo_fr3duo.sh <tasks>` (resumes from `seed.txt`).
 - **Tests:** `tests/test_robotwin_fr3_duo.py::test_soft_gripper_variant` (offline, URDF/config only).
+
+## RoboTwin deployment of the hanging_mug task graph, 10 training scenes (2026-10-29)
+- **Code** (commit 7223cad + follow-up):
+  - `sim/robotwin/deploy_backend.py`: cuRobo per TCP target; a VLA-sized move runs in one 0.06 s step.
+  - `deploy/dataset_entry.py`: LABELLED ORACLE entries, matched by arm, skill kind and order.
+  - `deploy/pi05_skill_client.py`, plus named cameras in `scripts/pi05/pi05_policy_server.py`.
+  - Runtime: parking of finished arms; simulator diagnostics in skill records.
+  - Scripts: `scripts/deploy/{run_robotwin_deploy.py,.sh,summarize_deploy.py}`. Method:
+    `docs/deployment_skill_composition.md`.
+- **Run** (server, GPU 0 temporarily, servers stopped after):
+  - Episodes 0-9 of `demo_robodojo_fr3duo/hanging_mug`, demo seeds; all are pi0.5 training scenes.
+  - Graph: `runs/deploy/hanging_mug_ep0/task_graph.json`, user instruction fixed for all scenes: left pick_up →
+    left place → right pick_up → right hang.
+  - pi0.5 skill_wristhead_lora/9999; monitor Qwen3.8-27B.
+  - Output: `runs/deploy/hanging_mug_robotwin/` (`episode_k.json`/`.mp4`, `summary.md`); log
+    `logs/deploy/robotwin_hanging_mug_10eps.log`.
+- **Result: task success 0/10.**
+  - Runtime: S1 accepted by the monitor 2/10, and 8 runs hit the VLA time budget (6.7 s). S2 hit its budget (6.1 s)
+    2/2. S3 and S4 never started.
+  - Simulator check (diagnostic only): S1 grasped and lifted (> 2 cm) in 9/10; in the 10th it was grasped, and the
+    monitor accepted before the lift. S2 set the mug down and opened the gripper in 2/2.
+- **Main blockers are termination, not the policy:**
+  - The 2 × p90 library budget is too short for this policy (first close 1.4-3.9 s after the handoff) plus 2
+    consecutive monitor answers.
+  - The monitor said "not lifted yet" for 4.5-8.5 cm lifts.
+  - After the release, open fingers still around the mug are read as "still holding" (the VLA phase ends at the
+    release; the demos retreat with the planner).
+  - The fixed "glossy beige" instruction: in episodes 2 and 8 the monitor answered that the mug held was green, not
+    beige.
+- **Tests:** `tests/test_deploy.py` 14 offline (4 new). Full suite 250 passed / 15 skipped (entryvla).
