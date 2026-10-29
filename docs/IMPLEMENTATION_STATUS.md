@@ -273,6 +273,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Gains on open_microwave (5/10 vs 2/10) and open_drawer / pick_up_cup; RGB@16k under this budget (79/147) is below RGB@10k (86/147).
 - Fix 170e5e4: adapter runs in float32 (openpi serves bf16 weights). Depth-off ablation stopped at the user's request. Output: runs/adapter_vs_rgb_16k_2way_{seen,unseen}.
 
+## DeFM depth encoder (Pi0DepthDeFM) vs RGB-only at 16k (2026-10-29, running)
+- docs/new_idea.md: the wrist depth is embedded by DeFM (github.com/leggedrobotics/defm @ 4849a36, Apache-2.0; ViT-S/14, chosen by the user), a depth foundation model pretrained on ~60M depth images. It replaces the from-scratch conv encoder of the depth adapter; the rest is unchanged: zero-gated residual on the wrist RGB tokens, depth dropout 0.25, 2 mm Z noise, warm start from lora_split/10000, +6000 LoRA steps on the 16k LR curve.
+- DeFM is frozen and ported to JAX (scripts/pi05/defm_jax.py). Its input is DeFM's metric 3-channel encoding of the same [0.05, 0.5] m wrist depth, and it outputs 16 x 16 x 384 tokens on the SigLIP wrist grid. A trainable MLP (384 -> 1024 -> 2048) then applies the zero-init gate. Serving casts all weights to bf16 (as openpi does for SigLIP); training uses float32.
+- Checks:
+  - parity with the torch model on the pretrained weights: max token difference 1.7e-5 at token std 1.48;
+  - 6 tests in tests/test_pi05_depth.py pass;
+  - dummy-Gemma CPU smoke: gate 0 leaves the actions unchanged, gate > 0 changes them, the fusion gets gradients and the ViT gets none.
+- Server: weights in data/pi05/defm/defm_vit_s14.npz; pipeline logs/defm_pipeline.sh (tmux window defm) trains lora_split_defm, then runs exact-entry, 1000-sim-step rollouts on the 147 paired scenes. Output: runs/defm_vs_rgb_16k_{seen,unseen} and runs/defm_adapter_rgb_16k_{seen,unseen}. No results yet.
+
 ## RoboDojo (read-only look, 2026-10-21)
 - RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
   no scripted experts), robots ARX X5 (+ a Franka "support" arm config). HF dataset RoboDojo-Benchmark/RoboDojo has
