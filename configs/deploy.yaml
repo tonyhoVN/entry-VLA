@@ -6,6 +6,7 @@ arms: [left, right]
 plan:                         # Stage 0: task graph (language model, text only)
   backend: qwen38             # backend options come from configs/video_segment.yaml (backends.<name>)
   retries: 1
+  arm_from_object_name: true  # a free ("any") skill on "the left shoe" goes to the left arm (no object detector yet)
   generation:
     temperature: 0.0          # deterministic plan
 
@@ -45,8 +46,9 @@ execution:                    # deploy/runtime.py, ExecConfig
   park_finished_arms: true    # fixed rule: an arm with no skills left lifts and returns to its start pose
   park_lift_m: 0.10           # (the RoboTwin demos lift 0.1 m after a placement, then go back to the origin)
   park_max_steps: 40
-  wait_for_retract_same_object: true   # fixed rule: a skill on the object the other arm just handled starts only
-                                       # after that arm has parked (needs park_finished_arms)
+  wait_for_retract_same_object: true   # fixed rule: a skill sharing an object or target (e.g. the box) with the
+                                       # other arm's running skill waits until that skill is done and, if the arm
+                                       # has nothing left, until it has parked
   vla_open_loop_steps: 0      # > 0: no monitor; each VLA phase runs this many control steps (0.06 s each in RoboTwin)
   continue_on_failure: false  # true: run the plan to its end whatever the skill outcomes
 

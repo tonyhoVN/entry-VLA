@@ -68,7 +68,8 @@ def cmd_plan(a, cfg):
         print(f"dry run: config valid; library glob {cfg['library']['glob']!r}; no model call")
         return
     be = model_backend(cfg, "plan", a.base_url, **cfg["plan"].get("generation", {}))
-    graph = tg.plan_graph(a.instruction, be, cfg["plan"]["retries"], tuple(cfg["arms"]))
+    graph = tg.plan_graph(a.instruction, be, cfg["plan"]["retries"], tuple(cfg["arms"]),
+                          name_side=bool(cfg["plan"].get("arm_from_object_name", False)))
     lib = cfg["library"]
     index = tg.SkillLibraryIndex.from_glob(os.path.join(REPO, lib["glob"]) if not os.path.isabs(lib["glob"])
                                            else lib["glob"])

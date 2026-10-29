@@ -58,6 +58,14 @@ def test_arm_allocation_follows_the_held_object():
     assert g2.by_id["S1"]["arms"] == ["left"] and g2.by_id["S1"]["arm_source"] == "object_side"
     with pytest.raises(ValueError, match="two arms"):
         _graph(arms=("right",))
+    shoes = {"skills": [{"skill": "pick_up", "object": "left shoe on the table"},
+                        {"skill": "pick_up", "object": "right shoe on the table"},
+                        {"skill": "place", "object": "left shoe", "target": "box"},
+                        {"skill": "place", "object": "right shoe", "target": "box"}]}
+    nodes, _, _ = tg.validate_graph(shoes)
+    tg.allocate_arms(nodes, name_side=True)
+    assert [(n["arms"][0], n["arm_source"]) for n in nodes] == [("left", "object_name"), ("right", "object_name"),
+                                                                ("left", "holding"), ("right", "holding")]
 
 
 def test_fsm_and_mermaid():
@@ -249,6 +257,33 @@ def test_second_arm_on_the_same_object_waits_for_the_first_to_park():
     assert rec["S2"]["start_step"] == park["end_step"] > park["start_step"]
     assert out["retract_waits"] == [{"node": "S2", "for_arms": ["left"], "from_step": park["start_step"],
                                      "to_step": park["end_step"]}]
+
+
+def test_places_into_the_same_box_run_one_after_the_other():
+    """Both arms pick in parallel; the right place shares the target 'box' with the left place, which is earlier in the
+    plan, so it starts only after the left place is done and the left arm has parked, even when the right pick ends
+    first."""
+    obj = {"skills": [{"id": "S1", "skill": "pick_up", "arm": "left", "object": "left shoe on the table"},
+                      {"id": "S2", "skill": "pick_up", "arm": "right", "object": "right shoe on the table"},
+                      {"id": "S3", "skill": "place", "arm": "left", "object": "left shoe", "target": "box"},
+                      {"id": "S4", "skill": "place", "arm": "right", "object": "right shoe", "target": "box"}]}
+    g, warns = _graph(obj)
+    assert len(g.nodes) == 4 and g.by_id["S3"]["object"] == "left shoe on the table"     # no pick inserted
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+
+    class Monitor(_AfterSteps):                           # the left pick takes longer than the right pick
+        def start(self, node, obs):
+            self.k = -10 if node["id"] == "S1" else 0
+    out = Scheduler(g, _offset_entry(0.08), LinearCartesianPlanner(0.02), HoldArmPolicy(), lambda: Monitor(20),
+                    ExecConfig(max_total_steps=600, park_finished_arms=True, park_lift_m=0.05,
+                               wait_for_retract_same_object=True)).run(be, be.reset(seed=0))
+    assert out["all_skills_succeeded"], out["terminated_by"]
+    rec = {r["id"]: r for r in out["skills"]}
+    (park,) = out["parks"]
+    assert rec["S1"]["start_step"] == rec["S2"]["start_step"] == 0
+    assert park["arm"] == "left" and rec["S4"]["start_step"] == park["end_step"] > rec["S3"]["end_step"]
+    assert out["retract_waits"][0]["node"] == "S4"
 
 
 def test_open_loop_runs_fixed_vla_steps_and_continues_after_failures():

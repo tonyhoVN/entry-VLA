@@ -123,12 +123,19 @@ def validate_graph(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]
     return skills, [], warns
 
 
+def side_from_name(node: Dict[str, Any]) -> Optional[str]:
+    """'left' / 'right' when the object description names exactly one side ('the left shoe'), else None."""
+    sides = {"left", "right"} & set(re.findall(r"[a-z]+", node["object"].lower()))
+    return sides.pop() if len(sides) == 1 else None
+
+
 def allocate_arms(nodes: List[Dict[str, Any]], side_of: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
-                  arms: Sequence[str] = sd.ARMS) -> List[Dict[str, Any]]:
+                  arms: Sequence[str] = sd.ARMS, name_side: bool = False) -> List[Dict[str, Any]]:
     """Give every node its physical arm(s) (in place): ``arms`` (list), ``arm_source`` and, for handovers, ``roles``.
     An object held by an arm stays with that arm until it is placed or handed over. A free "any" skill goes to
-    ``side_of(node)`` (e.g. the workspace side of the detected object) when it answers, else to the arm with fewer
-    skills so far (ties: right). One-arm robots get every skill on their arm."""
+    ``side_of(node)`` (e.g. the workspace side of the detected object) when it answers, else, with ``name_side``, to the
+    side the object description names (side_from_name; a stand-in when no detector gives the side), else to the arm
+    with fewer skills so far (ties: right). One-arm robots get every skill on their arm."""
     holder: Dict[str, str] = {}
     load = {a: 0 for a in arms}
     for n in nodes:
@@ -155,6 +162,8 @@ def allocate_arms(nodes: List[Dict[str, Any]], side_of: Optional[Callable[[Dict[
             side = side_of(n) if side_of is not None else None
             if side in arms:
                 arm, src = side, "object_side"
+            elif name_side and side_from_name(n) in arms:
+                arm, src = side_from_name(n), "object_name"
             else:
                 arm, src = min(reversed(arms), key=lambda a: load[a]), "balance"
         if len(arms) == 1 and arm != arms[0]:
@@ -240,7 +249,7 @@ def _dep_source(n: Dict[str, Any], d: str) -> str:
 
 
 def plan_graph(instruction: str, backend: Any, retries: int = 1, arms: Sequence[str] = sd.ARMS,
-               side_of: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None) -> TaskGraph:
+               side_of: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None, name_side: bool = False) -> TaskGraph:
     """Ask the language model for the graph, validate it (with format-correction retries) and allocate arms.
     Raises RuntimeError if no attempt validates."""
     be = make_backend(backend) if isinstance(backend, str) else backend
@@ -255,7 +264,7 @@ def plan_graph(instruction: str, backend: Any, retries: int = 1, arms: Sequence[
         nodes, errs, warns = validate_graph(js) if js is not None else ([], ["no JSON object found"], [])
         if nodes:
             try:
-                allocate_arms(nodes, side_of, arms)
+                allocate_arms(nodes, side_of, arms, name_side)
             except ValueError as e:
                 nodes, errs = [], [str(e)]
         attempts.append({"attempt": k, "latency_s": round(time.time() - t0, 3), "raw_text": text, "errors": errs, **meta})

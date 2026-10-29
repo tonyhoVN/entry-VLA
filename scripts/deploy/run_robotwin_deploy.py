@@ -55,7 +55,7 @@ def labels(cfg):
             f"termination: OPEN LOOP, {ex['vla_open_loop_steps']} VLA control steps per skill, no monitor, skill "
             "outcomes unjudged" + ("; plan runs to its end" if ex.get("continue_on_failure") else ""))
     if ex.get("wait_for_retract_same_object"):
-        out.append("rule: second arm on the same object waits for the first arm to park (lift + home)")
+        out.append("rule: a skill sharing an object or target with the other arm's skill waits until that skill is done and the arm has parked (lift + home)")
     return out
 
 

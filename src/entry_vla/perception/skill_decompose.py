@@ -97,9 +97,19 @@ def _skill_list() -> str:
     return "\n".join(f"- {k}: {v['desc']}" for k, v in SKILLS.items())
 
 
+_SUPPORT = re.compile(r"\s+(?:on|from|off|at)\s+(?:the\s+|a\s+)?(?:table|tabletop|table top|desk|counter|surface)\b.*$",
+                      re.I)
+
+
+def plan_object_key(name: str) -> str:
+    """Identity of a plan object: lower case, without a trailing support phrase ('left shoe on the table' and 'left
+    shoe' are the same object)."""
+    return _SUPPORT.sub("", name.strip()).strip().lower()
+
+
 def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
-    """(skills, errors, warnings). A place-kind skill without an earlier pick_up of the same object by a compatible
-    arm gets one inserted (warning)."""
+    """(skills, errors, warnings). A place-kind skill without an earlier pick_up of the same object (plan_object_key) by a
+    compatible arm gets one inserted (warning); one that names the picked object differently takes the pick's name."""
     errs, warns = [], []
     raw = obj.get("skills") if isinstance(obj, dict) else None
     if not isinstance(raw, list) or not raw:
@@ -125,7 +135,11 @@ def validate_plan(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]]
     fixed = []
     for s in out:
         if SKILLS[s["skill"]]["kind"] == "place":
-            picked = [p for p in fixed if p["skill"] in ("pick_up", "handover") and p["object"].lower() == s["object"].lower()]
+            picked = [p for p in fixed if p["skill"] in ("pick_up", "handover")
+                      and plan_object_key(p["object"]) == plan_object_key(s["object"])]
+            if picked and picked[-1]["object"] != s["object"]:
+                warns.append(f"{s['skill']} {s['object']!r} is the picked {picked[-1]['object']!r}: renamed")
+                s["object"] = picked[-1]["object"]
             if not picked:
                 warns.append(f"{s['skill']} {s['object']!r} has no earlier pick_up: inserted one")
                 fixed.append({"skill": "pick_up", "arm": s["arm"], "object": s["object"], "target": None,

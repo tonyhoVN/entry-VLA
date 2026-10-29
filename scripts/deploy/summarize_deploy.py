@@ -8,7 +8,8 @@ place-kind = that arm's gripper is open (closedness < 0.2) and the object went d
 fingers may still touch it: the VLA phase ends at the release, the retreat belongs to the planner); the last
 place-kind skill also needs the task predicate. Gripper closedness: diagnostics 'gripper_width' when recorded, else
 the policy client's measured closedness at its last query of the skill.
-The object is the task actor whose name occurs in the node's object text (e.g. "mug").
+The object is the task actor whose name (underscores read as spaces, longest first) occurs in the node's object text
+(e.g. "mug", "left_shoe").
 
   python scripts/deploy/summarize_deploy.py runs/deploy/hanging_mug_robotwin      # -> summary.md beside the records
 """
@@ -31,7 +32,8 @@ def sim_check(rec, node_kind, arm, last_place, queries=()):
     h, e = rec.get("oracle_diagnostics_at_handoff"), rec.get("oracle_diagnostics_at_end")
     if not h or not e:
         return None
-    actor = next((k for k in e["actor_xyz"] if k in rec["object"].lower()), None)
+    actor = next((k for k in sorted(e["actor_xyz"], key=len, reverse=True)
+                  if k.replace("_", " ") in rec["object"].lower()), None)
     if actor is None:
         return None
     if node_kind == "grasp":

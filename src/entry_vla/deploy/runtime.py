@@ -22,9 +22,11 @@ separately from the simulator predicate (``success_key``) for labelling only; th
 Optional parking (``park_finished_arms``, a fixed deployment rule, not learned): an arm whose skills are all done lifts
 its TCP by ``park_lift_m`` and returns to its start pose while the other arm continues, as the RoboTwin demonstrations
 do after a hand-off placement. Parking never fails the episode; its arrival is recorded.
-Optional retract wait (``wait_for_retract_same_object``, fixed rule): a skill does not start while another arm whose last
-finished skill handled the same object (node 'object' text) is still parking, so the second arm reaches for the object
-only after the first arm has retracted to its start pose.
+Optional retract wait (``wait_for_retract_same_object``, fixed rule): a skill does not start while another arm is
+running a skill that shares an object or target with it (skill_decompose.plan_object_key of 'object' / 'target'), or is
+parking after such a skill, so the second arm reaches for the object (or the shared container) only after the first
+arm has finished and retracted to its start pose. Which arm goes first follows the plan order: a skill also waits for
+an earlier, unfinished skill of another arm that shares an object or target with it.
 If the backend puts ``obs.oracle['diagnostics']`` (privileged simulator state), it is copied into the skill record at
 the handoff and at the end, for labelling only.
 """
@@ -38,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
 from ..geometry.rotations import geodesic_angle
+from ..perception.skill_decompose import plan_object_key
 from ..policies.base import CommandArbiter
 from ..sim.contracts import ARMS, BimanualTcpCommand, Observation
 from .components import ArmPlanner, ArmPolicy, EntryPredictor, describe_components
@@ -45,6 +48,7 @@ from .monitor import SkillMonitor
 from .task_graph import TaskGraph
 
 RUNTIME_VERSION = "deploy_runtime_v1"
+SURFACES = {"table", "the table", "tabletop", "table top", "desk", "counter", "surface"}
 
 
 @dataclass
@@ -259,13 +263,22 @@ class Scheduler:
         self.graph, self.entry, self.planner, self.policy, self.cfg = graph, entry, planner, policy, cfg
         self.make_monitor = make_monitor
 
-    def retracting(self, node: Dict[str, Any], done: Dict[str, bool], parks: Dict[str, "ParkRun"]) -> List[str]:
-        """Other arms still parking whose last finished skill handled the same object as ``node``."""
-        obj = node["object"].strip().lower()
-        out = []
+    @staticmethod
+    def _things(n: Dict[str, Any]) -> set:
+        """Objects and target a skill handles; the work surface itself is shared by everything and does not count."""
+        return {plan_object_key(x) for x in (n["object"], n.get("target")) if x} - SURFACES
+
+    def retracting(self, node: Dict[str, Any], done: Dict[str, bool], active: List[Dict[str, Any]],
+                   parks: Dict[str, "ParkRun"]) -> List[str]:
+        """Other arms running (``active`` nodes) or still due to run (earlier in the plan, unfinished) a skill that
+        shares an object or target with ``node``, or parking after their last finished skill shared one."""
+        mine, out = self._things(node), []
+        earlier = [m for m in self.graph.nodes if m["order"] < node["order"] and m["id"] not in done]
+        for m in active + earlier:
+            out += [b for b in m["arms"] if b not in node["arms"] and b not in out and self._things(m) & mine]
         for b in parks:
             last = [x for x in self.graph.arm_sequence(b) if x in done]
-            if b not in node["arms"] and last and self.graph.by_id[last[-1]]["object"].strip().lower() == obj:
+            if b not in node["arms"] and b not in out and last and self._things(self.graph.by_id[last[-1]]) & mine:
                 out.append(b)
         return out
 
@@ -273,6 +286,7 @@ class Scheduler:
               parks: Optional[Dict[str, "ParkRun"]] = None, waits: Optional[Dict[str, Any]] = None,
               step: int = 0) -> List[str]:
         out = []
+        active = [r.node for r in running.values()]
         for n in self.graph.nodes:
             nid = n["id"]
             if nid in done or nid in running:
@@ -280,7 +294,7 @@ class Scheduler:
             nxt = all(next((x for x in self.graph.arm_sequence(a) if x not in done), None) == nid for a in n["arms"])
             deps = all((d in done) if self.cfg.continue_on_failure else done.get(d) for d in n["depends_on"])
             if nxt and all(busy[a] is None for a in n["arms"]) and deps:
-                wait = self.retracting(n, done, parks or {}) if self.cfg.wait_for_retract_same_object else []
+                wait = self.retracting(n, done, active, parks or {}) if self.cfg.wait_for_retract_same_object else []
                 if wait:
                     if waits is not None:
                         waits.setdefault(nid, {"node": nid, "for_arms": wait, "from_step": step})
@@ -288,6 +302,7 @@ class Scheduler:
                 if waits is not None and nid in waits:
                     waits[nid]["to_step"] = step
                 out.append(nid)
+                active.append(n)
                 for a in n["arms"]:
                     busy[a] = nid
         return out

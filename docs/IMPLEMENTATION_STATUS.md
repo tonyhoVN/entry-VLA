@@ -648,6 +648,30 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     cause was not determined. A candidate is the held mug or the arm meeting the rack, which is not in cuRobo's
     table-only world.
 
+## RoboTwin place_dual_shoes, open loop, episode 0 (2026-10-29)
+- **Instruction:** "Pick up 2 shoes on table left and right, place the left shoes to the box and right shoes to the
+  box". Graph: `runs/deploy/place_dual_shoes_ep0/` (json, mmd, png).
+  - Plan: left pick → left place; right pick → right place. The two picks run in parallel and the box is the shared
+    target.
+  - The first plan had 6 skills and swapped arms, caused by our post-processing, not the model. Fixed with:
+    - `skill_decompose.plan_object_key`: a trailing "on the table" does not change the object;
+    - `task_graph.side_from_name` (`plan.arm_from_object_name`).
+- **Runtime rule widened:** a skill waits while another arm runs, is due to run (earlier in the plan) or is parking
+  after a skill that shares an object or target with it. The table does not count.
+- **Tests:** `tests/test_deploy.py` 17. The full suite gives 253 passed / 15 skipped.
+- **Run** (server, GPU 0 temporarily, servers stopped after):
+  - `GPU=0 EPISODES=0 GRAPH=runs/deploy/place_dual_shoes_ep0/task_graph.json
+    OUT=runs/deploy/place_dual_shoes_robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh run
+    robotwin.task=place_dual_shoes execution.vla_open_loop_steps=100 execution.continue_on_failure=true`.
+  - The run before the plan-order fix (the right arm placed first) is kept as `..._openloop_firstcome`.
+- **Result, episode 0 (seed 1): task success no.** Simulator state and frames, diagnostic only:
+  - Both picks grasped and lifted their shoe (+6-7 cm).
+  - Left place: the shoe left the gripper while it was being lowered into the box and ended on the floor (about 1.2 m
+    away). The cause was not determined.
+  - Right place (after the left arm parked): the shoe is inside the box in the frames and the gripper is open.
+  - The summary's place check (object lowered > 2 cm) does not fit this task: the shoe is carried at about the height
+    it rests at in the box.
+
 ## Research progress report (2026-10-29)
 - Created the [Google Slides report for October 27–29](https://docs.google.com/presentation/d/10leatQkCSu5RCq7lvEvj0EE2_bMP_VAbNTRa7nIGWg8/edit) in the requested HIER Lab Research folder, using this file (`docs/IMPLEMENTATION.md` does not exist).
 - Read existing server summaries and downloaded existing media. Checked all 13 native slide previews and confirmed the Drive parent folder. Result tables remain editable.

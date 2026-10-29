@@ -229,10 +229,22 @@ timing.
 other arm continues. This is what the RoboTwin demos do after the hand-off placement. Without it, the left gripper
 would stay just above the mug the right arm must grasp.
 
-**Waiting for the retract (fixed rule, `wait_for_retract_same_object`).** When the next skill handles the object
-that the other arm handled last (same `object` text in the plan), it does not start until that arm has finished
-parking. In hanging_mug, the right arm starts its pick only after the left arm has lifted away from the placed mug and
-returned home. This keeps the two arms apart, because the planner's collision world does not include the other arm.
+**Waiting for the retract (fixed rule, `wait_for_retract_same_object`).** Two skills of different arms that share
+an object or a target, such as the same mug or the same box, never overlap. The table does not count. The skill that
+comes later in the plan waits until the other arm has finished its skill. If that arm has no skills left, it also waits
+until the arm has parked. The plan order decides which arm goes first, not which pick happens to finish first.
+- In hanging_mug, the right arm starts its pick only after the left arm has placed the mug and returned home.
+- In place_dual_shoes, both arms pick at the same time. The right arm places its shoe in the box only after the left
+  arm has placed its shoe and returned home, as in the demonstrations.
+
+This rule keeps the two arms apart, because the planner's collision world does not include the other arm.
+
+**Plan clean-up for object names and arms.**
+- Object names: a trailing "on the table" does not change which object is meant. A place of "left shoe" therefore
+  continues the pick of "left shoe on the table" and takes its name, instead of getting a second pick.
+- Arm choice (`plan.arm_from_object_name`): no object detector is used yet. A skill whose arm is free ("any") and whose
+  object description names one side ("left shoe") goes to that arm. An arm named in the instruction, or the arm
+  already holding the object, takes precedence.
 
 **Open-loop mode (temporary diagnostic, `vla_open_loop_steps` = N).** The video monitor is switched off. Each VLA
 phase runs exactly N control steps (N = 100 is 6 s). The arm then goes on to its next skill. Skill outcomes are
