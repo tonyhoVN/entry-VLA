@@ -45,6 +45,10 @@ execution:                    # deploy/runtime.py, ExecConfig
   park_finished_arms: true    # fixed rule: an arm with no skills left lifts and returns to its start pose
   park_lift_m: 0.10           # (the RoboTwin demos lift 0.1 m after a placement, then go back to the origin)
   park_max_steps: 40
+  wait_for_retract_same_object: true   # fixed rule: a skill on the object the other arm just handled starts only
+                                       # after that arm has parked (needs park_finished_arms)
+  vla_open_loop_steps: 0      # > 0: no monitor; each VLA phase runs this many control steps (0.06 s each in RoboTwin)
+  continue_on_failure: false  # true: run the plan to its end whatever the skill outcomes
 
 planner:                      # motion planner to the entry pose
   name: linear_cartesian      # only implemented planner (no collision checking; mock / diagnostics)

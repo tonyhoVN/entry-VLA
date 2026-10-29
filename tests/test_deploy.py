@@ -232,6 +232,57 @@ def test_scheduler_parks_an_arm_with_no_skills_left():
     assert np.linalg.norm(be._observe().arms["left"].T_WE[:3, 3] - home[:3, 3]) < 0.01
 
 
+def test_second_arm_on_the_same_object_waits_for_the_first_to_park():
+    """wait_for_retract_same_object: the right arm's skill on the mug starts only after the left arm, whose last skill
+    handled the mug, has finished parking; a skill on another object would not wait."""
+    obj = {"skills": [{"id": "S1", "skill": "press", "arm": "left", "object": "mug"},
+                      {"id": "S2", "skill": "press", "arm": "right", "object": "mug", "depends_on": ["S1"]}]}
+    g, _ = _graph(obj)
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, _offset_entry(0.08), LinearCartesianPlanner(0.02), HoldArmPolicy(), lambda: _AfterSteps(40),
+                    ExecConfig(max_total_steps=400, park_finished_arms=True, park_lift_m=0.05,
+                               wait_for_retract_same_object=True)).run(be, be.reset(seed=0))
+    assert out["all_skills_succeeded"], out["terminated_by"]
+    (park,) = out["parks"]
+    rec = {r["id"]: r for r in out["skills"]}
+    assert rec["S2"]["start_step"] == park["end_step"] > park["start_step"]
+    assert out["retract_waits"] == [{"node": "S2", "for_arms": ["left"], "from_step": park["start_step"],
+                                     "to_step": park["end_step"]}]
+
+
+def test_open_loop_runs_fixed_vla_steps_and_continues_after_failures():
+    """vla_open_loop_steps: no monitor, every VLA phase lasts exactly N steps and is unjudged; continue_on_failure: a
+    skill that fails to plan does not stop the plan."""
+    from entry_vla.deploy.monitor import NoMonitor
+    obj = {"skills": [{"id": "S1", "skill": "press", "arm": "left", "object": "bell"},
+                      {"id": "S2", "skill": "press", "arm": "left", "object": "bell", "depends_on": ["S1"]},
+                      {"id": "S3", "skill": "press", "arm": "right", "object": "box", "depends_on": ["S2"]}]}
+    g, _ = _graph(obj)
+    base = _offset_entry()
+
+    class FailS2(OracleEntryPredictor):
+        def __init__(self):
+            pass
+
+        def predict(self, obs, node, gripper_now):
+            if node["id"] == "S2":
+                raise RuntimeError("no entry")
+            return base.predict(obs, node, gripper_now)
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, FailS2(), LinearCartesianPlanner(0.02), HoldArmPolicy(), NoMonitor,
+                    ExecConfig(max_total_steps=400, vla_open_loop_steps=7, continue_on_failure=True)).run(
+        be, be.reset(seed=0))
+    rec = {r["id"]: r for r in out["skills"]}
+    assert [rec[k]["terminated_by"] for k in ("S1", "S2", "S3")] == ["vla:open_loop_steps", "entry:error",
+                                                                      "vla:open_loop_steps"]
+    assert rec["S1"]["success"] is None and rec["S2"]["success"] is False and rec["S1"]["vla"]["steps"] == 7
+    vla_start = next(s["step"] for s in rec["S1"]["stages"] if s["stage"] == "vla")
+    assert rec["S1"]["end_step"] - vla_start == 7
+    assert out["all_skills_succeeded"] is False and out["terminated_by"] == "plan_finished"
+
+
 def test_dataset_entry_matches_by_arm_kind_and_order(tmp_path):
     """Demo whose curation named the hang 'place' and the set-down 'insert' (hanging_mug episode 5) and has a rotate
     the plan leaves out: entries still come from the same physical events."""

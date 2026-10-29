@@ -14,11 +14,17 @@ A skill (SkillRun) goes through
   vla      the frozen VLA runs receding-horizon on the skill's vla_instruction; the termination monitor decides
            success / failure; the VLA time budget comes from the library (node['library']['vla_timeout_s']);
   done     success, or failure with a reason (entry / planning / not arrived / monitor failure / timeout).
-A failed skill stops the episode (re-execution is not implemented yet). Success of the whole task is measured
+A failed skill stops the episode (re-execution is not implemented yet) unless ``continue_on_failure``: then the plan
+runs to its end and a dependent skill starts once its dependencies have finished, whatever their outcome.
+Open-loop mode (``vla_open_loop_steps`` > 0, no monitor): the VLA runs exactly that many control steps, then the skill
+ends UNJUDGED (record success = None) and the arm goes on with its next skill. Success of the whole task is measured
 separately from the simulator predicate (``success_key``) for labelling only; the monitor never reads it.
 Optional parking (``park_finished_arms``, a fixed deployment rule, not learned): an arm whose skills are all done lifts
 its TCP by ``park_lift_m`` and returns to its start pose while the other arm continues, as the RoboTwin demonstrations
 do after a hand-off placement. Parking never fails the episode; its arrival is recorded.
+Optional retract wait (``wait_for_retract_same_object``, fixed rule): a skill does not start while another arm whose last
+finished skill handled the same object (node 'object' text) is still parking, so the second arm reaches for the object
+only after the first arm has retracted to its start pose.
 If the backend puts ``obs.oracle['diagnostics']`` (privileged simulator state), it is copied into the skill record at
 the handoff and at the end, for labelling only.
 """
@@ -56,6 +62,9 @@ class ExecConfig:
     park_finished_arms: bool = False     # lift + return to the start pose once an arm has no skills left
     park_lift_m: float = 0.10
     park_max_steps: int = 40             # per park leg (lift, home)
+    wait_for_retract_same_object: bool = False   # wait for the other arm's park when it last handled the same object
+    vla_open_loop_steps: int = 0         # > 0: no monitor, the VLA runs this many control steps, outcome unjudged
+    continue_on_failure: bool = False    # run the plan to its end; dependents start once dependencies have finished
 
 
 def _T(obs: Observation, a: str) -> np.ndarray:
@@ -79,12 +88,13 @@ class SkillRun:
         self.stage = stage
         self.rec["stages"].append({"stage": stage, "step": obs.step, "t_s": round(obs.time, 4)})
 
-    def _finish(self, ok: bool, reason: str, obs: Observation) -> None:
+    def _finish(self, ok: bool, reason: str, obs: Observation, judged: bool = True) -> None:
         for who in (f"planner:{self.node['id']}", f"vla:{self.node['id']}"):
             self.arbiter.release(who, self.arms)
         self.result, self.reason = ok, reason
         self._enter("done", obs)
-        self.rec.update({"success": ok, "terminated_by": reason, "end_step": obs.step, "end_t_s": round(obs.time, 4)})
+        self.rec.update({"success": ok if judged else None, "terminated_by": reason, "end_step": obs.step,
+                         "end_t_s": round(obs.time, 4)})
         if "diagnostics" in obs.oracle:
             self.rec["oracle_diagnostics_at_end"] = obs.oracle["diagnostics"]
 
@@ -159,12 +169,18 @@ class SkillRun:
             for a in self.arms:
                 self.policy.reset(a)                                         # history reset at the handoff
             self.queue = {a: [] for a in self.arms}
-            self.queries, self.query_latency = 0, []
-            self.monitor.start(self.node, obs)
+            self.queries, self.query_latency, self.vla_steps = 0, [], 0
+            if not self.cfg.vla_open_loop_steps:
+                self.monitor.start(self.node, obs)
             self.vla_t0 = obs.time
             if "diagnostics" in obs.oracle:
                 self.rec["oracle_diagnostics_at_handoff"] = obs.oracle["diagnostics"]
             self._enter("vla", obs)
+        elif self.stage == "vla" and self.cfg.vla_open_loop_steps:
+            self.vla_steps += 1
+            if self.vla_steps >= self.cfg.vla_open_loop_steps:
+                self._close_vla(obs)
+                self._finish(True, "vla:open_loop_steps", obs, judged=False)
         elif self.stage == "vla":
             d = self.monitor.update(obs)
             if d.status in ("success", "failure"):
@@ -177,6 +193,7 @@ class SkillRun:
     def _close_vla(self, obs: Observation) -> None:
         self.rec["vla"] = {"sim_time_s": round(obs.time - self.vla_t0, 4), "queries": self.queries,
                            "mean_query_latency_s": float(np.mean(self.query_latency)) if self.query_latency else 0.0,
+                           "steps": self.vla_steps if self.cfg.vla_open_loop_steps else None,
                            "backend_info_at_end": dict(obs.backend_info)}
         self.rec["monitor_queries"] = len(self.monitor.log())
 
@@ -242,14 +259,34 @@ class Scheduler:
         self.graph, self.entry, self.planner, self.policy, self.cfg = graph, entry, planner, policy, cfg
         self.make_monitor = make_monitor
 
-    def ready(self, done: Dict[str, bool], running: Dict[str, SkillRun], busy: Dict[str, Optional[str]]) -> List[str]:
+    def retracting(self, node: Dict[str, Any], done: Dict[str, bool], parks: Dict[str, "ParkRun"]) -> List[str]:
+        """Other arms still parking whose last finished skill handled the same object as ``node``."""
+        obj = node["object"].strip().lower()
+        out = []
+        for b in parks:
+            last = [x for x in self.graph.arm_sequence(b) if x in done]
+            if b not in node["arms"] and last and self.graph.by_id[last[-1]]["object"].strip().lower() == obj:
+                out.append(b)
+        return out
+
+    def ready(self, done: Dict[str, bool], running: Dict[str, SkillRun], busy: Dict[str, Optional[str]],
+              parks: Optional[Dict[str, "ParkRun"]] = None, waits: Optional[Dict[str, Any]] = None,
+              step: int = 0) -> List[str]:
         out = []
         for n in self.graph.nodes:
             nid = n["id"]
             if nid in done or nid in running:
                 continue
             nxt = all(next((x for x in self.graph.arm_sequence(a) if x not in done), None) == nid for a in n["arms"])
-            if nxt and all(busy[a] is None for a in n["arms"]) and all(done.get(d) for d in n["depends_on"]):
+            deps = all((d in done) if self.cfg.continue_on_failure else done.get(d) for d in n["depends_on"])
+            if nxt and all(busy[a] is None for a in n["arms"]) and deps:
+                wait = self.retracting(n, done, parks or {}) if self.cfg.wait_for_retract_same_object else []
+                if wait:
+                    if waits is not None:
+                        waits.setdefault(nid, {"node": nid, "for_arms": wait, "from_step": step})
+                    continue
+                if waits is not None and nid in waits:
+                    waits[nid]["to_step"] = step
                 out.append(nid)
                 for a in n["arms"]:
                     busy[a] = nid
@@ -268,10 +305,11 @@ class Scheduler:
         park_records: List[Dict[str, Any]] = []
         self.runs: List[SkillRun] = []
         steps, reason, info = 0, None, {}
+        waits: Dict[str, Any] = {}
 
         def retire(nid):
             run = running.pop(nid)
-            why = self._retire(run, done, busy, records, hold, obs)
+            why = self._retire(run, done, busy, records, hold, obs, self.cfg.continue_on_failure)
             if why is None and self.cfg.park_finished_arms and len(done) < len(self.graph.nodes):
                 for a in run.arms:
                     if all(x in done for x in self.graph.arm_sequence(a)):
@@ -282,7 +320,7 @@ class Scheduler:
             return why
 
         while reason is None:
-            for nid in self.ready(done, running, busy):
+            for nid in self.ready(done, running, busy, parks, waits, steps):
                 run = SkillRun(self.graph.by_id[nid], self.entry, self.planner, self.policy, self.make_monitor(),
                                self.cfg, arbiter)
                 running[nid] = run
@@ -291,6 +329,9 @@ class Scheduler:
             for nid in [k for k, r in running.items() if r.stage == "done"]:   # failed before moving
                 reason = retire(nid) or reason
             if reason or len(done) == len(self.graph.nodes):
+                break
+            if not running and not parks and not self.ready(done, running, dict(busy)):
+                reason = "plan:blocked"                                 # nothing can start (a dependency failed)
                 break
             if steps >= self.cfg.max_total_steps:
                 reason = "episode:timeout"
@@ -324,9 +365,13 @@ class Scheduler:
         monitor_log = [q for r in self.runs for q in r.monitor.log()]
         key = self.cfg.success_key
         task_success = bool(info.get(key, obs.oracle.get(key, False)))
+        all_ok = len(done) == len(self.graph.nodes) and all(done.values())
+        if all_ok and any(r.get("success") is None for r in records):
+            all_ok = None                                               # open loop: finished, not judged
         return {"format": RUNTIME_VERSION, "instruction": self.graph.instruction,
-                "all_skills_succeeded": len(done) == len(self.graph.nodes) and all(done.values()),
-                "terminated_by": reason or "all_skills_succeeded", "steps": steps, "sim_time_s": round(obs.time, 4),
+                "all_skills_succeeded": all_ok,
+                "terminated_by": reason or ("all_skills_succeeded" if all_ok else "plan_finished"),
+                "steps": steps, "sim_time_s": round(obs.time, 4), "retract_waits": list(waits.values()),
                 "wall_time_s": round(time.perf_counter() - t_wall, 3),
                 "task_success_predicate": {"key": key, "value": task_success, "use": "labelling only"},
                 "skills": records, "not_started": [n["id"] for n in self.graph.nodes
@@ -337,12 +382,12 @@ class Scheduler:
                                                   monitor=self.make_monitor()), "exec_config": self.cfg.__dict__}
 
     @staticmethod
-    def _retire(run: SkillRun, done, busy, records, hold, obs) -> Optional[str]:
+    def _retire(run: SkillRun, done, busy, records, hold, obs, continue_on_failure=False) -> Optional[str]:
         records.append(run.rec)
         for a in run.arms:
             busy[a] = None
             hold[a] = (_T(obs, a).copy(), hold[a][1])          # hold the measured pose, keep the gripper command
-        if run.result:
-            done[run.node["id"]] = True
+        if run.result or continue_on_failure:
+            done[run.node["id"]] = bool(run.result)
             return None
         return f"skill_failed:{run.node['id']}:{run.reason}"

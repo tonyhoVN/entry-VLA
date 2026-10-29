@@ -626,6 +626,28 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     beige.
 - **Tests:** `tests/test_deploy.py` 14 offline (4 new). Full suite 250 passed / 15 skipped (entryvla).
 
+## RoboTwin hanging_mug, open loop with the retract wait, episode 0 (2026-10-29)
+- **Code:**
+  - `deploy/runtime.py` `ExecConfig` has three new options:
+    - `wait_for_retract_same_object`: the next skill on the object the other arm last handled waits until that arm
+      has parked. It is on by default in `configs/deploy.yaml`.
+    - `vla_open_loop_steps`: N VLA control steps per skill, no monitor, outcome unjudged (success = None).
+    - `continue_on_failure`: the plan runs to its end.
+  - `monitor.NoMonitor`.
+  - The driver skips the VLM in open loop and labels the run. `summarize_deploy.py` reports unjudged skills.
+  - Tests: `tests/test_deploy.py` has 16 tests (2 new). The full suite gives 252 passed / 15 skipped.
+- **Run** (server, GPU 0 temporarily, pi0.5 server stopped after): `GPU=0 EPISODES=0
+  OUT=runs/deploy/hanging_mug_robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh policy|run
+  execution.vla_open_loop_steps=100 execution.continue_on_failure=true`. Log: `logs/deploy/robotwin_openloop_ep0.log`.
+- **Result, episode 0 (seed 4): task success no.** Simulator check (diagnostic only):
+  - S1 left pick: grasped, mug +6.3 cm.
+  - S2 left place: mug set down on the table, gripper open.
+  - Left park: lift then home, both arrived. S3 waited for it.
+  - S3 right pick: grasped, mug +9.3 cm.
+  - S4 right hang: transit not arrived (7.3 cm / 0.21 rad short after 30 settle steps, with cuRobo's plan "ok"). The
+    cause was not determined. A candidate is the held mug or the arm meeting the rack, which is not in cuRobo's
+    table-only world.
+
 ## Research progress report (2026-10-29)
 - Created the [Google Slides report for October 27–29](https://docs.google.com/presentation/d/10leatQkCSu5RCq7lvEvj0EE2_bMP_VAbNTRa7nIGWg8/edit) in the requested HIER Lab Research folder, using this file (`docs/IMPLEMENTATION.md` does not exist).
 - Read existing server summaries and downloaded existing media. Checked all 13 native slide previews and confirmed the Drive parent folder. Result tables remain editable.

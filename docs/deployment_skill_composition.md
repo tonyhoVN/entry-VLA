@@ -229,6 +229,16 @@ timing.
 other arm continues. This is what the RoboTwin demos do after the hand-off placement. Without it, the left gripper
 would stay just above the mug the right arm must grasp.
 
+**Waiting for the retract (fixed rule, `wait_for_retract_same_object`).** When the next skill handles the object
+that the other arm handled last (same `object` text in the plan), it does not start until that arm has finished
+parking. In hanging_mug, the right arm starts its pick only after the left arm has lifted away from the placed mug and
+returned home. This keeps the two arms apart, because the planner's collision world does not include the other arm.
+
+**Open-loop mode (temporary diagnostic, `vla_open_loop_steps` = N).** The video monitor is switched off. Each VLA
+phase runs exactly N control steps (N = 100 is 6 s). The arm then goes on to its next skill. Skill outcomes are
+recorded as unjudged. With `continue_on_failure`, a planning or arrival failure does not stop the plan either. This
+mode tests the policy and the hand-offs without the monitor's errors. It is not a closed-loop result.
+
 **Labels.**
 - Task success is RoboTwin's `check_success()` at the end of the episode.
 - Per skill, `summarize_deploy.py` also reports a simulator check, for diagnostics only: for a grasp, the object

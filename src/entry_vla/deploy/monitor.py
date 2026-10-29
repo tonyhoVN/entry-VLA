@@ -167,6 +167,19 @@ class OracleMonitor(SkillMonitor):
         return {"name": self.name, "oracle": True, "key": self.key}
 
 
+class NoMonitor(SkillMonitor):
+    """No termination judgement: for open-loop runs (ExecConfig.vla_open_loop_steps), where a fixed step count ends
+    every VLA phase. Never decides."""
+
+    name = "none"
+
+    def start(self, node: Dict[str, Any], obs: Observation) -> None:
+        pass
+
+    def update(self, obs: Observation) -> MonitorDecision:
+        return MonitorDecision("in_progress", "none", False)
+
+
 def _resize(img: np.ndarray, max_side: Optional[int]) -> np.ndarray:
     if max_side is None or max(img.shape[:2]) <= max_side:
         return np.ascontiguousarray(img)

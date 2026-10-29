@@ -7,6 +7,9 @@ scene, deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit -> the pi
 RGB, entry frame; served by scripts/pi05/pi05_policy_server.py) runs on "<arm> arm: <vla_instruction>" -> the video
 monitor (Qwen, configs/deploy.yaml monitor) decides success / failure, or the library time budget runs out. A failed
 skill ends the episode. Task success = RoboTwin's check_success() at the end (labelling only; no component reads it).
+Open loop (execution.vla_open_loop_steps=N > 0): no monitor and no model server; every VLA phase runs N control steps
+and ends unjudged; with execution.continue_on_failure=true the plan always runs to its end.
+execution.wait_for_retract_same_object: the second arm on the same object starts only after the first has parked.
 The scene of episode k is RoboTwin's setup with seed.txt[k] of the demo config (same objects and poses as demo k).
 
 Needs, on the server: the pi0.5 skill server (policy.port) and the model server (monitor) running; run in the
@@ -15,6 +18,7 @@ robotwin env from the entry-VLA root:
       --graph runs/deploy/hanging_mug_ep0/task_graph.json --out runs/deploy/hanging_mug_robotwin
   ... --episodes 0 robotwin.video=false          # one episode, no video
   ... --dry-run     # config, graph and the dataset entry of every node in every episode; no simulator, no servers
+  ... --episodes 0 execution.vla_open_loop_steps=100 execution.continue_on_failure=true   # open loop, no monitor
 Outputs in --out: episode_<k>.json (scheduler record + seed + labels), episode_<k>.mp4 (head | left wrist | right
 wrist per control step; transit steps last longer than VLA steps), summary.json. Summarise with
 scripts/deploy/summarize_deploy.py.
@@ -43,6 +47,18 @@ LABELS = ["RoboTwin 2.0 sim, fr3-duo, RGB only", "entry: LABELLED ORACLE dataset
           "task success: simulator predicate, labelling only"]
 
 
+def labels(cfg):
+    ex = cfg["execution"]
+    out = list(LABELS)
+    if ex.get("vla_open_loop_steps"):
+        out[out.index("termination: video monitor (VLM)")] = (
+            f"termination: OPEN LOOP, {ex['vla_open_loop_steps']} VLA control steps per skill, no monitor, skill "
+            "outcomes unjudged" + ("; plan runs to its end" if ex.get("continue_on_failure") else ""))
+    if ex.get("wait_for_retract_same_object"):
+        out.append("rule: second arm on the same object waits for the first arm to park (lift + home)")
+    return out
+
+
 def eps_range(s):
     out = []
     for part in str(s).split(","):
@@ -69,6 +85,8 @@ def check(cfg, eps):
         errs.append("robotwin.backend.steps_per_action in [1, 100]")
     if not (1 <= ex["n_action_steps"] <= 64 and 1 <= ex["max_total_steps"] <= 5000):
         errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
+    if not 0 <= ex.get("vla_open_loop_steps", 0) <= 1000:
+        errs.append("execution.vla_open_loop_steps in [0, 1000] (0 = monitor)")
     if errs:
         raise SystemExit("config errors:\n- " + "\n- ".join(errs))
 
@@ -87,7 +105,7 @@ def video_sink(path, fps, cams):
 
 def deploy(env, args, a, cfg, graph, eps, entries):
     from compose_and_execute import model_backend
-    from entry_vla.deploy.monitor import VideoMonitor
+    from entry_vla.deploy.monitor import NoMonitor, VideoMonitor
     from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
     from entry_vla.deploy.runtime import ExecConfig, Scheduler
     from entry_vla.sim.robotwin.deploy_backend import RoboTwinCuroboPlanner, RoboTwinDeployBackend
@@ -101,9 +119,12 @@ def deploy(env, args, a, cfg, graph, eps, entries):
     policy = Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"],
                                 head_camera=mon["views"]["ego"][0], wrist_cameras=mon["views"]["wrist"],
                                 gripper_threshold=pol["gripper_threshold"], timeout_s=pol["timeout_s"])
-    vlm = model_backend(cfg, "monitor", a.base_url, **mon.get("generation", {}))
+    open_loop = bool(cfg["execution"].get("vla_open_loop_steps"))
+    vlm = None if open_loop else model_backend(cfg, "monitor", a.base_url, **mon.get("generation", {}))
 
     def make_monitor():
+        if open_loop:
+            return NoMonitor()
         return VideoMonitor(vlm, mon["views"], mon["period_s"], mon["window_s"], mon["frames_per_view"],
                             mon["max_side"], mon["confirm_success"], mon["confirm_failure"], mon["context"],
                             mon["retries"])
@@ -128,7 +149,7 @@ def deploy(env, args, a, cfg, graph, eps, entries):
                 writer.release()
                 backend.frame_sink = None
         out.update({"episode": ep, "seed": seeds[ep], "task": rt["task"], "task_config": rt["task_config"],
-                    "graph": os.path.abspath(a.graph), "labels": LABELS, "wall_time_s": round(time.time() - t0, 1),
+                    "graph": os.path.abspath(a.graph), "labels": labels(cfg), "wall_time_s": round(time.time() - t0, 1),
                     "policy_checkpoint": pol["checkpoint"], "policy_queries": list(policy.log)})
         with open(os.path.join(a.out, f"episode_{ep}.json"), "w") as fh:
             json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
@@ -143,7 +164,7 @@ def deploy(env, args, a, cfg, graph, eps, entries):
         except Exception:
             print(traceback.format_exc(), flush=True)
     with open(os.path.join(a.out, "summary.json"), "w") as fh:
-        json.dump({"episodes": summary, "labels": LABELS, "config": cfg}, fh, indent=1)
+        json.dump({"episodes": summary, "labels": labels(cfg), "config": cfg}, fh, indent=1)
     policy.close()
     print("ALL_DONE", flush=True)
 
@@ -174,6 +195,7 @@ def main():
         if missing:
             raise SystemExit(f"episode {ep}: no dataset entry for {missing}")
     print("vla timeouts (s):", {n["id"]: (n.get("library") or {}).get("vla_timeout_s") for n in graph.nodes})
+    print("labels:", labels(cfg))
     if a.dry_run:
         print("dry run: config, graph and dataset entries valid; no simulator, no servers")
         return

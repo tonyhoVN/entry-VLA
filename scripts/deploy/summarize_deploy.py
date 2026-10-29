@@ -46,7 +46,7 @@ def sim_check(rec, node_kind, arm, last_place, queries=()):
 def outcome(rec):
     t = rec.get("terminated_by") or ""
     return {"monitor:success": "success", "monitor:failure": "monitor: failure", "vla:timeout": "VLA timeout",
-            "transit:not_arrived": "not arrived"}.get(t, t)
+            "transit:not_arrived": "not arrived", "vla:open_loop_steps": "open loop (unjudged)"}.get(t, t)
 
 
 def main():
