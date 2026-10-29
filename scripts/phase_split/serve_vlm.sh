@@ -6,13 +6,17 @@
 #   bash scripts/phase_split/serve_vlm.sh serve cosmos3            # foreground; run inside tmux
 #   bash scripts/phase_split/serve_vlm.sh serve qwen38_27b
 # Env: GPU (default 1), PORT (default 8000), MAX_IMAGES (default 64, frames mode sends one image per frame),
-#      COSMOS_CKPT (default ~/ws_tony/cosmos3/checkpoints/Cosmos3-Nano).
+#      COSMOS_CKPT (default ~/ws_tony/cosmos3/checkpoints/Cosmos3-Nano),
+#      qwen38_27b only: GPU_MEM_UTIL (default 0.9, vLLM's share of the GPU; lower it to share the GPU) and
+#      MAX_MODEL_LEN (default 65536).
 set -euo pipefail
 CMD=${1:?usage: serve_vlm.sh download|serve cosmos3|qwen38_27b}
 MODEL=${2:?model: cosmos3 | qwen38_27b}
 GPU=${GPU:-1}
 PORT=${PORT:-8000}
 MAX_IMAGES=${MAX_IMAGES:-64}
+GPU_MEM_UTIL=${GPU_MEM_UTIL:-0.9}
+MAX_MODEL_LEN=${MAX_MODEL_LEN:-65536}
 COSMOS_CKPT=${COSMOS_CKPT:-$HOME/ws_tony/cosmos3/checkpoints/Cosmos3-Nano}
 ENV_BIN=${ENV_BIN:-$HOME/miniconda3/envs/cosmos3/bin}
 export PATH="$ENV_BIN:$PATH"
@@ -34,7 +38,8 @@ case "$CMD:$MODEL" in
     # FlashInfer top-k sampler JIT-compiles (no nvcc in the env) -> PyTorch sampler; hybrid (Mamba-cache) model:
     # the default max_num_seqs 1024 exceeds the cache blocks, one client needs few
     VLLM_USE_FLASHINFER_SAMPLER=0 CUDA_VISIBLE_DEVICES=$GPU exec vllm serve Qwen/Qwen3.8-27B \
-      --tensor-parallel-size 1 --max-model-len 65536 --max-num-seqs 16 --mm-encoder-tp-mode data \
+      --tensor-parallel-size 1 --max-model-len "$MAX_MODEL_LEN" --max-num-seqs 16 --mm-encoder-tp-mode data \
+      --gpu-memory-utilization "$GPU_MEM_UTIL" \
       --media-io-kwargs '{"video": {"num_frames": -1}}' \
       --limit-mm-per-prompt "$LIMITS" --host 127.0.0.1 --port "$PORT" ;;
   *) echo "unknown: $CMD $MODEL" >&2; exit 2 ;;

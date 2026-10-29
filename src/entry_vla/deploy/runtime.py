@@ -16,6 +16,11 @@ A skill (SkillRun) goes through
   done     success, or failure with a reason (entry / planning / not arrived / monitor failure / timeout).
 A failed skill stops the episode (re-execution is not implemented yet). Success of the whole task is measured
 separately from the simulator predicate (``success_key``) for labelling only; the monitor never reads it.
+Optional parking (``park_finished_arms``, a fixed deployment rule, not learned): an arm whose skills are all done lifts
+its TCP by ``park_lift_m`` and returns to its start pose while the other arm continues, as the RoboTwin demonstrations
+do after a hand-off placement. Parking never fails the episode; its arrival is recorded.
+If the backend puts ``obs.oracle['diagnostics']`` (privileged simulator state), it is copied into the skill record at
+the handoff and at the end, for labelling only.
 """
 
 from __future__ import annotations
@@ -48,6 +53,9 @@ class ExecConfig:
     default_vla_timeout_s: Dict[str, float] = field(default_factory=lambda: {
         "grasp": 20.0, "place": 20.0, "contact": 20.0, "held": 25.0, "handover": 30.0})
     success_key: str = "success"         # simulator task predicate, LABELLING ONLY
+    park_finished_arms: bool = False     # lift + return to the start pose once an arm has no skills left
+    park_lift_m: float = 0.10
+    park_max_steps: int = 40             # per park leg (lift, home)
 
 
 def _T(obs: Observation, a: str) -> np.ndarray:
@@ -77,6 +85,8 @@ class SkillRun:
         self.result, self.reason = ok, reason
         self._enter("done", obs)
         self.rec.update({"success": ok, "terminated_by": reason, "end_step": obs.step, "end_t_s": round(obs.time, 4)})
+        if "diagnostics" in obs.oracle:
+            self.rec["oracle_diagnostics_at_end"] = obs.oracle["diagnostics"]
 
     # -------------------------------------------------------------- lifecycle
     def begin(self, obs: Observation, gripper_now: Dict[str, float]) -> None:
@@ -152,6 +162,8 @@ class SkillRun:
             self.queries, self.query_latency = 0, []
             self.monitor.start(self.node, obs)
             self.vla_t0 = obs.time
+            if "diagnostics" in obs.oracle:
+                self.rec["oracle_diagnostics_at_handoff"] = obs.oracle["diagnostics"]
             self._enter("vla", obs)
         elif self.stage == "vla":
             d = self.monitor.update(obs)
@@ -164,12 +176,57 @@ class SkillRun:
 
     def _close_vla(self, obs: Observation) -> None:
         self.rec["vla"] = {"sim_time_s": round(obs.time - self.vla_t0, 4), "queries": self.queries,
-                           "mean_query_latency_s": float(np.mean(self.query_latency)) if self.query_latency else 0.0}
+                           "mean_query_latency_s": float(np.mean(self.query_latency)) if self.query_latency else 0.0,
+                           "backend_info_at_end": dict(obs.backend_info)}
         self.rec["monitor_queries"] = len(self.monitor.log())
 
     def _arrival(self, obs: Observation) -> Dict[str, Any]:
         return {a: {"pos_err_m": float(np.linalg.norm(_T(obs, a)[:3, 3] - self.goal[a][:3, 3])),
                     "rot_err_rad": float(geodesic_angle(_T(obs, a)[:3, :3], self.goal[a][:3, :3]))} for a in self.arms}
+
+
+class ParkRun:
+    """Moves one arm with no skills left out of the way: lift by ``park_lift_m`` (world z), then back to its pose at
+    the episode start, each leg planned by the motion planner. Keeps the gripper command. Never fails the episode."""
+
+    def __init__(self, arm: str, home: np.ndarray, grip: float, planner: ArmPlanner, cfg: ExecConfig,
+                 arbiter: CommandArbiter, obs: Observation):
+        self.arm, self.grip, self.planner, self.cfg, self.arbiter = arm, float(grip), planner, cfg, arbiter
+        lift = _T(obs, arm).copy()
+        lift[2, 3] += cfg.park_lift_m
+        self.legs = [("lift", lift), ("home", np.asarray(home, np.float64))]
+        self.done = False
+        self.rec: Dict[str, Any] = {"arm": arm, "start_step": obs.step, "legs": []}
+        arbiter.acquire(f"park:{arm}", [arm])
+        self._next(obs)
+
+    def _next(self, obs: Observation) -> None:
+        while self.legs:
+            self.leg, self.goal = self.legs.pop(0)
+            path, info = self.planner.plan(obs, self.arm, self.goal)
+            if path is not None:
+                self.path, self.leg_steps = list(path), 0
+                return
+            self.rec["legs"].append({"leg": self.leg, "arrived": False, "plan": info, "step": obs.step})
+        self._close(obs)
+
+    def _close(self, obs: Observation) -> None:
+        self.done = True
+        self.arbiter.release(f"park:{self.arm}", [self.arm])
+        self.rec["end_step"] = obs.step
+
+    def commands(self, obs: Observation) -> Dict[str, tuple]:
+        return {self.arm: (self.path.pop(0) if self.path else self.goal, self.grip)}
+
+    def after_step(self, obs: Observation) -> None:
+        self.leg_steps += 1
+        T = _T(obs, self.arm)
+        arrived = (not self.path and np.linalg.norm(T[:3, 3] - self.goal[:3, 3]) < self.cfg.pos_tol
+                   and float(geodesic_angle(T[:3, :3], self.goal[:3, :3])) < self.cfg.rot_tol)
+        if arrived or self.leg_steps >= self.cfg.park_max_steps:
+            self.rec["legs"].append({"leg": self.leg, "arrived": bool(arrived), "steps": self.leg_steps,
+                                     "step": obs.step})
+            self._next(obs)
 
 
 class Scheduler:
@@ -202,12 +259,28 @@ class Scheduler:
         t_wall = time.perf_counter()
         arbiter = CommandArbiter()
         hold = {a: (_T(obs, a).copy(), 1.0 if (obs.arms[a].gripper_width or 0.0) > 0.04 else 0.0) for a in ARMS}
+        home = {a: _T(obs, a).copy() for a in ARMS}
         done: Dict[str, bool] = {}
         running: Dict[str, SkillRun] = {}
+        parks: Dict[str, ParkRun] = {}
         busy: Dict[str, Optional[str]] = {a: None for a in ARMS}
         records: List[Dict[str, Any]] = []
+        park_records: List[Dict[str, Any]] = []
         self.runs: List[SkillRun] = []
         steps, reason, info = 0, None, {}
+
+        def retire(nid):
+            run = running.pop(nid)
+            why = self._retire(run, done, busy, records, hold, obs)
+            if why is None and self.cfg.park_finished_arms and len(done) < len(self.graph.nodes):
+                for a in run.arms:
+                    if all(x in done for x in self.graph.arm_sequence(a)):
+                        p = ParkRun(a, home[a], hold[a][1], self.planner, self.cfg, arbiter, obs)
+                        park_records.append(p.rec)
+                        if not p.done:                           # both legs may fail to plan at once
+                            parks[a] = p
+            return why
+
         while reason is None:
             for nid in self.ready(done, running, busy):
                 run = SkillRun(self.graph.by_id[nid], self.entry, self.planner, self.policy, self.make_monitor(),
@@ -216,13 +289,15 @@ class Scheduler:
                 self.runs.append(run)
                 run.begin(obs, {a: hold[a][1] for a in ARMS})
             for nid in [k for k, r in running.items() if r.stage == "done"]:   # failed before moving
-                reason = self._retire(running.pop(nid), done, busy, records, hold, obs) or reason
+                reason = retire(nid) or reason
             if reason or len(done) == len(self.graph.nodes):
                 break
             if steps >= self.cfg.max_total_steps:
                 reason = "episode:timeout"
                 break
             cmd = dict(hold)
+            for p in parks.values():
+                cmd.update(p.commands(obs))
             for r in running.values():
                 cmd.update(r.commands(obs))
             for a in ARMS:
@@ -232,13 +307,20 @@ class Scheduler:
             obs, info, steps = res.obs, res.info, steps + 1
             for r in list(running.values()):
                 r.after_step(obs)
+            for a, p in list(parks.items()):
+                p.after_step(obs)
+                if p.done:
+                    del parks[a]
+                    hold[a] = (_T(obs, a).copy(), hold[a][1])
             for nid in [k for k, r in running.items() if r.stage == "done"]:
-                reason = self._retire(running.pop(nid), done, busy, records, hold, obs) or reason
+                reason = retire(nid) or reason
             if reason is None and (res.terminated or res.truncated) and len(done) < len(self.graph.nodes):
                 reason = "env_terminated" if res.terminated else "env_truncated"
         for r in running.values():                                     # interrupted skills stay in the record
             r.rec.update({"success": False, "terminated_by": f"interrupted:{reason}", "end_step": obs.step})
             records.append(r.rec)
+        for p in parks.values():
+            p.rec.update({"interrupted": True, "end_step": obs.step})
         monitor_log = [q for r in self.runs for q in r.monitor.log()]
         key = self.cfg.success_key
         task_success = bool(info.get(key, obs.oracle.get(key, False)))
@@ -250,7 +332,7 @@ class Scheduler:
                 "skills": records, "not_started": [n["id"] for n in self.graph.nodes
                                                    if n["id"] not in done and n["id"] not in running
                                                    and n["id"] not in [r["id"] for r in records]],
-                "monitor_log": monitor_log, "arbiter_log": arbiter.log,
+                "parks": park_records, "monitor_log": monitor_log, "arbiter_log": arbiter.log,
                 "components": describe_components(entry=self.entry, planner=self.planner, policy=self.policy,
                                                   monitor=self.make_monitor()), "exec_config": self.cfg.__dict__}
 

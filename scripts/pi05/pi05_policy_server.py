@@ -6,11 +6,19 @@ Request {"images": [front, overhead, wrist] (H, W, 3) uint8 RGB, "proprio": (20,
 [:10] = TCP [xyz, rot6d, gripper 1=closed] (no joint state), "instruction": str}
   -> {"actions": (30, 20) float32 absolute TCP targets in the same layout ([:10] used), "latency_s"}.
 Images get the export's JPEG (q95) round trip and resize to the training size (256).
+Named cameras (--cameras, e.g. wrist,head for the RoboTwin skill policy of export_pi05_skill_lerobot.py): the request's
+"images" is a dict {camera: (H, W, 3) uint8 RGB}; each gets a standard RGB JPEG round trip (q95, as RoboTwin's HDF5
+codec) and an INTER_AREA resize to --image-hw (the export's 240 x 320); the reply is "actions" (H, 10) world-frame
+targets (no X-VLA padding). Client: src/entry_vla/deploy/pi05_skill_client.py.
 --depth (pi0_depth checkpoint): the request must also carry "wrist_depth" (H, W) metric metres of the wrist
 camera; it is converted exactly as in training (pi05_rlbench.wrist_depth_u8, no JPEG, nearest resize).
 
   CUDA_VISIBLE_DEVICES=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/pi05_policy_server.py \\
       --ckpt runs/pi05/checkpoints/pi05_rlbench_manip/rlbench_manip_all/19999 --port 6012
+  CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_MEM_FRACTION=0.15 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/pi05_policy_server.py \\
+      --ckpt runs/pi05/checkpoints/pi05_robotwin_skill_wristhead/skill_wristhead_lora/9999 --port 6020 --lora \\
+      --entry-relative --action-horizon 16 --cameras wrist,head --image-hw 240 320 \\
+      --config-name pi05_robotwin_skill_wristhead --repo-id local/robotwin_skill_wristhead_train
 """
 
 import argparse
@@ -44,6 +52,11 @@ def main():
     ap.add_argument("--entry-relative", action="store_true",
                     help="checkpoint trained on entry-relative state/actions: uses the request's 'entry_pose' (TCP at handoff)")
     ap.add_argument("--depth-off", action="store_true", help="--depth-adapter ablation: ignore the depth input")
+    ap.add_argument("--cameras", default=",".join(pi05_rlbench.CAMERAS),
+                    help="dataset cameras the checkpoint was trained on (train_pi05.py --cameras)")
+    ap.add_argument("--config-name", default=pi05_rlbench.CONFIG_NAME, help="openpi config name of the training run")
+    ap.add_argument("--image-hw", type=int, nargs=2, default=None, metavar=("H", "W"),
+                    help="named-camera requests: training image size (default: --image-size square)")
     a = ap.parse_args()
     pi05_rlbench.env_defaults(REPO)
     import cv2
@@ -53,7 +66,8 @@ def main():
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
                                                                    depth_adapter=a.depth_adapter, depth_off=a.depth_off, defm=a.defm,
                                                                    pointcloud=a.pointcloud,
-                                                                   repo_id=a.repo_id))
+                                                                   repo_id=a.repo_id, cameras=tuple(a.cameras.split(",")),
+                                                                   config_name=a.config_name))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
 
     def prep(rgb):
@@ -61,6 +75,17 @@ def main():
         im = cv2.imdecode(buf, cv2.IMREAD_COLOR)                       # RGB order kept (as in the export)
         if im.shape[0] != a.image_size:
             im = cv2.resize(im, (a.image_size, a.image_size), interpolation=cv2.INTER_AREA)
+        return im
+
+    hw = a.image_hw or (a.image_size, a.image_size)
+
+    def prep_rgb(rgb):
+        """Standard RGB JPEG round trip (RoboTwin's encode_image_bit) + the export's resize."""
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR),
+                               [cv2.IMWRITE_JPEG_QUALITY, a.jpeg_quality])
+        im = cv2.cvtColor(cv2.imdecode(buf, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        if im.shape[:2] != tuple(hw):
+            im = cv2.resize(im, (hw[1], hw[0]), interpolation=cv2.INTER_AREA)
         return im
 
     def prep_depth(depth_m):
@@ -86,14 +111,18 @@ def main():
                     listener.close()
                     return
                 t0 = time.time()
-                front, overhead, wrist = (prep(im) for im in req["images"])
+                named = isinstance(req["images"], dict)
+                if named:
+                    inp = {c: prep_rgb(req["images"][c]) for c in a.cameras.split(",")}
+                else:
+                    inp = dict(zip(("front", "overhead", "wrist"), (prep(im) for im in req["images"])))
                 state = np.asarray(req["proprio"], np.float32)[:10]
                 if a.entry_relative:
                     if req.get("entry_pose") is None:
                         raise RuntimeError("--entry-relative server needs 'entry_pose' in the request")
                     entry = np.asarray(req["entry_pose"], np.float32)
                     state = pi05_rlbench.to_entry_frame(entry, state)
-                inp = {"front": front, "overhead": overhead, "wrist": wrist, "state": state, "prompt": req["instruction"]}
+                inp.update(state=state, prompt=req["instruction"])
                 if a.depth:
                     if req.get("wrist_depth") is None:
                         raise RuntimeError("--depth server needs 'wrist_depth' in the request (rollout --send-wrist-depth)")
@@ -102,7 +131,8 @@ def main():
                 act = np.asarray(out["actions"], np.float32)[:, :10]
                 if a.entry_relative:
                     act = pi05_rlbench.from_entry_frame(entry, act)              # back to world-frame targets
-                act = np.concatenate([act, np.zeros_like(act)], -1)      # X-VLA reply layout (left arm used)
+                if not named:
+                    act = np.concatenate([act, np.zeros_like(act)], -1)  # X-VLA reply layout (left arm used)
                 conn.send({"actions": act, "latency_s": time.time() - t0})
         finally:
             conn.close()

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Execute a deployment task graph (compose_and_execute.py plan) in RoboTwin 2.0 with the fr3-duo, one episode per
+demo scene, and write one record per episode.
+
+Per skill: entry pose = LABELLED ORACLE dataset entry (the matching skill's first VLA frame in the demo of the same
+scene, deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit -> the pi0.5 one-arm skill policy (wrist + head
+RGB, entry frame; served by scripts/pi05/pi05_policy_server.py) runs on "<arm> arm: <vla_instruction>" -> the video
+monitor (Qwen, configs/deploy.yaml monitor) decides success / failure, or the library time budget runs out. A failed
+skill ends the episode. Task success = RoboTwin's check_success() at the end (labelling only; no component reads it).
+The scene of episode k is RoboTwin's setup with seed.txt[k] of the demo config (same objects and poses as demo k).
+
+Needs, on the server: the pi0.5 skill server (policy.port) and the model server (monitor) running; run in the
+robotwin env from the entry-VLA root:
+  CUDA_VISIBLE_DEVICES=0 ~/miniconda3/envs/robotwin/bin/python scripts/deploy/run_robotwin_deploy.py \\
+      --graph runs/deploy/hanging_mug_ep0/task_graph.json --out runs/deploy/hanging_mug_robotwin
+  ... --episodes 0 robotwin.video=false          # one episode, no video
+  ... --dry-run     # config, graph and the dataset entry of every node in every episode; no simulator, no servers
+Outputs in --out: episode_<k>.json (scheduler record + seed + labels), episode_<k>.mp4 (head | left wrist | right
+wrist per control step; transit steps last longer than VLA steps), summary.json. Summarise with
+scripts/deploy/summarize_deploy.py.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "src"))
+sys.path.insert(0, HERE)
+from entry_vla.deploy import task_graph as tg  # noqa: E402
+from entry_vla.deploy.dataset_entry import DatasetEntryPredictor, match_node  # noqa: E402
+from entry_vla.utils.config import load_config  # noqa: E402
+
+DEFAULT_CONFIG = os.path.join(REPO, "configs", "deploy.yaml")
+LABELS = ["RoboTwin 2.0 sim, fr3-duo, RGB only", "entry: LABELLED ORACLE dataset entry from the demo of the same scene",
+          "scenes = pi0.5 training episodes (seen)", "transit: RoboTwin cuRobo (table-only collision world)",
+          "VLA: pi0.5 one-arm skill LoRA (wrist + head RGB, entry frame)", "termination: video monitor (VLM)",
+          "task success: simulator predicate, labelling only"]
+
+
+def eps_range(s):
+    out = []
+    for part in str(s).split(","):
+        a, _, b = part.partition("-")
+        out += list(range(int(a), int(b or a) + 1))
+    return out
+
+
+def rel(p):
+    return p if os.path.isabs(p) else os.path.join(REPO, p)
+
+
+def entry_paths(rt, ep):
+    e, name = rt["entry"], f"episode_{ep:07d}"
+    return (rel(os.path.join(e["libraries"], rt["task"], name, e["tag"], "skill_library.json")),
+            rel(os.path.join(e["states"], rt["task"], name, "states.npz")))
+
+
+def check(cfg, eps):
+    rt, ex, errs = cfg["robotwin"], cfg["execution"], []
+    if not eps or len(eps) > 20 or min(eps) < 0:
+        errs.append("episodes: 1-20 demo episode indices")
+    if not 1 <= rt["backend"]["steps_per_action"] <= 100:
+        errs.append("robotwin.backend.steps_per_action in [1, 100]")
+    if not (1 <= ex["n_action_steps"] <= 64 and 1 <= ex["max_total_steps"] <= 5000):
+        errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
+    if errs:
+        raise SystemExit("config errors:\n- " + "\n- ".join(errs))
+
+
+def video_sink(path, fps, cams):
+    import cv2
+    w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320 * len(cams), 240))
+
+    def sink(obs):
+        tiles = [cv2.resize(obs.cameras[c].rgb, (320, 240), interpolation=cv2.INTER_AREA) for c in cams]
+        img = cv2.cvtColor(cv2.hconcat(tiles), cv2.COLOR_RGB2BGR)
+        cv2.putText(img, f"step {obs.step}  t={obs.time:.2f}s", (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        w.write(img)
+    return sink, w
+
+
+def deploy(env, args, a, cfg, graph, eps, entries):
+    from compose_and_execute import model_backend
+    from entry_vla.deploy.monitor import VideoMonitor
+    from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
+    from entry_vla.deploy.runtime import ExecConfig, Scheduler
+    from entry_vla.sim.robotwin.deploy_backend import RoboTwinCuroboPlanner, RoboTwinDeployBackend
+
+    rt, mon, pol = cfg["robotwin"], cfg["monitor"], cfg["robotwin"]["policy"]
+    args.update(need_plan=True, render_freq=0, save_data=False)
+    with open(os.path.join(args["save_path"], "seed.txt")) as fh:
+        seeds = [int(s) for s in fh.read().split()]
+    backend = RoboTwinDeployBackend(env, args, rt["backend"])
+    planner = RoboTwinCuroboPlanner(backend)
+    policy = Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"],
+                                head_camera=mon["views"]["ego"][0], wrist_cameras=mon["views"]["wrist"],
+                                gripper_threshold=pol["gripper_threshold"], timeout_s=pol["timeout_s"])
+    vlm = model_backend(cfg, "monitor", a.base_url, **mon.get("generation", {}))
+
+    def make_monitor():
+        return VideoMonitor(vlm, mon["views"], mon["period_s"], mon["window_s"], mon["frames_per_view"],
+                            mon["max_side"], mon["confirm_success"], mon["confirm_failure"], mon["context"],
+                            mon["retries"])
+
+    ex = ExecConfig(**cfg["execution"])
+    cams = [mon["views"]["ego"][0], mon["views"]["wrist"]["left"], mon["views"]["wrist"]["right"]]
+    fps = 1.0 / (rt["backend"]["steps_per_action"] * 0.004)
+    summary = []
+    for ep in eps:
+        t0, writer, out = time.time(), None, {}
+        policy.log.clear()
+        try:
+            if rt["video"]:
+                backend.frame_sink, writer = video_sink(os.path.join(a.out, f"episode_{ep}.mp4"), fps, cams)
+            obs = backend.reset(seed=seeds[ep], episode=ep)
+            out = Scheduler(graph, entries[ep], planner, policy, make_monitor, ex).run(backend, obs)
+        except Exception:
+            out = {"error": traceback.format_exc(), "terminated_by": "error"}
+            print(out["error"], flush=True)
+        finally:
+            if writer is not None:
+                writer.release()
+                backend.frame_sink = None
+        out.update({"episode": ep, "seed": seeds[ep], "task": rt["task"], "task_config": rt["task_config"],
+                    "graph": os.path.abspath(a.graph), "labels": LABELS, "wall_time_s": round(time.time() - t0, 1),
+                    "policy_checkpoint": pol["checkpoint"], "policy_queries": list(policy.log)})
+        with open(os.path.join(a.out, f"episode_{ep}.json"), "w") as fh:
+            json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+        row = {"episode": ep, "seed": seeds[ep], "task_success": out.get("task_success_predicate", {}).get("value"),
+               "all_skills_succeeded": out.get("all_skills_succeeded"), "terminated_by": out.get("terminated_by"),
+               "skills": {r["id"]: r.get("terminated_by") for r in out.get("skills", [])},
+               "wall_time_s": out["wall_time_s"]}
+        summary.append(row)
+        print(json.dumps(row), flush=True)
+        try:
+            backend.close()
+        except Exception:
+            print(traceback.format_exc(), flush=True)
+    with open(os.path.join(a.out, "summary.json"), "w") as fh:
+        json.dump({"episodes": summary, "labels": LABELS, "config": cfg}, fh, indent=1)
+    policy.close()
+    print("ALL_DONE", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--graph", required=True, help="task_graph.json from compose_and_execute.py plan")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--config", default=DEFAULT_CONFIG)
+    ap.add_argument("--episodes", default=None, help="demo episodes, e.g. 0-9 or 0,3 (default: robotwin.episodes)")
+    ap.add_argument("--base-url", default=None, help="model server URL for the monitor (default: video_segment.yaml)")
+    ap.add_argument("--dry-run", action="store_true", help="check config, graph and dataset entries only")
+    ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides")
+    a = ap.parse_args()
+    cfg = load_config(a.config, a.overrides)
+    rt = cfg["robotwin"]
+    eps = eps_range(a.episodes or rt["episodes"])
+    check(cfg, eps)
+    graph = tg.TaskGraph.from_dict(json.load(open(a.graph)))
+    entries = {}
+    for ep in eps:
+        lib, states = entry_paths(rt, ep)
+        entries[ep] = DatasetEntryPredictor(graph, lib, states)
+        m = {n["id"]: {arm: (lambda e: e and f"{e['id']} {e['skill']} f{e['frame']}")(
+            match_node(graph, n, arm, entries[ep].entries)) for arm in n["arms"]} for n in graph.nodes}
+        print(f"episode {ep}: {m}")
+        missing = [(nid, arm) for nid, v in m.items() for arm, e in v.items() if e is None]
+        if missing:
+            raise SystemExit(f"episode {ep}: no dataset entry for {missing}")
+    print("vla timeouts (s):", {n["id"]: (n.get("library") or {}).get("vla_timeout_s") for n in graph.nodes})
+    if a.dry_run:
+        print("dry run: config, graph and dataset entries valid; no simulator, no servers")
+        return
+    a.out = os.path.abspath(a.out)
+    a.graph = os.path.abspath(a.graph)
+    os.makedirs(a.out, exist_ok=True)
+    root = rel(rt["root"])
+    cd_path = os.path.join(root, "scripts", "collect_data.py")
+    os.chdir(root)
+    sys.path[:0] = [root, os.path.join(root, "scripts")]
+    spec = importlib.util.spec_from_file_location("robotwin_collect_data", cd_path)
+    cd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cd)
+    cd.run = lambda env, args: deploy(env, args, a, cfg, graph, eps, entries)
+    cd.main(task_name=rt["task"], task_config=rt["task_config"])
+
+
+if __name__ == "__main__":
+    main()

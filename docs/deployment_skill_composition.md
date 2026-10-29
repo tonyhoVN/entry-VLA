@@ -202,6 +202,45 @@ Outputs:
 - `task_graph.mmd`: the state-machine diagram;
 - for `run-mock`, `episode_seed<k>.json` per episode.
 
+## Running it in RoboTwin (fr3-duo)
+
+`scripts/deploy/run_robotwin_deploy.py` (launcher `run_robotwin_deploy.sh`) executes a task graph in RoboTwin 2.0
+with the components below. One episode is one demo scene: RoboTwin's own setup with the demo's seed, so the objects
+and their poses are those of demo episode k.
+
+| Part | What is used | File |
+|---|---|---|
+| Simulator | RoboTwin task env built by RoboTwin's `collect_data.py` with the demo config (`demo_robodojo_fr3duo`) | `src/entry_vla/sim/robotwin/deploy_backend.py` |
+| Entry pose | **Labelled oracle, temporary.** The matching skill's TCP at its first VLA frame in the demo of the same scene (the pose the VLA's training data starts from). Stand-in until the entry model is trained. | `src/entry_vla/deploy/dataset_entry.py` |
+| Transit | RoboTwin's cuRobo planner (the demos' planner). Its collision world is the table only, and each arm ignores the other. | `deploy_backend.py` (`RoboTwinCuroboPlanner`) |
+| VLA | pi0.5 one-arm skill policy, LoRA. Inputs: the arm's wrist RGB, the head RGB, the TCP in the entry frame and the prompt "left arm: ...". Output: 16 targets 0.06 s apart; 8 are executed per query. | `src/entry_vla/deploy/pi05_skill_client.py`, `scripts/pi05/pi05_policy_server.py` |
+| Termination | Video monitor (Qwen3.8-27B): head camera plus the skill arm's wrist camera | `src/entry_vla/deploy/monitor.py` |
+
+**Matching a plan skill to the demo.** For each arm, the k-th skill of a kind (grasp, place, ...) in the plan takes
+the k-th skill of that kind in the demo. Kinds are used rather than names because curation sometimes names the same
+event differently (in two hanging_mug demos the hang is called "place" or "insert"). Demo skills of a kind the plan
+does not use, such as a "rotate", are skipped.
+
+**Timing.** One control step is 15 physics steps (0.06 s), the spacing of the training frames. A VLA waypoint (a move
+under 5 cm and 0.35 rad) is planned by cuRobo and executed in exactly one control step. A transit runs at cuRobo's own
+timing.
+
+**Parking (fixed rule, not learned).** An arm with no skills left lifts 10 cm and returns to its start pose while the
+other arm continues. This is what the RoboTwin demos do after the hand-off placement. Without it, the left gripper
+would stay just above the mug the right arm must grasp.
+
+**Labels.**
+- Task success is RoboTwin's `check_success()` at the end of the episode.
+- Per skill, `summarize_deploy.py` also reports a simulator check, for diagnostics only: for a grasp, the object
+  touches the arm and has risen more than 2 cm; for a place, the arm has let go.
+- Neither label is visible to the runtime.
+
+**Caveats.**
+- The scenes are pi0.5 training scenes, so this is not a generalisation result.
+- The entry poses are privileged.
+- The instruction is fixed: "glossy beige" describes the mug of demo 0 only. The other scenes contain one mug of
+  another colour or shape.
+
 ## Status and what is not implemented yet
 
 **Checked.**

@@ -1,0 +1,260 @@
+"""RoboTwin 2.0 backend for deployment (scripts/deploy/run_robotwin_deploy.py), fr3-duo embodiment.
+
+The task env is built by RoboTwin's own scripts/collect_data.py (same task config, embodiment, cameras and seeds as the
+demonstrations); this adapter only resets it by seed, steps it with absolute TCP targets and reads observations.
+
+Commands. Each control step takes one absolute TCP target per arm (sim.contracts.BimanualTcpCommand, gripper 1 = open):
+  * RoboTwin's cuRobo MotionGen (robot.<arm>_plan_path, the planner the demos used; collision world = the table only,
+    the other arm is ignored) plans a joint path from the current joints to the target, and the joint drives track it.
+    cuRobo's goal is RoboTwin's end pose, which sits TCP_TO_END_M behind the TCP along the hand x axis
+    (envs/robot/robot.py _trans_endpose); the conversion keeps the rotation.
+  * A target within small_move_m / small_move_rad of the measured TCP (a VLA waypoint) is executed in exactly one
+    control period of steps_per_action physics steps (the demo frame spacing, 15 x 4 ms = 0.06 s, which is also the
+    pi0.5 skill policy's action spacing): the planned joint path is resampled to that many points. A larger move (a
+    transit) runs at cuRobo's own time parametrisation (one path point per physics step), at least one control period.
+  * A target equal to the previous one, or within hold_tol of the measured TCP, holds the joint drive targets.
+  * A failed plan holds the arm for that step; failures are counted in obs.backend_info['plan_failures'].
+  * ``plan_to`` (used by RoboTwinCuroboPlanner) plans before the move and keeps the path, so a transit that cannot be
+    planned fails as a planning failure, not as "did not arrive".
+The gripper target is applied every physics step through robot.set_gripper (RoboTwin's normalised value, 1 = open).
+
+Observations: TCP = robot.get_<arm>_tcp_pose() (xyz + quaternion wxyz -> 4x4), arm joints and velocities, gripper
+width = sum of the two finger joints (m), RGB of head_camera / left_camera / right_camera with intrinsics and
+camera-to-world (OpenGL model matrix -> OpenCV axes). No depth (not used by the deployment).
+Oracle namespace (labelling / diagnostics only): task success (env.check_success()), and 'diagnostics' = positions of
+the task's actors and which actors touch each arm's links.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ...deploy.components import ArmPlanner
+from ...geometry.rotations import geodesic_angle, matrix_to_quat, quat_to_matrix
+from ..base import SimBackend
+from ..contracts import ARMS, ArmState, BackendCapabilities, BimanualTcpCommand, CameraFrame, Observation, StepResult
+
+TCP_TO_END_M = 0.12                   # RoboTwin: TCP = end pose + 0.12 m along the hand x axis
+GL_TO_CV = np.diag([1.0, -1.0, -1.0, 1.0])
+
+
+def pose7_to_T(p7) -> np.ndarray:
+    """[x, y, z, qw, qx, qy, qz] -> 4x4."""
+    p = np.asarray(p7, np.float64)
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = quat_to_matrix(p[3:7], "wxyz"), p[:3]
+    return T
+
+
+def T_to_pose7(T: np.ndarray) -> List[float]:
+    T = np.asarray(T, np.float64)
+    return [*map(float, T[:3, 3]), *map(float, matrix_to_quat(T[:3, :3], "wxyz"))]
+
+
+def tcp_to_end7(T_tcp: np.ndarray) -> List[float]:
+    """TCP 4x4 -> RoboTwin end pose [xyz, wxyz] (the cuRobo goal of robot.<arm>_plan_path)."""
+    T = np.array(T_tcp, np.float64)
+    T[:3, 3] = T[:3, 3] - TCP_TO_END_M * T[:3, 0]
+    return T_to_pose7(T)
+
+
+def pose_gap(Ta: np.ndarray, Tb: np.ndarray) -> Tuple[float, float]:
+    return (float(np.linalg.norm(Ta[:3, 3] - Tb[:3, 3])), float(geodesic_angle(Ta[:3, :3], Tb[:3, :3])))
+
+
+def resample_path(pos: np.ndarray, n: int, dt: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Joint path (k, dof) -> exactly n points, linear in the path index; velocities by finite differences."""
+    pos = np.asarray(pos, np.float64)
+    s = np.linspace(0.0, len(pos) - 1.0, n + 1)[1:]
+    out = np.stack([np.interp(s, np.arange(len(pos)), pos[:, j]) for j in range(pos.shape[1])], 1)
+    prev = np.vstack([pos[:1], out[:-1]])
+    return out, (out - prev) / dt
+
+
+class RoboTwinDeployBackend(SimBackend):
+    name = "robotwin_deploy"
+
+    def __init__(self, env, args: Dict[str, Any], config: Dict[str, Any]):
+        super().__init__(config)
+        self.env, self.args = env, args
+        c = self.config
+        self.steps_per_action = int(c.get("steps_per_action", args.get("save_freq", 15)))
+        self.small_move = (float(c.get("small_move_m", 0.05)), float(c.get("small_move_rad", 0.35)))
+        self.hold_tol = (float(c.get("hold_tol_m", 5e-4)), float(c.get("hold_tol_rad", 5e-3)))
+        self.cameras = tuple(c.get("cameras", ("head_camera", "left_camera", "right_camera")))
+        self.task = args["task_name"]
+        self.frame_sink: Optional[Callable[[Observation], None]] = None    # e.g. a video writer
+
+    # ------------------------------------------------------------- metadata
+    @classmethod
+    def capabilities(cls) -> BackendCapabilities:
+        return BackendCapabilities(
+            name=cls.name, world_frame="robotwin_world", quaternion_order="wxyz",
+            native_action_modes=("curobo_joint_path",),
+            native_action_note="each TCP target is planned by RoboTwin's cuRobo MotionGen (table only, other arm "
+                               "ignored) and tracked by the joint drives; VLA-sized moves take one 0.06 s period",
+            camera_names=("head_camera", "left_camera", "right_camera"), gripper="fr3 parallel, normalised 1 = open",
+            live_depth=False, recorded_depth="absent", state_snapshot="unsupported", prefix_replay=False,
+            task_predicates=True, stage_annotations=False, demo_formats=("robotwin_hdf5",),
+            demo_provenance="RoboTwin scripted expert (cuRobo plans)", pinned_source={"RoboTwin": "ea8b211"})
+
+    def list_tasks(self) -> List[str]:
+        return [self.task]
+
+    def make(self, task: str) -> None:
+        if task != self.task:
+            raise ValueError(f"this env was built for {self.task!r}, not {task!r}")
+
+    # ------------------------------------------------------------ lifecycle
+    def reset(self, seed: Optional[int] = None, episode: int = 0) -> Observation:
+        self.env.setup_demo(now_ep_num=episode, seed=seed, **self.args)
+        robot = self.env.robot
+        self.dt = float(self.env.scene.get_timestep())
+        self.entity = {"left": robot.left_entity, "right": robot.right_entity}
+        self.arm_idx, self.finger_idx = {}, {}
+        for a in ARMS:
+            names = [j.get_name() for j in self.entity[a].get_active_joints()]
+            self.arm_idx[a] = [names.index(n) for n in getattr(robot, f"{a}_arm_joints_name")]
+            self.finger_idx[a] = [i for i, n in enumerate(names) if n.startswith(f"{a}_") and "finger" in n]
+        self.actors = {k: v.actor for k, v in vars(self.env).items()
+                       if not k.startswith("_") and hasattr(getattr(v, "actor", None), "per_scene_id")}
+        self.actor_of = {v.per_scene_id: k for k, v in self.actors.items()}
+        self.steps, self.physics_steps, self.seed, self.episode = 0, 0, seed, episode
+        self.last_target: Dict[str, Optional[np.ndarray]] = {a: None for a in ARMS}
+        self.pending: Dict[str, Tuple[np.ndarray, Dict[str, Any]]] = {}
+        self.plan_failures = {a: 0 for a in ARMS}
+        self.plans = {a: 0 for a in ARMS}
+        return self.observe()
+
+    def close(self) -> None:
+        self.env.close_env(clear_cache=True)
+
+    # ------------------------------------------------------------ planning
+    def _tcp(self, arm: str) -> np.ndarray:
+        return pose7_to_T(getattr(self.env.robot, f"get_{arm}_tcp_pose")())
+
+    def _plan(self, arm: str, T_goal: np.ndarray) -> Optional[Dict[str, Any]]:
+        self.plans[arm] += 1
+        try:
+            res = getattr(self.env.robot, f"{arm}_plan_path")(tcp_to_end7(T_goal))
+        except Exception:                                              # counted like any other failed plan
+            res = {"status": "Exception"}
+        if res.get("status") != "Success" or len(res.get("position", [])) == 0:
+            self.plan_failures[arm] += 1
+            return None
+        return res
+
+    def plan_to(self, arm: str, T_goal: np.ndarray) -> Tuple[bool, Dict[str, Any]]:
+        res = self._plan(arm, T_goal)
+        if res is None:
+            return False, {"reason": "curobo_plan_failed"}
+        self.pending[arm] = (np.array(T_goal, np.float64), res)
+        return True, {"reason": "ok", "joint_points": int(len(res["position"])),
+                      "duration_s": round(len(res["position"]) * self.dt, 3)}
+
+    # ------------------------------------------------------------ stepping
+    def convert_command(self, cmd: BimanualTcpCommand, obs: Observation) -> BimanualTcpCommand:
+        return cmd
+
+    def step_native(self, action: Any) -> StepResult:
+        cmd: BimanualTcpCommand = action
+        robot, paths = self.env.robot, {}
+        for a in ARMS:
+            T = np.asarray(cmd.T_WE[a], np.float64)
+            pend = self.pending.pop(a, None)
+            if pend is not None and np.allclose(pend[0], T, atol=1e-9):
+                paths[a] = (np.asarray(pend[1]["position"]), np.asarray(pend[1]["velocity"]))
+                self.last_target[a] = T
+                continue
+            prev = self.last_target[a]
+            self.last_target[a] = T
+            if prev is not None and np.allclose(prev, T, atol=1e-9):
+                continue
+            gap = pose_gap(self._tcp(a), T)
+            if gap[0] < self.hold_tol[0] and gap[1] < self.hold_tol[1]:
+                continue
+            res = self._plan(a, T)
+            if res is None:
+                continue
+            pos, vel = np.asarray(res["position"]), np.asarray(res["velocity"])
+            if gap[0] < self.small_move[0] and gap[1] < self.small_move[1]:
+                pos, vel = resample_path(pos, self.steps_per_action, self.dt)
+            paths[a] = (pos, vel)
+        n = max([self.steps_per_action] + [len(p[0]) for p in paths.values()])
+        for i in range(n):
+            for a, (pos, vel) in paths.items():
+                if i < len(pos):
+                    robot.set_arm_joints(pos[i], vel[i], a)
+                elif i == len(pos):
+                    robot.set_arm_joints(pos[-1], np.zeros_like(vel[-1]), a)
+            for a in ARMS:
+                robot.set_gripper(float(cmd.gripper[a]), a)
+            self.env.scene.step()
+        self.physics_steps += n
+        self.steps += 1
+        obs = self.observe()
+        ok = bool(obs.oracle["success"])
+        return StepResult(obs, float(ok), False, False, {"success": ok, "physics_steps": n})
+
+    # ------------------------------------------------------------ observation
+    def observe(self) -> Observation:
+        env, robot = self.env, self.env.robot
+        o = env.get_obs()
+        cams = {}
+        for name in self.cameras:
+            c = o["observation"][name]
+            rgb = np.asarray(c["rgb"], np.uint8)
+            cams[name] = CameraFrame(name=name, K=np.asarray(c["intrinsic_cv"], np.float64),
+                                     T_WC=np.asarray(c["cam2world_gl"], np.float64) @ GL_TO_CV,
+                                     width=rgb.shape[1], height=rgb.shape[0], rgb=rgb, moving=name != "head_camera")
+        arms = {}
+        for a in ARMS:
+            q = np.asarray(self.entity[a].get_qpos(), np.float64)
+            dq = np.asarray(self.entity[a].get_qvel(), np.float64)
+            arms[a] = ArmState(T_WE=self._tcp(a), q=q[self.arm_idx[a]], dq=dq[self.arm_idx[a]],
+                               gripper_width=float(q[self.finger_idx[a]].sum()),
+                               gripper_native=float(getattr(robot, f"get_{a}_gripper_val")()),
+                               gripper_native_semantics="robotwin_normalised_command_1open")
+        obs = Observation(step=self.steps, time=self.physics_steps * self.dt, arms=arms, cameras=cams,
+                          oracle={"success": bool(env.check_success()), "diagnostics": self.diagnostics()},
+                          backend_info={"plan_failures": dict(self.plan_failures), "plans": dict(self.plans),
+                                        "physics_steps": self.physics_steps})
+        if self.frame_sink is not None:
+            self.frame_sink(obs)
+        return obs
+
+    def diagnostics(self) -> Dict[str, Any]:
+        """Privileged: actor positions and which actors touch each arm's links (labelling only)."""
+        touch = {a: set() for a in ARMS}
+        for c in self.env.scene.get_contacts():
+            names = [b.entity.name for b in c.bodies]
+            ids = [b.entity.per_scene_id for b in c.bodies]
+            if not list(c.points):
+                continue
+            for i in (0, 1):
+                actor = self.actor_of.get(ids[1 - i])
+                for a in ARMS:
+                    if actor and names[i].startswith(f"{a}_"):
+                        touch[a].add(actor)
+        return {"actor_xyz": {k: [round(float(v), 4) for v in act.get_pose().p] for k, act in self.actors.items()},
+                "touching": {a: sorted(v) for a, v in touch.items()}, "task_success": bool(self.env.check_success())}
+
+
+class RoboTwinCuroboPlanner(ArmPlanner):
+    """Transit planner: RoboTwin's cuRobo plans the whole joint path at once (see RoboTwinDeployBackend.plan_to); the
+    runtime gets the goal as a single waypoint and the backend executes the stored path on the next step."""
+
+    planner_id = "robotwin.curobo_motiongen/ea8b211"
+
+    def __init__(self, backend: RoboTwinDeployBackend):
+        self.backend = backend
+
+    def plan(self, obs: Observation, arm: str, T_goal: np.ndarray):
+        ok, info = self.backend.plan_to(arm, T_goal)
+        info["collision_checked"] = "table only (other arm ignored)"
+        return (np.asarray(T_goal, np.float64)[None] if ok else None), info
+
+    def describe(self) -> Dict[str, Any]:
+        return {"name": "robotwin_curobo", "planner_id": self.planner_id, "oracle": False}

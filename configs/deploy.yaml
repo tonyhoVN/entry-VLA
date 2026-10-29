@@ -18,6 +18,8 @@ library:                      # skill-library records from data curation (docs/s
 
 monitor:                      # video-reasoning termination agent (deploy/monitor.py, VideoMonitor)
   backend: qwen38
+  generation:
+    temperature: 0.0
   views:                      # RoboTwin fr3-duo camera names
     ego: [head_camera]
     wrist: {left: left_camera, right: right_camera}
@@ -40,6 +42,9 @@ execution:                    # deploy/runtime.py, ExecConfig
   max_settle_steps: 30
   default_vla_timeout_s: {grasp: 20.0, place: 20.0, contact: 20.0, held: 25.0, handover: 30.0}
   success_key: success        # simulator task predicate, labelling only
+  park_finished_arms: true    # fixed rule: an arm with no skills left lifts and returns to its start pose
+  park_lift_m: 0.10           # (the RoboTwin demos lift 0.1 m after a placement, then go back to the origin)
+  park_max_steps: 40
 
 planner:                      # motion planner to the entry pose
   name: linear_cartesian      # only implemented planner (no collision checking; mock / diagnostics)
@@ -49,3 +54,26 @@ planner:                      # motion planner to the entry pose
 sim:
   backend: mock               # only the mock backend is wired; see the doc's "Not implemented yet"
   max_episodes: 1
+
+robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 2.0, fr3-duo; RGB only)
+  root: ext/RoboTwin
+  task: hanging_mug
+  task_config: demo_robodojo_fr3duo   # the demos' config: scene layout, cameras, seeds (seed.txt)
+  episodes: "0-9"             # demo episodes = scenes; 0-17 trained the pi0.5 skill policy, 18-19 are its val
+  entry:                      # LABELLED ORACLE: entry of the matching skill in the demo (deploy/dataset_entry.py)
+    libraries: data/entry_process/skill_library
+    tag: qwen38_skill_v1
+    states: data/entry_process/robotwin_states
+  backend:                    # sim/robotwin/deploy_backend.py
+    steps_per_action: 15      # physics steps per control step: 15 x 4 ms = 0.06 s, the demo frame spacing
+    small_move_m: 0.05        # moves below these run in exactly one control step (VLA waypoints)
+    small_move_rad: 0.35
+    hold_tol_m: 0.0005        # targets this close to the measured TCP hold the joints
+    hold_tol_rad: 0.005
+  policy:                     # scripts/pi05/pi05_policy_server.py --cameras wrist,head --entry-relative
+    port: 6020
+    authkey: entry-vla-xvla
+    checkpoint: runs/pi05/checkpoints/pi05_robotwin_skill_wristhead/skill_wristhead_lora/9999
+    gripper_threshold: 0.5    # commanded closedness above this closes the gripper (trained on binary targets)
+    timeout_s: 120
+  video: true                 # head | left wrist | right wrist mosaic per control step (episode_<k>.mp4)

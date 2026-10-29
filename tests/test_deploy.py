@@ -209,3 +209,78 @@ def test_mock_bimanual_lift_end_to_end():
     assert r["arms"] == ["left", "right"] and r["entry"]["source"] == "oracle:above_handle"
     assert out["task_success_predicate"]["value"] is True
     assert ("acquire" in [e["event"] for e in out["arbiter_log"]])
+
+
+def test_scheduler_parks_an_arm_with_no_skills_left():
+    """park_finished_arms: once the left arm's only skill is done it lifts and returns to its start pose while the
+    right arm's dependent skill runs."""
+    obj = {"skills": [{"id": "S1", "skill": "press", "arm": "left", "object": "bell"},
+                      {"id": "S2", "skill": "press", "arm": "right", "object": "button", "depends_on": ["S1"]}]}
+    g, _ = _graph(obj)
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    obs = be.reset(seed=0)
+    home = obs.arms["left"].T_WE.copy()
+    out = Scheduler(g, _offset_entry(0.08), LinearCartesianPlanner(0.02), HoldArmPolicy(), lambda: _AfterSteps(40),
+                    ExecConfig(max_total_steps=400, park_finished_arms=True, park_lift_m=0.05)).run(be, obs)
+    assert out["all_skills_succeeded"], out["terminated_by"]
+    (park,) = out["parks"]
+    assert park["arm"] == "left" and [(l["leg"], l["arrived"]) for l in park["legs"]] == [("lift", True), ("home", True)]
+    rec = {r["id"]: r for r in out["skills"]}
+    assert park["start_step"] == rec["S2"]["start_step"]                 # parks while the right arm starts
+    assert park["end_step"] < rec["S2"]["end_step"]
+    assert np.linalg.norm(be._observe().arms["left"].T_WE[:3, 3] - home[:3, 3]) < 0.01
+
+
+def test_dataset_entry_matches_by_arm_kind_and_order(tmp_path):
+    """Demo whose curation named the hang 'place' and the set-down 'insert' (hanging_mug episode 5) and has a rotate
+    the plan leaves out: entries still come from the same physical events."""
+    from entry_vla.deploy.dataset_entry import DatasetEntryPredictor
+    lib = {"skills": [
+        {"id": "S1", "skill": "pick_up", "arm": "right", "phases": [{"executor": "vla", "start_frame": 166, "end_frame": 228}]},
+        {"id": "S2", "skill": "rotate", "arm": "right", "phases": [{"executor": "vla", "start_frame": 290, "end_frame": 300}]},
+        {"id": "S3", "skill": "place", "arm": "right", "phases": [{"executor": "motion_planner", "start_frame": 229, "end_frame": 304},
+                                                                 {"executor": "vla", "start_frame": 305, "end_frame": 367}]},
+        {"id": "S4", "skill": "pick_up", "arm": "left", "phases": [{"executor": "vla", "start_frame": 21, "end_frame": 69}]},
+        {"id": "S5", "skill": "insert", "arm": "left", "phases": [{"executor": "vla", "start_frame": 77, "end_frame": 130}]},
+        {"id": "S6", "skill": "rotate", "arm": None, "label": "no_physical_event", "phases": []}]}
+    tcp = {a: np.tile([0, 0, 0, 1.0, 0, 0, 0], (400, 1)) for a in ARMS}
+    for a in ARMS:
+        tcp[a][:, 0] = np.arange(400)                 # x = frame index, to read back which frame was used
+    (tmp_path / "lib.json").write_text(json.dumps(lib))
+    np.savez(tmp_path / "states.npz", **{f"tcp_pose/{a}": tcp[a] for a in ARMS})
+    g, _ = _graph({"skills": [{"skill": "pick_up", "arm": "left", "object": "mug"},
+                              {"skill": "place", "arm": "left", "object": "mug"},
+                              {"skill": "pick_up", "arm": "right", "object": "mug"},
+                              {"skill": "hang", "arm": "right", "object": "mug", "target": "rack"}]})
+    pred = DatasetEntryPredictor(g, str(tmp_path / "lib.json"), str(tmp_path / "states.npz"))
+    frames = {n["id"]: pred.predict(None, n, {a: 1.0 for a in ARMS}) for n in g.nodes}
+    assert {k: int(v.T_WE[g.by_id[k]["arms"][0]][0, 3]) for k, v in frames.items()} == \
+        {"S1": 21, "S2": 77, "S3": 166, "S4": 305}
+    assert frames["S1"].source == "oracle:dataset_entry" and frames["S1"].gripper == {"left": 1.0}
+    assert frames["S4"].info["library_skill"]["right"]["skill"] == "place"
+
+
+def test_pi05_skill_state_layout_matches_the_export():
+    import importlib.util
+    import os
+    from entry_vla.deploy.pi05_skill_client import T_from10, tcp10
+    from entry_vla.geometry.rotations import random_rotation
+    spec = importlib.util.spec_from_file_location(
+        "pi05_rlbench", os.path.join(os.path.dirname(__file__), "..", "scripts", "pi05", "pi05_rlbench.py"))
+    pr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr)
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = random_rotation(np.random.default_rng(0)), [0.1, -0.2, 0.9]
+    v = tcp10(T, 0.3)
+    assert np.allclose(v[3:9], pr.rot6d_xvla(T[:3, :3])) and v[9] == np.float32(0.3)
+    assert np.allclose(T_from10(v), T, atol=1e-6)
+
+
+def test_robotwin_tcp_end_pose_and_resampling():
+    from entry_vla.sim.robotwin.deploy_backend import pose7_to_T, resample_path, tcp_to_end7
+    T = pose7_to_T([0.3, 0.1, 0.9, 0.5, 0.5, 0.5, 0.5])
+    e = tcp_to_end7(T)
+    assert np.allclose(np.asarray(e[:3]) + 0.12 * T[:3, 0], T[:3, 3]) and np.allclose(pose7_to_T(e)[:3, :3], T[:3, :3])
+    pos, vel = resample_path(np.linspace([0.0, 0.0], [1.0, 2.0], 50), 15, 0.004)
+    assert pos.shape == (15, 2) and np.allclose(pos[-1], [1.0, 2.0]) and np.allclose(vel[1:], vel[1])
