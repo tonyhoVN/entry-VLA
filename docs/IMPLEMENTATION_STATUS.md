@@ -625,3 +625,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - The fixed "glossy beige" instruction: in episodes 2 and 8 the monitor answered that the mug held was green, not
     beige.
 - **Tests:** `tests/test_deploy.py` 14 offline (4 new). Full suite 250 passed / 15 skipped (entryvla).
+
+## Research progress report (2026-10-29)
+- Created the [Google Slides report for October 27–29](https://docs.google.com/presentation/d/10leatQkCSu5RCq7lvEvj0EE2_bMP_VAbNTRa7nIGWg8/edit) in the requested HIER Lab Research folder, using this file (`docs/IMPLEMENTATION.md` does not exist).
+- Read existing server summaries and downloaded existing media. Checked all 13 native slide previews and confirmed the Drive parent folder. Result tables remain editable.
+- No code changes, training, evaluation, simulator runs or tests for this reporting task. Research blockers and pending experiments above remain unchanged.
