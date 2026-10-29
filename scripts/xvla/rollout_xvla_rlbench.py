@@ -117,6 +117,9 @@ def main():
     ap.add_argument("--image-size", type=int, default=256, help="must match the training images")
     ap.add_argument("--send-wrist-depth", action="store_true",
                     help="also send the wrist camera's metric depth (m) as 'wrist_depth' (pi0.5 --depth server)")
+    ap.add_argument("--dump-entry-request", default=None, metavar="PKL",
+                    help="save the first phase-2 policy request (images, wrist depth, proprio, instruction, entry pose) "
+                         "at the handoff to this pickle and stop there (no policy server; for attention maps)")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--no-entry-marker", dest="entry_marker", action="store_false",
                     help="do not draw the target entry pose (axis triad overlay on --video-res frames) during phase 1; "
@@ -169,7 +172,7 @@ def main():
     oc = ObservationConfig()
     oc.set_all_low_dim(True)
     oc.camera_configs = {c: CameraConfig(image_size=(a.image_size, a.image_size), point_cloud=False, mask=False, rgb=True,
-                                         depth=a.send_wrist_depth and c == "wrist", depth_in_meters=True) for c in VIEWS}
+                                         depth=(a.send_wrist_depth or bool(a.dump_entry_request)) and c == "wrist", depth_in_meters=True) for c in VIEWS}
     env = Environment(action_mode=MoveArmThenGripper(JointVelocityCompat(), Discrete()), obs_config=oc,
                       robot_setup="panda", headless=True)
     env.launch()
@@ -382,7 +385,6 @@ def main():
         # ---- phase 2: X-VLA closed loop
         state["phase"] = "phase 2: X-VLA"
         p1_steps = state["step"]
-        conn = Client(("localhost", a.port), authkey=a.authkey.encode())
         lat, ik_fail, queries = [], 0, 0
         n_wp, t_p2 = 0, time.time()
         g0 = scene.get_observation()                 # measured TCP at the handoff: frame of entry-relative policies
@@ -390,16 +392,26 @@ def main():
         entry10 = np.concatenate([gp0[:3], rot6d_xvla(quat_xyzw_to_R(gp0[3:7])), [1.0 - float(g0.gripper_open)]])
         rec["phase2_start_pose"] = entry10.tolist()
 
-        def send_query():
+        def make_request(depth):
             obs = scene.get_observation()
             gp = np.asarray(obs.gripper_pose, dtype=np.float64)
             left = np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [1.0 - float(obs.gripper_open)]])
             req = {"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
                    "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
                    "instruction": instruction, "entry_pose": entry10.astype(np.float32)}
-            if a.send_wrist_depth:
+            if depth:
                 req["wrist_depth"] = np.asarray(obs.perception_data["wrist_depth"], np.float32)
-            conn.send(req)
+            return req
+
+        if a.dump_entry_request:                    # first policy input at the handoff, then stop
+            pickle.dump({**make_request(True), "views": list(VIEWS), "task": a.task},
+                        open(a.dump_entry_request, "wb"))
+            rec["entry_request"] = os.path.abspath(a.dump_entry_request)
+            return
+        conn = Client(("localhost", a.port), authkey=a.authkey.encode())
+
+        def send_query():
+            conn.send(make_request(a.send_wrist_depth))
 
         def recv_chunk():
             rep = conn.recv()
