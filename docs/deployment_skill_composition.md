@@ -77,6 +77,17 @@ The answer is then checked and completed:
 
 If the answer cannot be used, the model gets the errors and one more try (as in data curation).
 
+**Which model.** The default is Qwen3.8-27B on the local server (`plan.backend: qwen38` in `configs/deploy.yaml`).
+Any backend in `configs/video_segment.yaml` can be chosen instead. That now includes the hosted DeepSeek-V4.1-Flash
+(`plan.backend=deepseek`; the key is read from `$DEEPSEEK_API_KEY` and never stored in a file). DeepSeek has only been
+tried on data-curation Stages 0–1 (four RoboTwin episodes), not on deployment plans.
+
+**Known risk: two objects with the same name.** In data curation, DeepSeek planned "put both shoes in the box" as two
+pick-ups and two places of the same "dark shoe", with no arm. Qwen3.8 named them "left shoe" and "right shoe". With one
+name, rule 3 (object dependencies) would chain the second shoe behind the first. Arm allocation would then give
+both shoes to the arm that holds "the shoe", so the parallel task becomes a serial one-arm task. Stage 0 does not yet
+check that objects acted on in parallel have distinct names.
+
 **State machines.** Each arm executes its skills in plan order. For every arm and skill, `fsm` lists:
 
 - the previous state (`after`);
@@ -210,8 +221,19 @@ All of these use the MOCK backend and oracle parts. They test the pipeline only,
    TCP targets for both arms, the head and wrist cameras, and the task's success check.
 2. **Planner adapter.** A collision-aware planner (RoboTwin's cuRobo) behind `ArmPlanner`. The included straight-line
    planner checks no collisions.
-3. **One-arm VLA client.** An `ArmPolicy` that talks to a pi0.5 server for the wrist-only, entry-frame skill
-   checkpoint (training started 2026-10-28). That server does not exist yet.
+3. **One-arm VLA client.** An `ArmPolicy` that talks to a pi0.5 server running the skill checkpoint. That server does
+   not exist yet. The checkpoint is trained and must be fed exactly as it was trained:
+   - **Training:** pi0.5 + LoRA on the VLA phases of the RoboTwin skill libraries, one arm per sample. It finished
+     10,000 steps on 2026-10-28; checkpoints are saved at steps 2000–8000 and 9999.
+   - **Images:** RGB only, from the head camera and that arm's wrist camera.
+   - **Prompt:** `"<arm> arm: <vla_instruction>"`.
+   - **State:** 10 numbers: TCP position, TCP rotation (6D), gripper closedness.
+   - **Actions:** a chunk of 16 steps, each the next TCP pose plus a gripper command.
+   - **Frame:** all poses are in the **entry frame**, the TCP pose at the start of the VLA phase. The client must
+     convert actions back to absolute TCP targets with the entry pose that `ArmPolicy.act` already receives.
+   - **Not evaluated yet.** An offline check exists (`scripts/pi05/eval_pi05_skill_offline.py`). It measures
+     prediction error against recorded actions on the held-out RoboTwin episodes 18–19, not task success, and it has
+     not been run.
 4. **Entry model wiring.** A `CallableEntryPredictor` that builds the diffusion model's inputs from observations only:
    - the object point cloud from detection masks, with views merged, not filtered;
    - ego / exo crops;
@@ -219,3 +241,4 @@ All of these use the MOCK backend and oracle parts. They test the pipeline only,
 
    Until then, entry poses can only come from labelled oracles.
 5. **Re-execution after a failed skill.**
+6. **A Stage 0 check for parallel objects with the same name** (see "Known risk" above).
