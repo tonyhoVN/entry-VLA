@@ -10,6 +10,7 @@ The first --coarse is the one the clips show.
       --coarse data/entry_process/skill_coarse/hanging_mug/episode_0000000/deepseek_skill_v1.json \\
       --coarse data/entry_process/skill_coarse/hanging_mug/episode_0000000/qwen38_skill_v1.json \\
       --out data/entry_process/skill_coarse_media/hanging_mug/episode_0000000/deepseek_skill_v1
+  ... --library "GT sim contacts=<skill_library_s2gt/.../skill_library.json>" --no-video   # add hierarchical rows
 """
 
 import argparse
@@ -88,30 +89,61 @@ def write_episode(coarse, arm, path, model, chunk=64):
     w.close()
 
 
-def timeline(coarses, names, path, title):
+def library_spans(lib, arm):
+    """[(start, end, skill, vla (start, end) or None)] of the grounded skills of one arm in a skill_library.json."""
+    out = []
+    for s in lib["skills"]:
+        if s.get("arm") == arm and s.get("phases"):
+            vla = [p for p in s["phases"] if p["executor"] == "vla"]
+            out.append((s["start_frame"], s["end_frame"], s,
+                        (vla[0]["start_frame"], vla[-1]["end_frame"]) if vla else None))
+    return out
+
+
+def timeline(coarses, names, path, title, libraries=()):
+    """Rows per method and arm; libraries: [(name, skill_library.json dict)], drawn after the coarse methods with the
+    VLA phase hatched. Methods are separated by a horizontal dashed line."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    rows = [(n, arm, c) for c, n in zip(coarses, names) for arm in ("left", "right") if arm in c.get("per_arm", {})]
-    T = max(c["num_video_frames"] for c in coarses)
-    fig, axes = plt.subplots(len(rows), 1, figsize=(12, 1.0 * len(rows) + 0.6), sharex=True, squeeze=False,
+    from matplotlib.lines import Line2D
+    rows = [(n, arm, "coarse", c) for c, n in zip(coarses, names) for arm in ("left", "right")
+            if arm in c.get("per_arm", {})]
+    rows += [(n, arm, "library", L) for n, L in libraries for arm in ("left", "right")
+             if any(s.get("arm") == arm for s in L["skills"])]
+    T = max([c["num_video_frames"] for c in coarses] + [L["num_frames"] for _, L in libraries])
+    fig, axes = plt.subplots(len(rows), 1, figsize=(12, 1.0 * len(rows) + 0.8), sharex=True, squeeze=False,
                              facecolor="#fcfcfb")
-    for ax, (n, arm, c) in zip(axes[:, 0], rows):
-        tiles = {s["id"]: s for s in c["skills"]}
-        for f0, f1, s, _ in claims(c, arm):
-            assigned = tiles.get(s["id"], {}).get("stage1_arm") == arm
-            ax.axvspan(f0 - .5, f1 + .5, ymin=.15, ymax=.85, color=COLORS.get(s["skill"], "#999"),
-                       alpha=1.0 if assigned else 0.35, lw=0)
-            ax.text((f0 + f1) / 2, .5, f"{s['id']} {s['skill']}", ha="center", va="center", fontsize=7)
+    for ax, (n, arm, kind, d) in zip(axes[:, 0], rows):
+        if kind == "coarse":
+            tiles = {s["id"]: s for s in d["skills"]}
+            for f0, f1, s, _ in claims(d, arm):
+                assigned = tiles.get(s["id"], {}).get("stage1_arm") == arm
+                ax.axvspan(f0 - .5, f1 + .5, ymin=.15, ymax=.85, color=COLORS.get(s["skill"], "#999"),
+                           alpha=1.0 if assigned else 0.35, lw=0)
+                ax.text((f0 + f1) / 2, .5, f"{s['id']} {s['skill']}", ha="center", va="center", fontsize=7)
+        else:
+            for f0, f1, s, vla in library_spans(d, arm):
+                ax.axvspan(f0 - .5, f1 + .5, ymin=.15, ymax=.85, color=COLORS.get(s["skill"], "#999"), lw=0)
+                if vla:
+                    ax.axvspan(vla[0] - .5, vla[1] + .5, ymin=.15, ymax=.85, facecolor="none", edgecolor="#333",
+                               hatch="////", lw=0.8)
+                ax.text((f0 + f1) / 2, .5, f"{s['id']} {s['skill']}", ha="center", va="center", fontsize=7,
+                        bbox={"facecolor": "white", "alpha": 0.7, "lw": 0, "pad": 1})
         ax.set_xlim(-.5, T - .5)
         ax.set_yticks([])
         ax.set_ylabel(f"{n}\n{arm}", fontsize=8, rotation=0, ha="right", va="center")
         for sp in ("top", "right", "left"):
             ax.spines[sp].set_visible(False)
         ax.set_facecolor("#fcfcfb")
-    axes[-1, 0].set_xlabel("frame (faded: claim not assigned to this arm after merging)")
+    axes[-1, 0].set_xlabel("frame   (coarse: faded = claim not assigned to this arm after merging;"
+                           "   hierarchical: hatched = VLA phase)")
     fig.suptitle(title, fontsize=10, x=0.01, ha="left")
     fig.tight_layout()
+    for i in range(len(rows) - 1):  # dashed line between methods
+        if rows[i][0] != rows[i + 1][0]:
+            y = (axes[i, 0].get_position().y0 + axes[i + 1, 0].get_position().y1) / 2
+            fig.add_artist(Line2D([0.01, 0.99], [y, y], transform=fig.transFigure, ls="--", lw=1.0, color="#777"))
     fig.savefig(path, dpi=130, facecolor="#fcfcfb")
     plt.close(fig)
 
@@ -120,6 +152,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--coarse", action="append", required=True, help="skill_segment.py JSON; repeat to compare")
     ap.add_argument("--name", action="append", default=[], help="label per --coarse (default: file name)")
+    ap.add_argument("--library", action="append", default=[], metavar="NAME=PATH",
+                    help="skill_library.json of a hierarchical decomposition, drawn after the coarse rows; repeatable")
     ap.add_argument("--out", required=True)
     ap.add_argument("--no-video", action="store_true", help="timeline only")
     ap.add_argument("--dry-run", action="store_true")
@@ -135,7 +169,8 @@ def main():
         return
     os.makedirs(a.out, exist_ok=True)
     title = coarses[0]["instruction"]
-    timeline(coarses, names, os.path.join(a.out, "timeline.png"), "\n".join(wrap(title, 150, 2)))
+    libs = [(n, json.load(open(p))) for n, p in (x.split("=", 1) for x in a.library)]
+    timeline(coarses, names, os.path.join(a.out, "timeline.png"), "\n".join(wrap(title, 150, 2)), libs)
     if not a.no_video:
         write_clips(coarses[0], os.path.join(a.out, "clips"), names[0])
         for arm in coarses[0]["arm_videos"]:
