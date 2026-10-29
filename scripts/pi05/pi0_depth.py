@@ -229,6 +229,10 @@ class Pi0DepthAdapter(Pi0Depth):
         self.depth_adapter = DepthAdapter(_gemma.get_config(config.paligemma_variant).width, rngs)
         self.depth_off = config.depth_off
 
+    def _depth_feature(self, d, z_noise):
+        """wrist depth image (b, 224, 224, 3) in [-1, 1] -> gated residual (b, 256, width) on the wrist tokens."""
+        return self.depth_adapter(wrist_point_map(d, z_noise=z_noise))
+
     def _embed_prefix_seg(self, obs, rng=None, train=False):
         tokens, input_mask, ar_mask = [], [], []
         for name in obs.images:
@@ -242,7 +246,7 @@ class Pi0DepthAdapter(Pi0Depth):
                     r1, r2 = jax.random.split(rng)
                     z_noise = DEPTH_ADAPTER_Z_NOISE_M * jax.random.normal(r1, d.shape[:3])
                     keep = jax.random.bernoulli(r2, 1 - DEPTH_ADAPTER_P_DROP, (d.shape[0], 1, 1))
-                feat = self.depth_adapter(wrist_point_map(d, z_noise=z_noise))
+                feat = self._depth_feature(d, z_noise)
                 if keep is not None:
                     feat = feat * keep
                 image_tokens = image_tokens + feat.astype(image_tokens.dtype)
@@ -257,6 +261,59 @@ class Pi0DepthAdapter(Pi0Depth):
         tokens = jnp.concatenate(tokens, axis=1)
         return (tokens, jnp.concatenate(input_mask, axis=1), jnp.array(ar_mask),
                 jnp.full((tokens.shape[1],), SEG_OTHER, jnp.int32))     # no depth tokens: stock attention
+
+
+# ---------------------------------------------------------------- DeFM depth tokens
+"""Pi0DepthDeFM: as Pi0DepthAdapter (zero-gated residual on the wrist RGB tokens, depth dropout 0.25, 2 mm Z noise,
+warm start from an RGB checkpoint), but the depth is encoded by the pretrained depth foundation model DeFM
+(defm_jax.DefmViT, ViT-S/14, frozen) instead of a conv encoder trained from scratch:
+
+    depth (uint8 image, [0.05, 0.5] m) -> metric Z -> DeFM 3-channel input -> frozen DeFM ViT -> 16 x 16 x 384
+    patch tokens (same grid as SigLIP's) -> trainable MLP 384 -> 1024 -> Gemma width -> * gate (init 0)
+    wrist RGB token[i] += that feature[i]
+
+DeFM runs in float32 with no gradient (stop_gradient; its weights are DefmWeight variables, outside openpi's
+trainable set). The MLP + gate (~2.5M parameters) train with the same LR_MULT reparametrisation as DepthAdapter.
+"""
+
+
+class DefmFusion(nnx.Module):
+    def __init__(self, c_in, width, rngs: nnx.Rngs, hidden=1024):
+        def he(shape, fan_in):
+            return nnx.Param(jax.random.normal(rngs.params(), shape) * (2.0 / fan_in) ** 0.5 / LR_MULT)
+        self.w1, self.b1 = he((c_in, hidden), c_in), nnx.Param(jnp.zeros(hidden))
+        self.wp, self.bp = he((hidden, width), hidden), nnx.Param(jnp.zeros(width))
+        self.gate = nnx.Param(jnp.zeros(width))
+
+    def __call__(self, tok):
+        f32 = lambda v: LR_MULT * v.value.astype(jnp.float32)     # noqa: E731
+        x = jax.nn.gelu(tok @ f32(self.w1) + f32(self.b1))
+        return (x @ f32(self.wp) + f32(self.bp)) * f32(self.gate)
+
+
+@dataclasses.dataclass(frozen=True)
+class Pi0DepthDeFMConfig(Pi0DepthAdapterConfig):
+    defm_model: str = "defm_vit_s14"
+
+    def create(self, rng: at.KeyArrayLike) -> "Pi0DepthDeFM":
+        return Pi0DepthDeFM(self, rngs=nnx.Rngs(rng))
+
+
+class Pi0DepthDeFM(Pi0DepthAdapter):
+    def __init__(self, config, rngs: nnx.Rngs):
+        Pi0Depth.__init__(self, config, rngs)
+        from openpi.models import gemma as _gemma
+        from defm_jax import ARCH, DefmViT
+        self.defm_vit = DefmViT(rngs, config.defm_model)
+        self.defm_fusion = DefmFusion(ARCH[config.defm_model]["dim"], _gemma.get_config(config.paligemma_variant).width,
+                                      rngs)
+        self.depth_off = config.depth_off
+
+    def _depth_feature(self, d, z_noise):
+        from defm_jax import defm_input
+        from pi05_rlbench import DEPTH_FAR, DEPTH_NEAR
+        tok = jax.lax.stop_gradient(self.defm_vit(defm_input(d, DEPTH_NEAR, DEPTH_FAR, z_noise)))
+        return self.defm_fusion(tok)
 
 
 # ---------------------------------------------------------------- wrist point-cloud tokens

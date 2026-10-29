@@ -89,3 +89,25 @@ def test_pointcloud_mask_and_encoder():
     assert tok.shape == (2, 64, 32) and np.isfinite(tok).all()
     np.testing.assert_allclose(tok[0, 1:], tok[1, 1:], atol=1e-6)      # empty cells identical
     assert np.abs(tok[0, 0] - tok[1, 0]).max() > 1e-4                  # occupied cell differs
+
+
+@pytest.mark.skipif(importlib.util.find_spec("openpi") is None, reason="openpi not installed")
+def test_defm_input_and_vit_shapes():
+    import flax.nnx as nnx
+    import jax.numpy as jnp
+    from defm_jax import DEFM_MEAN, DEFM_STD, DefmViT, DefmWeight, defm_input
+    from pi0_depth import DefmFusion
+
+    u = np.zeros((1, 224, 224), np.float32)                           # Z = near (0.05 m) ...
+    u[0, :, 112:] = 1.0                                                # ... and far (0.5 m) halves
+    x = np.asarray(defm_input(jnp.asarray(np.repeat((u * 2 - 1)[..., None], 3, -1)), 0.05, 0.5))
+    c = x * np.asarray(DEFM_STD) + np.asarray(DEFM_MEAN)               # undo the normalisation
+    np.testing.assert_allclose(c[0, 0, 0], [np.log1p(0.05) / np.log1p(100), np.log1p(0.05) / np.log1p(9), 0], atol=1e-6)
+    np.testing.assert_allclose(c[0, 0, -1], [np.log1p(0.5) / np.log1p(100), np.log1p(0.5) / np.log1p(9), 1], atol=1e-6)
+    vit = DefmViT(nnx.Rngs(0), "defm_vit_s14")
+    tok = np.asarray(vit(jnp.asarray(x)))
+    assert tok.shape == (1, 256, 384) and np.isfinite(tok).all()
+    assert not nnx.state(vit, nnx.Param)                               # frozen: nothing openpi would train
+    assert len(nnx.state(vit, DefmWeight).flat_state()) == 6 + 12 * 14
+    fus = DefmFusion(384, 64, nnx.Rngs(1))
+    assert np.abs(np.asarray(fus(jnp.asarray(tok)))).max() == 0       # gate init 0 -> RGB policy unchanged

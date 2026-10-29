@@ -39,6 +39,7 @@ def main():
     ap.add_argument("--lora", action="store_true", help="checkpoint from a --lora training run")
     ap.add_argument("--depth", action="store_true", help="checkpoint from a --depth training run (wrist depth input)")
     ap.add_argument("--depth-adapter", action="store_true", help="checkpoint from a --depth-adapter run (wrist depth input)")
+    ap.add_argument("--defm", action="store_true", help="with --depth-adapter: checkpoint from a --defm-npz run (DeFM depth encoder)")
     ap.add_argument("--pointcloud", action="store_true", help="checkpoint from a --pointcloud run (wrist depth 0.07-0.2 m)")
     ap.add_argument("--entry-relative", action="store_true",
                     help="checkpoint trained on entry-relative state/actions: uses the request's 'entry_pose' (TCP at handoff)")
@@ -50,7 +51,7 @@ def main():
     from openpi.policies import policy_config
 
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
-                                                                   depth_adapter=a.depth_adapter, depth_off=a.depth_off,
+                                                                   depth_adapter=a.depth_adapter, depth_off=a.depth_off, defm=a.defm,
                                                                    pointcloud=a.pointcloud,
                                                                    repo_id=a.repo_id))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)

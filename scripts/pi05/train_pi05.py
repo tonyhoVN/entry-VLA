@@ -45,6 +45,9 @@ def main():
                     help="pi0_depth.Pi0Depth: + wrist depth image paired with the wrist RGB (dataset from --wrist-depth export)")
     ap.add_argument("--depth-adapter", action="store_true",
                     help="pi0_depth.Pi0DepthAdapter: own depth encoder, zero-gated residual on the wrist RGB tokens")
+    ap.add_argument("--defm-npz", default=None,
+                    help="with --depth-adapter: frozen DeFM ViT (defm_jax.py convert) as the depth encoder "
+                         "(pi0_depth.Pi0DepthDeFM)")
     ap.add_argument("--pointcloud", action="store_true",
                     help="pi0_depth.Pi0PointCloud: wrist point-cloud tokens (depth 0.07-0.2 m) read only by the actions")
     ap.add_argument("--init-ckpt", default=None,
@@ -85,6 +88,7 @@ def main():
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
         save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, depth_adapter=a.depth_adapter, pointcloud=a.pointcloud,
         cameras=tuple(a.cameras.split(",")), config_name=a.config_name, init_ckpt=a.init_ckpt, lr_offset=a.lr_offset, lr_decay_steps=a.lr_decay_steps or None, wandb=not a.no_wandb,
+        defm=bool(a.defm_npz), defm_npz=a.defm_npz and os.path.abspath(a.defm_npz),
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
         import dataclasses

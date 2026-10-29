@@ -171,12 +171,24 @@ if HAVE_OPENPI:
 
     @dataclasses.dataclass(frozen=True)
     class WarmStartWeightLoader(weight_loaders.CheckpointWeightLoader):
-        """A checkpoint (pi05_base or a trained run) as the init; LoRA, depth-adapter and point-cloud-encoder
-        weights it lacks keep their fresh init."""
+        """A checkpoint (pi05_base or a trained run) as the init; LoRA, depth-adapter, point-cloud-encoder and
+        DeFM-fusion weights it lacks keep their fresh init; the frozen DeFM ViT comes from defm_npz."""
+        defm_npz: str | None = None
+
         def load(self, params):
             from openpi.shared import download
             loaded = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
-            return weight_loaders._merge_params(loaded, params, missing_regex=".*lora.*|.*depth_adapter.*|.*pc_encoder.*")
+            out = weight_loaders._merge_params(loaded, params,
+                                               missing_regex=".*lora.*|.*depth_adapter.*|.*pc_encoder.*|.*defm_.*")
+            if "defm_vit" in params:
+                if not self.defm_npz:
+                    raise ValueError("model has a DeFM ViT but no defm_npz was given")
+                from defm_jax import load_npz
+                w = load_npz(self.defm_npz)
+                if set(w) != set(params["defm_vit"]):
+                    raise ValueError(f"{self.defm_npz} does not match the model's DeFM ViT")
+                out["defm_vit"] = {k: w[k].astype(params["defm_vit"][k].dtype) for k in params["defm_vit"]}
+            return out
 
     @dataclasses.dataclass(frozen=True)
     class OffsetCosineSchedule(_opt.LRScheduleConfig):
@@ -224,7 +236,7 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
                       assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False, depth_adapter=False,
                       depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None, pointcloud=False,
-                      cameras=CAMERAS, config_name=CONFIG_NAME):
+                      cameras=CAMERAS, config_name=CONFIG_NAME, defm=False, defm_npz=None):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
@@ -236,12 +248,19 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # init_ckpt: warm start from a trained checkpoint dir (<step>/), LR curve continued at step lr_offset
     # pointcloud: wrist point-cloud tokens read only by the actions (pi0_depth.Pi0PointCloud), depth [0.07, 0.2] m
     # cameras: dataset image keys fed to the model (keys of SLOTS, one per slot); the other slots are masked out
+    # defm: depth_adapter with the frozen DeFM ViT as the depth encoder (pi0_depth.Pi0DepthDeFM); defm_npz is
+    # its weights from defm_jax.py convert (needed to train; serving loads them from the checkpoint)
     if not cameras or set(cameras) - set(SLOTS) or len({SLOTS[c] for c in cameras}) < len(cameras):
         raise ValueError(f"cameras must be distinct-slot keys of {SLOTS}: {cameras}")
     cls, extra = pi0_config.Pi0Config, {}
+    if defm and not depth_adapter:
+        raise ValueError("defm needs depth_adapter")
     if pointcloud:
         from pi0_depth import Pi0PointCloudConfig
         cls = Pi0PointCloudConfig
+    elif depth_adapter and defm:
+        from pi0_depth import Pi0DepthDeFMConfig
+        cls, extra = Pi0DepthDeFMConfig, {"depth_off": depth_off}
     elif depth_adapter:
         from pi0_depth import Pi0DepthAdapterConfig
         cls, extra = Pi0DepthAdapterConfig, {"depth_off": depth_off}
@@ -263,8 +282,9 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
         model=model,
         freeze_filter=model.get_freeze_filter(),      # nnx.Nothing (full fine-tune) unless LoRA
         data=RLBenchDataConfig(repo_id=repo_id, depth=depth, cameras=tuple(cameras), base_config=_cfg.DataConfig(prompt_from_task=True)),
-        weight_loader=(WarmStartWeightLoader(os.path.join(os.path.abspath(init_ckpt), "params")) if init_ckpt else
-                       WarmStartWeightLoader(base) if (pointcloud or depth_adapter) else
+        weight_loader=(WarmStartWeightLoader(os.path.join(os.path.abspath(init_ckpt), "params"), defm_npz=defm_npz)
+                       if init_ckpt else
+                       WarmStartWeightLoader(base, defm_npz=defm_npz) if (pointcloud or depth_adapter) else
                        weight_loaders.CheckpointWeightLoader(base)),
         lr_schedule=(OffsetCosineSchedule(warmup_steps=min(1000, (lr_decay_steps or steps) // 10), peak_lr=peak_lr,
                                           decay_steps=lr_decay_steps or lr_offset + steps, decay_lr=peak_lr / 10,
