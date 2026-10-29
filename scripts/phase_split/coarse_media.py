@@ -116,9 +116,10 @@ def timeline(coarses, names, path, title, libraries=()):
                              facecolor="#fcfcfb")
     for ax, (n, arm, kind, d) in zip(axes[:, 0], rows):
         if kind == "coarse":
-            tiles = {s["id"]: s for s in d["skills"]}
+            # merged skills keep the plan id, or split a two-arm skill into <id>.left / <id>.right (parent = id)
+            owners = {(m.get("parent") or m["id"], m.get("stage1_arm")) for m in d["skills"]}
             for f0, f1, s, _ in claims(d, arm):
-                assigned = tiles.get(s["id"], {}).get("stage1_arm") == arm
+                assigned = (s["id"], arm) in owners
                 ax.axvspan(f0 - .5, f1 + .5, ymin=.15, ymax=.85, color=COLORS.get(s["skill"], "#999"),
                            alpha=1.0 if assigned else 0.35, lw=0)
                 ax.text((f0 + f1) / 2, .5, f"{s['id']} {s['skill']}", ha="center", va="center", fontsize=7)
