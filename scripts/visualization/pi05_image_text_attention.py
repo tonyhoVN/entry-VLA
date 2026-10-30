@@ -19,7 +19,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from pi05_attention_maps import CAMS, GRID, KINDS, REPO, model_inputs, prep_rgb  # noqa: E402
+from pi05_attention_maps import CAMS, GRID, KINDS, REPO, model_inputs, overlay, prep_depth, prep_rgb  # noqa: E402
 import pi05_rlbench  # noqa: E402
 
 
@@ -143,41 +143,51 @@ def prefix_attention(policy, inp):
     return result
 
 
-def render_results(req, results, out, name):
-    import cv2
+def render_overlay_grid(req, rows, path, title):
+    """Use the original action-map renderer and its per-row percentile scaling."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     images = dict(zip(CAMS, (prep_rgb(im) for im in req["images"])))
+    depth_image = prep_depth(req["wrist_depth"])[..., 0] if "wrist_depth" in req else None
+    height = 2.9 * len(rows) + .8
+    fig, axes = plt.subplots(len(rows), 4, figsize=(11, height), squeeze=False)
+    # Preserve the reference's smooth jet overlay and camera ordering exactly.
+    for row, (label, kind, maps) in enumerate(rows):
+        vmax = max(float(np.percentile(np.concatenate([a.ravel() for a in maps.values()]), 99)), 1e-12)
+        for col, cam in enumerate(CAMS):
+            overlay(axes[row, col], images[cam], maps.get(cam), vmax, f"{cam} RGB")
+        if depth_image is None:
+            axes[row, 3].text(.5, .5, "wrist depth unavailable", ha="center", va="center")
+            axes[row, 3].set_axis_off()
+        else:
+            overlay(axes[row, 3], depth_image, maps.get("wrist") if kind != "rgb" else None, vmax,
+                    "wrist depth (fused wrist tokens)" if kind != "rgb" else "wrist depth (not an input)", gray=True)
+        axes[row, 0].set_ylabel(label, fontsize=11)
+    fig.suptitle(title, fontsize=10)
+    fig.subplots_adjust(left=.055, right=.995, bottom=.055, top=1 - .85 / height, hspace=.22, wspace=.06)
+    fig.text(.5, .012, "Colour: 0–99th percentile per row. Mean over layers/heads; instruction only, state excluded.",
+             ha="center", fontsize=8)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def render_results(req, results, out, name):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     title = f'{req.get("task", "")} {name}: {req["instruction"]}'
 
-    # Comparable scales across checkpoints within each direction, never per-panel min/max.
+    # Match the reference figure while keeping the two query directions separate.
     for direction, caption in [("image_to_text", "Q=image patch, K=instruction tokens (sum over instruction keys)"),
                                ("text_to_image", "Q=instruction tokens, K=image patch (mean over instruction queries)")]:
         maps = {label: {cam: (layers.mean(0).sum(-1) if direction == "image_to_text"
                               else layers.mean(0).mean(-1)) for cam, layers in r[direction].items()}
                 for label, r in results.items()}
-        vmax = max(float(np.percentile(a, 99)) for row in maps.values() for a in row.values())
-        vmax = max(vmax, 1e-12)
-        height = 3.2 * len(results) + 1.2
-        fig, axes = plt.subplots(len(results), 3, figsize=(12, height), squeeze=False)
-        for row, (label, cams) in enumerate(maps.items()):
-            for col, cam in enumerate(CAMS):
-                ax = axes[row, col]
-                ax.imshow(images[cam])
-                if cam in cams:
-                    up = cv2.resize(cams[cam], (images[cam].shape[1], images[cam].shape[0]), interpolation=cv2.INTER_NEAREST)
-                    ax.imshow(up, cmap="magma", alpha=.65, vmin=0, vmax=vmax)
-                ax.set_title(f'{cam}{" (RGB + depth fused)" if cam == "wrist" and results[label]["kind"] != "rgb" else ""}', fontsize=11)
-                ax.set_xticks([]); ax.set_yticks([])
-            axes[row, 0].set_ylabel(label, fontsize=12)
-        fig.suptitle(title + "\n" + caption + "\nMean over layers and heads. One prefix forward. State tokens excluded.", fontsize=11)
-        fig.subplots_adjust(top=1 - 1.1 / height, bottom=.04, left=.08, right=.9, hspace=.3)
-        cax = fig.add_axes([.93, .15, .015, .62])
-        fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(0, vmax), cmap="magma"), cax=cax, label="raw softmax probability")
-        fig.savefig(out / f"{name}_{direction}.png", dpi=150, bbox_inches="tight")
-        plt.close(fig)
+        rows = [(label, results[label]["kind"], cams) for label, cams in maps.items()]
+        render_overlay_grid(req, rows, out / f"{name}_{direction}.png", title + "\n" + caption)
 
     # Literal image-to-text matrix: instruction key tokens against raster-order patch queries.
     vmax = max(float(np.percentile(a.mean(0), 99)) for r in results.values() for a in r["image_to_text"].values())
@@ -201,25 +211,12 @@ def render_results(req, results, out, name):
 
     # Show each instruction key spatially, rather than only its sum over the prompt.
     for label, result in results.items():
-        count = len(result["pieces"])
-        height = 3.0 * count + 1.1
-        fig, axes = plt.subplots(count, 3, figsize=(12, height), squeeze=False)
+        rows = []
         for row, piece in enumerate(result["pieces"]):
-            for col, cam in enumerate(CAMS):
-                ax = axes[row, col]
-                ax.imshow(images[cam])
-                a = result["image_to_text"][cam].mean(0)[..., row]
-                up = cv2.resize(a, (images[cam].shape[1], images[cam].shape[0]), interpolation=cv2.INTER_NEAREST)
-                ax.imshow(up, cmap="magma", alpha=.65, vmin=0, vmax=max(vmax, 1e-12))
-                ax.set_title(cam, fontsize=11)
-                ax.set_xticks([]); ax.set_yticks([])
-            axes[row, 0].set_ylabel(f'Key: {piece.replace("▁", " ").strip()}', fontsize=12)
-        fig.suptitle(title + f"\n{label}: image query patches → individual instruction key tokens\nRaw softmax probability, averaged over layers and heads.", fontsize=11)
-        fig.subplots_adjust(top=1 - 1.0 / height, bottom=.04, left=.1, right=.9, hspace=.3)
-        cax = fig.add_axes([.93, .15, .015, .62])
-        fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(0, max(vmax, 1e-12)), cmap="magma"), cax=cax)
-        fig.savefig(out / f'{name}__{result["kind"]}_word_maps.png', dpi=150, bbox_inches="tight")
-        plt.close(fig)
+            maps = {cam: result["image_to_text"][cam].mean(0)[..., row] for cam in CAMS}
+            rows.append((f'Key: {piece.replace("▁", " ").strip()}', result["kind"], maps))
+        render_overlay_grid(req, rows, out / f'{name}__{result["kind"]}_word_maps.png',
+                            title + f"\n{label}: image query patches → individual instruction key tokens")
 
 
 def load_saved_results(directories, name):
