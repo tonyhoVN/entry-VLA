@@ -1,0 +1,35 @@
+{
+  "instruction": "close microwave",
+  "frame": 0,
+  "ckpt": "/home/hierlab/ws_tony/entry-VLA/runs/entry_diffusion_close_microwave_voxel/best.pt",
+  "centroid_world": [
+    0.24791018664836884,
+    0.24168738722801208,
+    0.9278247952461243
+  ],
+  "n_object_points": 12496,
+  "samples": 32,
+  "gripper_open": 1.0,
+  "selected_candidate": {
+    "rank": 0,
+    "pos_world": [
+      0.21364298462867737,
+      -0.03493547439575195,
+      1.005270630121231
+    ],
+    "quat_xyzw": [
+      -0.5413067930191007,
+      0.8408244426346878,
+      -0.00040135017763412765,
+      -0.0010253865017942657
+    ],
+    "pos_canonical": [
+      -0.03426720201969147,
+      -0.27662286162376404,
+      0.07744583487510681
+    ],
+    "medoid_score": 0.22125842791283504
+  },
+  "source": "runs/xvla_close_microwave/rollouts/seed4242_predicted_entry_voxel/entry_prediction.json",
+  "image_source": "runs/xvla_close_microwave/rollouts/seed4242_predicted_entry_voxel/detection.png"
+}
