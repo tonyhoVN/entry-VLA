@@ -10,6 +10,11 @@ slots without a camera get a zero image with image_mask False, so the model igno
 Optional wrist depth (--depth, scripts/pi05/pi0_depth.py): the wrist camera's metric depth clipped to
 [0.05, 0.5] m and scaled to [0, 1] (wrist_depth_u8), fed as a 4th image "left_wrist_0_depth" whose tokens
 attend only to the wrist RGB tokens (and themselves); the action expert reads them.
+Optional state history (--state-history N, --history-stride S): the state is the stack of the N measured TCP
+states at frames t-(N-1)S, ..., t-S, t (oldest first, current last; (N*10,)), clamped to the episode's first
+frame (the entry pose) before the start. Training reads them with LeRobot delta_timestamps on "state"
+(install_state_history); the policy server stacks the rollout's per-waypoint TCP history the same way
+(stack_state_history). The prompt gets N*10 discretised numbers, so max_token_len is raised.
 Actions: absolute TCP chunk, same 10-D layout, 30 steps over 1 s (resampled to 30 Hz by
 export_pi05_lerobot.py), i.e. the same targets X-VLA is trained on.
 
@@ -122,6 +127,41 @@ def from_entry_frame(entry10, rel10):
     return out.reshape(np.shape(rel10)).astype(np.float32)
 
 
+# ---------------------------------------------------------------- state history
+def stack_state_history(history10, n, stride=1):
+    """(K, 10) TCP states, oldest first, last = current (one per executed 30 Hz waypoint since the handoff,
+    starting with the entry pose) -> (n, 10): rows at offsets -(n-1)*stride, ..., -stride, 0 from the last,
+    clamped to the first row (the entry pose), as LeRobot clamps delta_timestamps to the episode start."""
+    h = np.asarray(history10, np.float32).reshape(-1, 10)
+    idx = np.clip(len(h) - 1 - stride * np.arange(n - 1, -1, -1), 0, None)
+    return h[idx]
+
+
+def history_deltas(n, stride=1, fps=FPS):
+    """LeRobot delta_timestamps (s) of the state history: oldest first, current (0) last."""
+    return [-(n - 1 - i) * stride / fps for i in range(n)]
+
+
+def install_state_history(n, stride=1):
+    """openpi's create_torch_dataset only requests action sequences; wrap it so "state" also comes back as the
+    (n, 10) history. Must run in the process that builds the dataset (norm stats + training), before it does."""
+    from openpi.training import data_loader as _dl
+    orig = getattr(_dl.create_torch_dataset, "_orig", _dl.create_torch_dataset)
+
+    def create_torch_dataset(data_config, action_horizon, model_config):
+        from lerobot.common.datasets import lerobot_dataset
+        meta = lerobot_dataset.LeRobotDatasetMetadata(data_config.repo_id)
+        ds = lerobot_dataset.LeRobotDataset(data_config.repo_id, delta_timestamps={
+            "state": history_deltas(n, stride, meta.fps),
+            **{k: [t / meta.fps for t in range(action_horizon)] for k in data_config.action_sequence_keys}})
+        if data_config.prompt_from_task:
+            ds = _dl.TransformedDataset(ds, [_t.PromptFromLeRobotTask(meta.tasks)])
+        return ds
+
+    create_torch_dataset._orig = orig
+    _dl.create_torch_dataset = create_torch_dataset
+
+
 # ---------------------------------------------------------------- openpi config
 # openpi is imported at module level so the transform classes are picklable for the data-loader workers
 # (spawn). HF_LEROBOT_HOME must be set before lerobot is imported: default <repo>/data/pi05, offline.
@@ -157,7 +197,7 @@ if HAVE_OPENPI:
         def __call__(self, data: dict) -> dict:
             imgs = {SLOTS[c]: _img(data[c]) for c in self.cameras}
             blank = np.zeros_like(next(iter(imgs.values())))
-            out = {"state": np.asarray(data["state"], np.float32),
+            out = {"state": np.asarray(data["state"], np.float32).reshape(-1),     # (N, 10) history -> (N*10,)
                    "image": {slot: imgs.get(slot, blank) for slot in SLOTS.values()},
                    "image_mask": {slot: np.bool_(slot in imgs) for slot in SLOTS.values()}}
             if self.depth:
@@ -236,7 +276,8 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
                       batch_size=32, peak_lr=5e-5, save_interval=2000, checkpoint_base_dir=None,
                       assets_base_dir=None, action_horizon=30, ema_decay=None, wandb=False, lora=False, depth=False, depth_adapter=False,
                       depth_off=False, init_ckpt=None, lr_offset=0, lr_decay_steps=None, pointcloud=False,
-                      cameras=CAMERAS, config_name=CONFIG_NAME, defm=False, defm_npz=None):
+                      cameras=CAMERAS, config_name=CONFIG_NAME, defm=False, defm_npz=None, state_history=1,
+                      max_token_len=None):
     if not HAVE_OPENPI:
         raise ImportError("openpi is not importable: run in the openpi venv")
     # LoRA (openpi gemma_2b_lora / gemma_300m_lora): base Gemma weights of the VLM and the action expert are
@@ -250,6 +291,8 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     # cameras: dataset image keys fed to the model (keys of SLOTS, one per slot); the other slots are masked out
     # defm: depth_adapter with the frozen DeFM ViT as the depth encoder (pi0_depth.Pi0DepthDeFM); defm_npz is
     # its weights from defm_jax.py convert (needed to train; serving loads them from the checkpoint)
+    # state_history: N stacked TCP states in the prompt (install_state_history / stack_state_history); the
+    # prompt grows by ~3.3 tokens per number, so max_token_len defaults to 448 (worst case 422 measured; pi0.5's 200 holds 32 numbers)
     if not cameras or set(cameras) - set(SLOTS) or len({SLOTS[c] for c in cameras}) < len(cameras):
         raise ValueError(f"cameras must be distinct-slot keys of {SLOTS}: {cameras}")
     cls, extra = pi0_config.Pi0Config, {}
@@ -267,6 +310,10 @@ def make_train_config(repo_id="local/rlbench_manip_all_train", exp_name="rlbench
     elif depth:
         from pi0_depth import Pi0DepthConfig
         cls = Pi0DepthConfig
+    if state_history > 1 and max_token_len is None:
+        max_token_len = 448
+    if max_token_len:
+        extra["max_token_len"] = max_token_len
     model = cls(pi05=True, action_horizon=action_horizon, discrete_state_input=True, **extra,
                 **({"paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora"} if lora else {}))
     depth = depth or depth_adapter or pointcloud

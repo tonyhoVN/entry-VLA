@@ -50,6 +50,11 @@ def main():
                          "(pi0_depth.Pi0DepthDeFM)")
     ap.add_argument("--pointcloud", action="store_true",
                     help="pi0_depth.Pi0PointCloud: wrist point-cloud tokens (depth 0.07-0.2 m) read only by the actions")
+    ap.add_argument("--state-history", type=int, default=1,
+                    help="stack the last N measured TCP states (current last) as the state; written to "
+                         "<ckpt-dir>/state_history.json after training for the policy server")
+    ap.add_argument("--history-stride", type=int, default=1, help="frames (30 Hz) between stacked states")
+    ap.add_argument("--max-token-len", type=int, default=0, help="prompt tokens (0 = 200, or 448 with --state-history > 1)")
     ap.add_argument("--init-ckpt", default=None,
                     help="warm start from this trained checkpoint step dir (e.g. .../lora_split/10000)")
     ap.add_argument("--lr-offset", type=int, default=0,
@@ -83,21 +88,27 @@ def main():
         os.makedirs(os.environ["WANDB_DIR"], exist_ok=True)
     if not 1 <= a.steps <= 200_000:
         raise SystemExit("--steps must be in [1, 200000]")
+    if not (1 <= a.state_history <= 32 and 1 <= a.history_stride <= 30 and 0 <= a.max_token_len <= 1024):
+        raise SystemExit("--state-history in [1, 32], --history-stride in [1, 30], --max-token-len in [0, 1024]")
     pi05_rlbench.env_defaults(REPO)            # before any lerobot import
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(
         repo_id=a.repo_id, exp_name=a.exp_name, steps=a.steps, batch_size=a.batch_size, peak_lr=a.lr,
         save_interval=a.save_interval, action_horizon=a.action_horizon, lora=a.lora, depth=a.depth, depth_adapter=a.depth_adapter, pointcloud=a.pointcloud,
         cameras=tuple(a.cameras.split(",")), config_name=a.config_name, init_ckpt=a.init_ckpt, lr_offset=a.lr_offset, lr_decay_steps=a.lr_decay_steps or None, wandb=not a.no_wandb,
         defm=bool(a.defm_npz), defm_npz=a.defm_npz and os.path.abspath(a.defm_npz),
+        state_history=a.state_history, max_token_len=a.max_token_len or None,
         checkpoint_base_dir=os.path.join(a.out, "checkpoints"), assets_base_dir=os.path.join(a.out, "assets")))
     if a.resume:
         import dataclasses
         cfg = pi05_rlbench.register(dataclasses.replace(cfg, resume=True))
     ds_dir = os.path.join(os.environ["HF_LEROBOT_HOME"], a.repo_id)
     print(f"config {cfg.name}/{cfg.exp_name}: steps {cfg.num_train_steps}, batch {cfg.batch_size}, "
-          f"horizon {cfg.model.action_horizon}, cameras {a.cameras}, model {type(cfg.model).__name__}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)})", flush=True)
+          f"horizon {cfg.model.action_horizon}, cameras {a.cameras}, model {type(cfg.model).__name__}, dataset {ds_dir} (exists: {os.path.isdir(ds_dir)}), "
+          f"state history {a.state_history} x stride {a.history_stride}, max_token_len {cfg.model.max_token_len}", flush=True)
     if a.dry_run:
         return
+    if a.state_history > 1:
+        pi05_rlbench.install_state_history(a.state_history, a.history_stride)
     stats = os.path.join(str(cfg.assets_dirs), a.repo_id, "norm_stats.json")
     if not os.path.exists(stats):
         print("computing norm stats ->", stats, flush=True)
@@ -105,6 +116,10 @@ def main():
     if a.norm_stats_only:
         return
     load_script(a.openpi_root, "train").main(cfg)
+    if a.state_history > 1:              # after training: openpi refuses an existing checkpoint dir at the start
+        import json
+        json.dump({"state_history": a.state_history, "history_stride": a.history_stride},
+                  open(os.path.join(str(cfg.checkpoint_dir), "state_history.json"), "w"))
 
 
 if __name__ == "__main__":

@@ -115,6 +115,9 @@ def main():
     ap.add_argument("--no-demo-path-fallback", dest="demo_path_fallback", action="store_false",
                     help="do not replay the demo's planned joint path when every planning attempt fails")
     ap.add_argument("--image-size", type=int, default=256, help="must match the training images")
+    ap.add_argument("--send-tcp-history", action="store_true",
+                    help="send 'tcp_history': the measured TCP after each executed waypoint since the handoff "
+                         "(entry pose first, current last; last 64) for pi0.5 --state-history checkpoints")
     ap.add_argument("--send-wrist-depth", action="store_true",
                     help="also send the wrist camera's metric depth (m) as 'wrist_depth' (pi0.5 --depth server)")
     ap.add_argument("--dump-entry-request", default=None, metavar="PKL",
@@ -391,6 +394,13 @@ def main():
         gp0 = np.asarray(g0.gripper_pose, dtype=np.float64)
         entry10 = np.concatenate([gp0[:3], rot6d_xvla(quat_xyzw_to_R(gp0[3:7])), [1.0 - float(g0.gripper_open)]])
         rec["phase2_start_pose"] = entry10.tolist()
+        tcp_hist = [entry10]                         # policy history reset at the handoff
+
+        def tcp10():
+            """Measured TCP as in scene.get_observation (tip pose, gripper_open > 0.95), without rendering."""
+            gp = np.asarray(robot.arm.get_tip().get_pose(), dtype=np.float64)
+            closed = 0.0 if robot.gripper.get_open_amount()[0] > 0.95 else 1.0
+            return np.concatenate([gp[:3], rot6d_xvla(quat_xyzw_to_R(gp[3:7])), [closed]])
 
         def make_request(depth):
             obs = scene.get_observation()
@@ -399,6 +409,8 @@ def main():
             req = {"images": [obs.perception_data[f"{v}_rgb"] for v in VIEWS],
                    "proprio": np.concatenate([left, np.zeros(10)]).astype(np.float32),
                    "instruction": instruction, "entry_pose": entry10.astype(np.float32)}
+            if a.send_tcp_history:                   # the last entry is now: replaced by this observation's pose
+                req["tcp_history"] = np.asarray(tcp_hist[-64:-1] + [left], np.float32)
             if depth:
                 req["wrist_depth"] = np.asarray(obs.perception_data["wrist_depth"], np.float32)
             return req
@@ -437,6 +449,8 @@ def main():
             except IKError:
                 ik_fail += 1
             set_gripper(0.0 if wp["grip"] > 0.5 else 1.0)
+            if a.send_tcp_history:
+                tcp_hist.append(tcp10())
 
         blend_log = []
         try:

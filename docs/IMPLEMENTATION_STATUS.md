@@ -294,6 +294,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - dummy-Gemma CPU smoke: gate 0 leaves the actions unchanged, gate > 0 changes them, the fusion gets gradients and the ViT gets none.
 - Server: weights in data/pi05/defm/defm_vit_s14.npz; pipeline logs/defm_pipeline.sh (tmux window defm) trains lora_split_defm, then runs exact-entry, 1000-sim-step rollouts on the 147 paired scenes. (finished).
 
+## DeFM + 10-state TCP history (training, 2026-10-30)
+- Requested by the user: DeFM wrist depth (as above) plus a stack of the last 10 measured TCP states, LoRA, 16k steps.
+- State: 10 x 10-D TCP (xyz, rot6d, gripper; absolute world frame, as the current state), 30 Hz, oldest first, current last; before the episode start it repeats the entry pose. All 100 numbers are discretised into the prompt (pi0.5 style), so max_token_len is 448 (worst case measured: 422 tokens).
+- Differences from the DeFM run above: fresh from pi05_base (not warm-started), one cosine over 16k steps (batch 32). RGB lora_split/15999 was 10k + a resume to 16k, so the schedules are not identical.
+- Training: LeRobot delta_timestamps on "state" (pi05_rlbench.install_state_history; openpi checkout unmodified). Serving: pi05_policy_server stacks the request's "tcp_history" (rollout --send-tcp-history / PI05_HIST=1: the measured TCP after each executed waypoint since the handoff, history reset at the handoff). Rollout history is per executed waypoint, not wall-clock 30 Hz.
+- Checks: 8 tests in tests/test_pi05_depth.py pass (CPU); on the real dataset the history equals parquet rows t-9..t with entry padding; --dry-run OK. Rollouts not run.
+- Server: logs/hist10_train.sh (tmux window hist10) -> runs/pi05_lora/checkpoints/pi05_rlbench_manip_hist10/lora_split_defm_hist10; own norm stats (100-D state). Evaluation pending (not requested yet).
+
 ## RoboDojo (read-only look, 2026-10-21)
 - RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
   no scripted experts), robots ARX X5 (+ a Franka "support" arm config). HF dataset RoboDojo-Benchmark/RoboDojo has

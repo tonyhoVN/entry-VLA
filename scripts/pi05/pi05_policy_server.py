@@ -12,6 +12,9 @@ codec) and an INTER_AREA resize to --image-hw (the export's 240 x 320); the repl
 targets (no X-VLA padding). Client: src/entry_vla/deploy/pi05_skill_client.py.
 --depth (pi0_depth checkpoint): the request must also carry "wrist_depth" (H, W) metric metres of the wrist
 camera; it is converted exactly as in training (pi05_rlbench.wrist_depth_u8, no JPEG, nearest resize).
+State history (train_pi05.py --state-history; read from <ckpt>/../state_history.json): the request must carry
+"tcp_history" (K, 10) world-frame TCP states since the handoff, oldest first, last = current (rollout
+--send-tcp-history); they are stacked as in training (pi05_rlbench.stack_state_history).
 
   CUDA_VISIBLE_DEVICES=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/pi05_policy_server.py \\
       --ckpt runs/pi05/checkpoints/pi05_rlbench_manip/rlbench_manip_all/19999 --port 6012
@@ -51,6 +54,9 @@ def main():
     ap.add_argument("--pointcloud", action="store_true", help="checkpoint from a --pointcloud run (wrist depth 0.07-0.2 m)")
     ap.add_argument("--entry-relative", action="store_true",
                     help="checkpoint trained on entry-relative state/actions: uses the request's 'entry_pose' (TCP at handoff)")
+    ap.add_argument("--state-history", type=int, default=0,
+                    help="stacked TCP states of the checkpoint (0 = from <ckpt>/../state_history.json, else 1)")
+    ap.add_argument("--history-stride", type=int, default=0, help="0 = from state_history.json, else 1")
     ap.add_argument("--depth-off", action="store_true", help="--depth-adapter ablation: ignore the depth input")
     ap.add_argument("--cameras", default=",".join(pi05_rlbench.CAMERAS),
                     help="dataset cameras the checkpoint was trained on (train_pi05.py --cameras)")
@@ -58,6 +64,15 @@ def main():
     ap.add_argument("--image-hw", type=int, nargs=2, default=None, metavar=("H", "W"),
                     help="named-camera requests: training image size (default: --image-size square)")
     a = ap.parse_args()
+    hist_json = os.path.join(os.path.dirname(os.path.abspath(a.ckpt.rstrip("/"))), "state_history.json")
+    if os.path.exists(hist_json):
+        import json
+        h = json.load(open(hist_json))
+        if (a.state_history, a.history_stride) not in ((0, 0), (h["state_history"], h["history_stride"])):
+            raise SystemExit(f"--state-history/--history-stride disagree with {hist_json}: {h}")
+        a.state_history, a.history_stride = h["state_history"], h["history_stride"]
+    a.state_history, a.history_stride = a.state_history or 1, a.history_stride or 1
+    print(f"state history {a.state_history} x stride {a.history_stride}", flush=True)
     pi05_rlbench.env_defaults(REPO)
     import cv2
     from multiprocessing.connection import Listener
@@ -65,7 +80,7 @@ def main():
 
     cfg = pi05_rlbench.register(pi05_rlbench.make_train_config(action_horizon=a.action_horizon, lora=a.lora, depth=a.depth,
                                                                    depth_adapter=a.depth_adapter, depth_off=a.depth_off, defm=a.defm,
-                                                                   pointcloud=a.pointcloud,
+                                                                   pointcloud=a.pointcloud, state_history=a.state_history,
                                                                    repo_id=a.repo_id, cameras=tuple(a.cameras.split(",")),
                                                                    config_name=a.config_name))
     policy = policy_config.create_trained_policy(cfg, a.ckpt)
@@ -117,12 +132,16 @@ def main():
                 else:
                     inp = dict(zip(("front", "overhead", "wrist"), (prep(im) for im in req["images"])))
                 state = np.asarray(req["proprio"], np.float32)[:10]
+                if a.state_history > 1:
+                    if req.get("tcp_history") is None:
+                        raise RuntimeError("--state-history server needs 'tcp_history' in the request (rollout --send-tcp-history)")
+                    state = pi05_rlbench.stack_state_history(req["tcp_history"], a.state_history, a.history_stride)
                 if a.entry_relative:
                     if req.get("entry_pose") is None:
                         raise RuntimeError("--entry-relative server needs 'entry_pose' in the request")
                     entry = np.asarray(req["entry_pose"], np.float32)
-                    state = pi05_rlbench.to_entry_frame(entry, state)
-                inp.update(state=state, prompt=req["instruction"])
+                    state = pi05_rlbench.to_entry_frame(entry, state)          # (10,) or (N, 10)
+                inp.update(state=state.reshape(-1), prompt=req["instruction"])
                 if a.depth:
                     if req.get("wrist_depth") is None:
                         raise RuntimeError("--depth server needs 'wrist_depth' in the request (rollout --send-wrist-depth)")

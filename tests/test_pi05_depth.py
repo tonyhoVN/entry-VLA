@@ -111,3 +111,25 @@ def test_defm_input_and_vit_shapes():
     assert len(nnx.state(vit, DefmWeight).flat_state()) == 6 + 12 * 14
     fus = DefmFusion(384, 64, nnx.Rngs(1))
     assert np.abs(np.asarray(fus(jnp.asarray(tok)))).max() == 0       # gate init 0 -> RGB policy unchanged
+
+
+def test_state_history_stack_and_deltas():
+    h = np.arange(5 * 10, dtype=np.float32).reshape(5, 10)          # entry pose first, current last
+    s = pi05_rlbench.stack_state_history(h, 4)
+    assert s.shape == (4, 10) and np.array_equal(s[:, 0], [10, 20, 30, 40])
+    s = pi05_rlbench.stack_state_history(h, 4, stride=2)            # clamped to the entry pose
+    assert np.array_equal(s[:, 0], [0, 0, 20, 40])
+    assert np.array_equal(pi05_rlbench.stack_state_history(h[:1], 3)[:, 0], [0, 0, 0])
+    d = pi05_rlbench.history_deltas(10, fps=30)
+    assert len(d) == 10 and d[-1] == 0 and np.isclose(d[0], -9 / 30)
+
+
+def test_state_history_prompt_fits():
+    pytest.importorskip("openpi")
+    from openpi.models import tokenizer
+    cfg = pi05_rlbench.make_train_config(lora=True, depth_adapter=True, defm=True, state_history=10)
+    n = cfg.model.max_token_len
+    tok = tokenizer.PaligemmaTokenizer(max_len=4 * n)
+    worst = np.where(np.arange(100) % 2, 0.999, 0.0)                # 3-digit bins everywhere
+    _, mask = tok.tokenize("put the plate between the red pillars of the dish rack", worst)
+    assert mask.sum() < n
