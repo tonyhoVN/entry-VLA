@@ -692,3 +692,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 ## RGB + DeFM architecture diagrams (2026-10-30)
 - Added editable architecture and attention-mask pages in `docs/figures/vla_rgb_defm/`, with offline SVG/PNG previews and source notes. DeFM adds a gated residual to wrist RGB tokens; the mask therefore has no separate depth-token block.
 - Verified against local fusion/inference code and server openpi suffix/mask functions. Draw.io structural validation: no errors or warnings. Native draw.io rendering unavailable; previews use an offline XML-geometry renderer. No model/simulator runs or code tests.
+
+## Prefix image/text attention heatmaps (2026-10-30)
+- Added `scripts/visualization/pi05_image_text_attention.py`: image-query/instruction-key and reverse prefix attention, per-word spatial maps, per-layer arrays, bounded requests, dry-run and offline replot. State/control/padding tokens are excluded from the instruction selection.
+- Captured one existing `open_microwave/unseen_seed1001` observation for RGB, point-map adapter and DeFM (one prefix forward each, GPU 1, conda/openpi environment in `train_VLA_tony`, each inference command limited to 60 s). Outputs: server/local `runs/attention_image_text/`; reviewed comparison figures and provenance in `docs/figures/pi05_image_text/`.
+- Verified three offline tests, CLI help, saved-array dry-run and local figure rendering. No training, simulator execution or outcome evaluation. Attention remains a descriptive diagnostic.
