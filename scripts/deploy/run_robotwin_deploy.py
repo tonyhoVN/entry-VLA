@@ -2,9 +2,11 @@
 """Execute a deployment task graph (compose_and_execute.py plan) in RoboTwin 2.0 with the fr3-duo, one episode per
 demo scene, and write one record per episode.
 
-Per skill: entry pose = LABELLED ORACLE dataset entry (the matching skill's first VLA frame in the demo of the same
-scene, deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit -> the pi0.5 one-arm skill policy (wrist + head
-RGB, entry frame; served by scripts/pi05/pi05_policy_server.py) runs on "<arm> arm: <vla_instruction>" -> the video
+Per skill, two phases. Motion: entry pose = LABELLED ORACLE dataset entry (the matching skill's first VLA frame in the
+demo of the same scene, deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit from wherever the arm is; the
+gripper keeps its last VLA command. Manipulation: the pi0.5 one-arm skill policy (wrist + head RGB, entry frame; served
+by scripts/pi05/pi05_policy_server.py) runs on "<arm> arm: <VLA instruction>" (robotwin.vla_instruction=scene_library:
+the command of the same demo skill, which names this scene's objects; plan: the graph's command) -> the video
 monitor (Qwen, configs/deploy.yaml monitor) decides success / failure, or the library time budget runs out. A failed
 skill ends the episode. Task success = RoboTwin's check_success() at the end (labelling only; no component reads it).
 Open loop (execution.vla_open_loop_steps=N > 0): no monitor and no model server; every VLA phase runs N control steps
@@ -25,6 +27,7 @@ scripts/deploy/summarize_deploy.py.
 """
 
 import argparse
+import copy
 import importlib.util
 import json
 import os
@@ -54,6 +57,10 @@ def labels(cfg):
         out[out.index("termination: video monitor (VLM)")] = (
             f"termination: OPEN LOOP, {ex['vla_open_loop_steps']} VLA control steps per skill, no monitor, skill "
             "outcomes unjudged" + ("; plan runs to its end" if ex.get("continue_on_failure") else ""))
+    if cfg["robotwin"].get("vla_instruction", "plan") == "scene_library":
+        out.append("VLA instruction: per arm, the command of the demo skill that gives the entry (same LABELLED ORACLE "
+                   "demo of this scene)")
+    out.append("motion phase keeps the gripper command of the arm's previous VLA phase")
     if ex.get("wait_for_retract_same_object"):
         out.append("rule: a skill sharing an object or target with the other arm's skill waits until that skill is done and the arm has parked (lift + home)")
     return out
@@ -85,10 +92,24 @@ def check(cfg, eps):
         errs.append("robotwin.backend.steps_per_action in [1, 100]")
     if not (1 <= ex["n_action_steps"] <= 64 and 1 <= ex["max_total_steps"] <= 5000):
         errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
+    if rt.get("vla_instruction", "plan") not in ("plan", "scene_library"):
+        errs.append("robotwin.vla_instruction: plan or scene_library")
     if not 0 <= ex.get("vla_open_loop_steps", 0) <= 1000:
         errs.append("execution.vla_open_loop_steps in [0, 1000] (0 = monitor)")
     if errs:
         raise SystemExit("config errors:\n- " + "\n- ".join(errs))
+
+
+def scene_graph(graph, entry, mode):
+    """The graph for one scene: with mode scene_library every node gets ``vla_instruction_by_arm`` from the demo skill
+    that also gives its entry (DatasetEntryPredictor.instructions); with mode plan the graph is used as it is."""
+    if mode == "plan":
+        return graph
+    g = tg.TaskGraph.from_dict(copy.deepcopy(graph.to_dict()))
+    for n in g.nodes:
+        n["vla_instruction_by_arm"] = entry.instructions(n)
+        n["vla_instruction_source"] = "scene_library"
+    return g
 
 
 def video_sink(path, fps, cams):
@@ -103,7 +124,7 @@ def video_sink(path, fps, cams):
     return sink, w
 
 
-def deploy(env, args, a, cfg, graph, eps, entries):
+def deploy(env, args, a, cfg, graphs, eps, entries):
     from compose_and_execute import model_backend
     from entry_vla.deploy.monitor import NoMonitor, VideoMonitor
     from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
@@ -140,7 +161,7 @@ def deploy(env, args, a, cfg, graph, eps, entries):
             if rt["video"]:
                 backend.frame_sink, writer = video_sink(os.path.join(a.out, f"episode_{ep}.mp4"), fps, cams)
             obs = backend.reset(seed=seeds[ep], episode=ep)
-            out = Scheduler(graph, entries[ep], planner, policy, make_monitor, ex).run(backend, obs)
+            out = Scheduler(graphs[ep], entries[ep], planner, policy, make_monitor, ex).run(backend, obs)
         except Exception:
             out = {"error": traceback.format_exc(), "terminated_by": "error"}
             print(out["error"], flush=True)
@@ -184,7 +205,7 @@ def main():
     eps = eps_range(a.episodes or rt["episodes"])
     check(cfg, eps)
     graph = tg.TaskGraph.from_dict(json.load(open(a.graph)))
-    entries = {}
+    entries, graphs = {}, {}
     for ep in eps:
         lib, states = entry_paths(rt, ep)
         entries[ep] = DatasetEntryPredictor(graph, lib, states)
@@ -194,6 +215,9 @@ def main():
         missing = [(nid, arm) for nid, v in m.items() for arm, e in v.items() if e is None]
         if missing:
             raise SystemExit(f"episode {ep}: no dataset entry for {missing}")
+        graphs[ep] = scene_graph(graph, entries[ep], rt.get("vla_instruction", "plan"))
+        print(f"episode {ep} VLA instructions:",
+              {n["id"]: n.get("vla_instruction_by_arm") or n["vla_instruction"] for n in graphs[ep].nodes})
     print("vla timeouts (s):", {n["id"]: (n.get("library") or {}).get("vla_timeout_s") for n in graph.nodes})
     print("labels:", labels(cfg))
     if a.dry_run:
@@ -209,7 +233,7 @@ def main():
     spec = importlib.util.spec_from_file_location("robotwin_collect_data", cd_path)
     cd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cd)
-    cd.run = lambda env, args: deploy(env, args, a, cfg, graph, eps, entries)
+    cd.run = lambda env, args: deploy(env, args, a, cfg, graphs, eps, entries)
     cd.main(task_name=rt["task"], task_config=rt["task_config"])
 
 

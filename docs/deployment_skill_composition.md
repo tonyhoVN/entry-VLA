@@ -32,9 +32,18 @@ tests are in `tests/test_deploy.py`.
 
 | Step | Uses | Input | Output |
 |---|---|---|---|
-| Stage 0: task graph | language model (text only) | user instruction | skills with arm, object, VLA instruction, dependencies, success and failure conditions |
+| Stage 0: task graph | language model (text only) + list of library skills | user instruction | steps, each a library skill (skill name and VLA instruction from the library), with arm, object, dependencies, success and failure conditions |
 | Library selection | skill-library records | task graph | for every skill: matching library skills and a VLA time budget |
-| Execution | entry model, planner, VLA, monitor, simulator | task graph + live observations | per-skill record: entry pose, arrival error, VLA time, monitor answers, outcome |
+| Execution | entry model, planner, VLA, monitor, simulator | task graph + live observations | per skill, a **motion** record (entry pose, planner, arrival error) and a **manipulation** record (VLA instruction, VLA steps, gripper at the end, outcome) |
+
+**Library-grounded planning (`plan.skill_source: library`, default).** The model does not invent skill names or VLA
+commands. The prompt lists the skills the library can execute for the task (`library_catalog`: one entry per skill
+name and object, e.g. `L2: pick_up | left shoe | e.g. "pick up the left dark shoe with grooves on sole"`), and the
+model picks one entry per step (`library_skill`). The step's skill name and VLA instruction are copied from that entry.
+The model still names the object and target as the instruction does ("left shoe", "box"), the arm when the
+instruction names one, the dependencies and the termination conditions. A pick that plan validation inserts is bound to
+the library entry of the object it was inserted for. With `plan.skill_source: free` the model writes skills and
+commands itself, as described below.
 
 ## Stage 0: the task graph
 
@@ -120,13 +129,18 @@ or records a warning when `library.require_support` is false.
 
 ### One skill (`SkillRun`)
 
+A skill has two phases. The **motion phase** (entry, transit, settle, flush) brings the arm(s) from wherever the
+previous skill ended to the entry pose; the **manipulation phase** (vla) runs the frozen VLA. After the VLA, the arm
+goes straight into the motion phase of its next skill. The record stores the two phases as `motion` and
+`manipulation`, each with its start and end step, and every stage carries its phase.
+
 | Stage | What happens | Who commands the arm |
 |---|---|---|
-| entry | The entry predictor proposes the entry pose for each arm of the skill. The gripper is open for a grasp (and for the taker of a handover); otherwise it keeps its current command, so a held object stays held. | — |
+| entry | The entry predictor proposes the entry pose for each arm of the skill. The gripper keeps its current command, i.e. the last command of the arm's previous VLA phase (or the state at the episode start). The motion phase never opens or closes the gripper: whether the arm holds something is decided by the VLA phase before it, not by the library. | — |
 | transit | The motion planner's waypoints move the arm(s) to the entry. | motion planner |
 | settle | The arm holds the entry until it has arrived (1 cm, 0.05 rad) and stopped for 3 steps; at most 30 steps. A two-arm skill waits until **both** arms have settled. | motion planner |
 | flush | The measured pose is commanded once, so no old target stays queued. | motion planner |
-| vla | The policy history is reset. The VLA then runs on the skill's `vla_instruction`, executing 8 waypoints per query. The monitor is asked at a fixed rate whether the skill has succeeded or failed. | VLA |
+| vla | The policy history is reset. The VLA then runs on the skill's VLA instruction (per arm), executing 8 waypoints per query. The monitor is asked at a fixed rate whether the skill has succeeded or failed. | VLA |
 | done | Success, or failure with a reason: `entry:error`, `planning:<arm>:...`, `transit:not_arrived`, `monitor:failure` or `vla:timeout`. | — |
 
 Only one owner commands an arm at a time. Every hand-over of control is logged (`arbiter_log`).
@@ -245,6 +259,14 @@ This rule keeps the two arms apart, because the planner's collision world does n
 - Arm choice (`plan.arm_from_object_name`): no object detector is used yet. A skill whose arm is free ("any") and whose
   object description names one side ("left shoe") goes to that arm. An arm named in the instruction, or the arm
   already holding the object, takes precedence.
+
+**VLA instruction per scene (`robotwin.vla_instruction: scene_library`, default).** The library entry chosen in
+Stage 0 carries an example command from one demonstration, which may describe other objects (another shoe model).
+In RoboTwin each scene has its own demonstration, so the VLA gets, per arm, the command of the demo skill that also
+gives the entry pose (`DatasetEntryPredictor.instructions`), e.g. "place the left dark shoe with grooves on sole in
+the smooth bright orange box" in scene 0. This is the command the pi0.5 skill policy was trained on for that scene. It
+comes from the same privileged demonstration as the oracle entry and is labelled with it. `plan` uses the graph's
+command instead.
 
 **Open-loop mode (temporary diagnostic, `vla_open_loop_steps` = N).** The video monitor is switched off. Each VLA
 phase runs exactly N control steps (N = 100 is 6 s). The arm then goes on to its next skill. Skill outcomes are

@@ -7,6 +7,10 @@ plan:                         # Stage 0: task graph (language model, text only)
   backend: qwen38             # backend options come from configs/video_segment.yaml (backends.<name>)
   retries: 1
   arm_from_object_name: true  # a free ("any") skill on "the left shoe" goes to the left arm (no object detector yet)
+  skill_source: library       # library: the model picks every step from the library's skills of library_task and the
+                              # VLA instruction comes from the library; free: the model names skills and instructions
+  library_task: null          # skill-library task folder (e.g. place_dual_shoes); CLI --task overrides
+  catalog_min_accepted: 1     # library skills with fewer accepted demonstrations are not offered
   generation:
     temperature: 0.0          # deterministic plan
 
@@ -50,6 +54,7 @@ execution:                    # deploy/runtime.py, ExecConfig
                                        # other arm's running skill waits until that skill is done and, if the arm
                                        # has nothing left, until it has parked
   vla_open_loop_steps: 0      # > 0: no monitor; each VLA phase runs this many control steps (0.06 s each in RoboTwin)
+  # the motion phase keeps each arm's gripper command from its last VLA phase (deploy/components.py entry_gripper)
   continue_on_failure: false  # true: run the plan to its end whatever the skill outcomes
 
 planner:                      # motion planner to the entry pose
@@ -70,6 +75,8 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     libraries: data/entry_process/skill_library
     tag: qwen38_skill_v1
     states: data/entry_process/robotwin_states
+  vla_instruction: scene_library   # scene_library: per arm, the command of the demo skill that gives the entry (it
+                                   # names this scene's objects; same LABELLED ORACLE demo); plan: the graph's command
   backend:                    # sim/robotwin/deploy_backend.py
     steps_per_action: 15      # physics steps per control step: 15 x 4 ms = 0.06 s, the demo frame spacing
     small_move_m: 0.05        # moves below these run in exactly one control step (VLA waypoints)

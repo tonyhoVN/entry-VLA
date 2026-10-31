@@ -29,10 +29,9 @@ class EntryProposal:
 
 
 def entry_gripper(node: Dict[str, Any], arm: str, current: float) -> float:
-    """Gripper command at the entry: open for a grasp (and for the taker of a handover); otherwise keep the current
-    command, so a held object stays held (place, tool use, giver) and a closed press stays closed."""
-    if node["kind"] == "grasp" or (node["kind"] == "handover" and node.get("roles", {}).get(arm) == "taker"):
-        return 1.0
+    """Gripper command during the motion phase: the arm's current command, i.e. the last command of its previous VLA
+    phase (or the measured state at the episode start). The motion phase never opens or closes the gripper: a held
+    object stays held on the way to a place, and an open gripper stays open on the way to a pick."""
     return float(current)
 
 

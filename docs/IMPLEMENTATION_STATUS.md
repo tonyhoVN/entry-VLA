@@ -722,3 +722,19 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 ## Entry-pose process diagram (2026-10-30)
 - Added `docs/figures/entry_pose_pipeline/entry_pose_pipeline.drawio`, SVG/PNG previews and embedded real image panels: command → Qwen3-VL/SAM segmentation → geometry/visual/language conditioning → conditional diffusion entry pose. Uses one matched saved close_microwave scene (seed 4242), with predicted/reference dots labelled and quaternion order explicit.
 - Verified source prediction values, all four embedded PNG assets and structural validation (no errors/warnings); inspected the offline preview. No model/simulator runs or code tests. Sources and native-renderer limitation are recorded beside the diagram.
+
+## Deployment: library-grounded plan, motion + manipulation phases (2026-10-30)
+- **Plan** (`task_graph.library_catalog`, `plan_graph(catalog=...)`, `plan.skill_source: library`, `--task`): the
+  model picks every step from the task's library skills (one entry per skill name and object); the skill name and VLA
+  instruction come from the library entry. place_dual_shoes offers 5 entries (pick_up / place for each shoe, insert
+  right shoe).
+- **VLA instruction per scene** (`robotwin.vla_instruction: scene_library`): per arm, the command of the demo skill
+  that gives the oracle entry (same LABELLED ORACLE demo). Scene 0: "place the left dark shoe with grooves on sole in
+  the smooth bright orange box".
+- **Execution:** each skill = motion phase (entry, cuRobo transit, settle, flush) + manipulation phase (VLA); records
+  store `motion` and `manipulation`. The motion phase keeps the gripper command of the arm's previous VLA phase (no
+  opening before a pick). Return home and the shared-object wait are unchanged.
+- `summarize_deploy.py`: per-episode table of both phases per skill, waits and returns home.
+- **Tests:** `tests/test_deploy.py` 19; full suite 259 passed / 16 skipped. Server dry runs: plan prompt with the
+  library list (1475 records, no model call); deploy dry run for episodes 0-1 (entries and per-scene instructions).
+- **Not run:** a new plan with the model and a sim episode under these changes.

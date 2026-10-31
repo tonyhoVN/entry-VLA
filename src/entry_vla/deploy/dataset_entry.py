@@ -33,7 +33,7 @@ def first_vla_frame(skill: Dict[str, Any]) -> Optional[int]:
 
 
 def library_entries(library: Dict[str, Any], tcp_wxyz: Dict[str, np.ndarray]) -> Dict[str, List[Dict[str, Any]]]:
-    """{arm: [{id, skill, kind, label, frame, T_WE}] in time order} for library skills with an arm and a VLA phase.
+    """{arm: [{id, skill, kind, label, frame, T_WE, vla_instruction}] in time order} for library skills with an arm and a VLA phase.
     ``tcp_wxyz[arm]``: (T, 7) TCP per frame, xyz + quaternion wxyz, world."""
     out: Dict[str, List[Dict[str, Any]]] = {a: [] for a in tcp_wxyz}
     for s in library["skills"]:
@@ -44,7 +44,8 @@ def library_entries(library: Dict[str, Any], tcp_wxyz: Dict[str, np.ndarray]) ->
         T = np.eye(4)
         T[:3, :3], T[:3, 3] = quat_to_matrix(x[3:7], "wxyz"), x[:3]
         out[s["arm"]].append({"id": s["id"], "skill": s["skill"], "kind": SKILLS[s["skill"]]["kind"],
-                              "label": s.get("label"), "frame": f, "T_WE": T})
+                              "label": s.get("label"), "frame": f, "T_WE": T,
+                              "vla_instruction": s.get("vla_instruction") or ""})
     for v in out.values():
         v.sort(key=lambda e: e["frame"])
     return out
@@ -81,6 +82,17 @@ class DatasetEntryPredictor(EntryPredictor):
             T[a] = m["T_WE"]
             info[a] = {k: m[k] for k in ("id", "skill", "kind", "label", "frame")}
         return T, {"library_skill": info, "library": self.library_path}
+
+    def instructions(self, node: Dict[str, Any]) -> Dict[str, str]:
+        """{arm: VLA instruction of the demo skill that gives this node's entry}: the command the pi0.5 skill export
+        trained on for this scene (it names this scene's object appearance, e.g. 'the left dark shoe with grooves')."""
+        out = {}
+        for a in node["arms"]:
+            m = match_node(self.graph, node, a, self.entries)
+            if m is None or not m["vla_instruction"]:
+                raise ValueError(f"no VLA instruction for {node['id']} ({a}) in {self.library_path}")
+            out[a] = m["vla_instruction"]
+        return out
 
     def describe(self) -> Dict[str, Any]:
         return {"name": self.name, "oracle": True, "library": self.library_path, "states": self.states_npz,

@@ -7,6 +7,10 @@ data-curation plan rules (skill_decompose.validate_plan: vocabulary, missing pic
   - adds object dependencies (a skill on an object waits for the previous skill on that object, on any arm),
   - allocates a concrete arm to every "any" skill (an object stays with the arm that holds it; handovers swap it),
   - fills missing termination conditions from per-kind templates.
+Library-grounded planning (plan_graph with a catalog, library_catalog): the prompt lists the skills the library can
+execute (one entry per skill name and object actor) and the model picks every step from that list; the step's skill name
+and VLA instruction then come from the chosen entry, not from the model (the model still names objects, arms,
+dependencies and termination conditions).
 Each arm then executes its skills in plan order; a skill starts when its arm(s) are free and its dependencies have
 succeeded. Dependencies only point to earlier skills, so the graph is acyclic and the lowest unfinished skill can
 always start (no deadlock).
@@ -15,8 +19,10 @@ always start (no deadlock).
 from __future__ import annotations
 
 import glob
+import os
 import re
 import time
+from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -51,6 +57,30 @@ TASK INSTRUCTION: "{instruction}"
 
 Return one JSON object and nothing else:
 {{"skills": [{{"id": "S1", "skill": "pick_up", "arm": "any", "object": "red block", "target": null, "vla_instruction": "pick up the red block", "depends_on": [], "success_condition": "the red block is held in the gripper above the table", "failure_condition": "the red block fell or was knocked away"}}]}}"""
+
+LIBRARY_GRAPH_PROMPT = """You plan robot tasks for {robot}.
+Break the task instruction into the ordered list of skills the robot must execute, choosing every skill from the
+SKILL LIBRARY below (the skills the robot has learned), say which skills must wait for others, and say how a camera
+observer can tell that each skill has finished.
+
+SKILL LIBRARY (id: skill | object | example command from a demonstration):
+{catalog}
+
+Rules:
+- Every step is one library skill: "library_skill" is its id (e.g. "L1"). Use only ids from the list; the same id may be used more than once.
+- "object" and "target": short names as the TASK INSTRUCTION calls them (e.g. "left shoe", "box"); "target" is null when the skill has none.
+- A pick-and-place is two skills: pick up the object, then place it, by the same arm.
+- "arm": "left" or "right" only when the instruction says which arm does the step; otherwise "any".
+- Do not add steps the instruction does not need.
+- "depends_on": ids of EARLIER steps that must have finished before this one may start because the task needs it. Steps on the same object are ordered automatically. Leave it empty when the step could run at the same time as earlier steps of the other arm.
+- "success_condition": one sentence describing the end state that a camera sees when this step has succeeded. Describe the scene, not the motion.
+- "failure_condition": one sentence describing what a camera sees when this step has failed.
+- Order the steps in the order they must happen. If two arms can work at the same time, list them in the order they start.
+
+TASK INSTRUCTION: "{instruction}"
+
+Return one JSON object and nothing else:
+{{"skills": [{{"id": "S1", "library_skill": "L1", "arm": "any", "object": "red block", "target": null, "depends_on": [], "success_condition": "the red block is held in the gripper above the table", "failure_condition": "the red block fell or was knocked away"}}]}}"""
 
 PAST = {"push": "pushed", "pull": "pulled", "press": "pressed", "open": "open", "close": "closed",
         "rotate": "rotated", "slide": "slid along the surface", "wipe": "wiped", "flip": "flipped over"}
@@ -91,6 +121,8 @@ def validate_graph(obj: Any) -> Tuple[List[Dict[str, Any]], List[str], List[str]
         r = raw[k]
         k += 1
         s["llm_id"] = str(r.get("id") or "")
+        if r.get("library_skill"):
+            s["library_skill"] = r["library_skill"]
         s["_raw"] = r
         if s["llm_id"]:
             ids[s["llm_id"]] = s["id"]
@@ -249,19 +281,33 @@ def _dep_source(n: Dict[str, Any], d: str) -> str:
 
 
 def plan_graph(instruction: str, backend: Any, retries: int = 1, arms: Sequence[str] = sd.ARMS,
-               side_of: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None, name_side: bool = False) -> TaskGraph:
+               side_of: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None, name_side: bool = False,
+               catalog: Optional[List[Dict[str, Any]]] = None) -> TaskGraph:
     """Ask the language model for the graph, validate it (with format-correction retries) and allocate arms.
+    With ``catalog`` (library_catalog) the model picks every step from the library list; the step's skill name and
+    VLA instruction then come from the chosen library entry (bind_catalog), not from the model.
     Raises RuntimeError if no attempt validates."""
     be = make_backend(backend) if isinstance(backend, str) else backend
     robot = sd.TWO_ARMS if len(arms) == 2 else sd.ONE_ARM
-    prompt = GRAPH_PROMPT.format(robot=robot, skills=sd._skill_list(), instruction=instruction.replace('"', "'"))
+    if catalog is not None:
+        prompt = LIBRARY_GRAPH_PROMPT.format(robot=robot, catalog=catalog_text(catalog),
+                                             instruction=instruction.replace('"', "'"))
+    else:
+        prompt = GRAPH_PROMPT.format(robot=robot, skills=sd._skill_list(), instruction=instruction.replace('"', "'"))
     turns = [{"role": "user", "parts": [("text", prompt)]}]
     attempts = []
     for k in range(1 + retries):
         t0 = time.time()
         text, meta = be.generate(turns)
         js = extract_json(text)
-        nodes, errs, warns = validate_graph(js) if js is not None else ([], ["no JSON object found"], [])
+        errs = from_catalog(js, catalog) if js is not None and catalog is not None else []
+        nodes, errs, warns = (([], errs, []) if errs else validate_graph(js)) if js is not None \
+            else ([], ["no JSON object found"], [])
+        if nodes and catalog is not None:
+            try:
+                warns += bind_catalog(nodes, catalog)
+            except ValueError as e:
+                nodes, errs = [], [str(e)]
         if nodes:
             try:
                 allocate_arms(nodes, side_of, arms, name_side)
@@ -269,9 +315,11 @@ def plan_graph(instruction: str, backend: Any, retries: int = 1, arms: Sequence[
                 nodes, errs = [], [str(e)]
         attempts.append({"attempt": k, "latency_s": round(time.time() - t0, 3), "raw_text": text, "errors": errs, **meta})
         if nodes:
-            return TaskGraph(instruction, nodes, arms, {"stage": "deploy_plan", "version": GRAPH_VERSION, "prompt": prompt,
-                                                        "backend": be.describe(), "warnings": warns,
-                                                        "attempts": attempts})
+            meta = {"stage": "deploy_plan", "version": GRAPH_VERSION, "prompt": prompt, "backend": be.describe(),
+                    "warnings": warns, "attempts": attempts}
+            if catalog is not None:
+                meta["skill_source"], meta["catalog"] = "library", catalog
+            return TaskGraph(instruction, nodes, arms, meta)
         turns += [{"role": "assistant", "parts": [("text", text)]},
                   {"role": "user", "parts": [("text", CORRECTION_TEMPLATE.replace("OUTPUT SCHEMA and FIELD VALUES",
                                                                                    "JSON format").format(
@@ -305,8 +353,10 @@ class SkillLibraryIndex:
                 vla = [p for p in s.get("phases") or [] if p.get("executor") == "vla"]
                 if not vla or s.get("status") == "no_physical_event":
                     continue
-                recs.append({"source": path, "id": s["id"], "skill": s["skill"], "kind": s.get("kind"),
+                recs.append({"source": path, "task": path.split(os.sep)[-4] if path.count(os.sep) >= 3 else "",
+                             "id": s["id"], "skill": s["skill"], "kind": s.get("kind"), "arm": s.get("arm"),
                              "object": s.get("object") or "", "object_actor": s.get("object_actor") or "",
+                             "target": s.get("target"), "vla_instruction": s.get("vla_instruction") or "",
                              "label": s.get("label"),
                              "vla_duration_s": sum(p["end_time_s"] - p["start_time_s"] for p in vla)})
         return cls(recs)
@@ -341,3 +391,78 @@ def attach_library(graph: TaskGraph, index: SkillLibraryIndex, require_support: 
         raise ValueError(f"skills absent from the library (no VLA data): {missing}")
     graph.metadata.setdefault("warnings", []).extend(f"{m}: not in the library" for m in missing)
     return graph
+
+
+# ---------------------------------------------------------------------------------------------- library-grounded plan
+
+def library_catalog(index: SkillLibraryIndex, task: Optional[str] = None, min_accepted: int = 1) -> List[Dict[str, Any]]:
+    """The skills the library can execute, one entry per (skill name, object actor), most demonstrated first:
+    {id "L<k>", skill, kind, object, object_actor, n, n_accepted, arms {arm: count}, targets (most common first),
+    vla_instruction (an example command from an accepted demonstration), example}. ``task`` keeps the records of one
+    task folder; entries with fewer than ``min_accepted`` accepted records are left out (curation noise)."""
+    groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for r in index.records:
+        if (task and r.get("task") != task) or r["skill"] not in sd.SKILLS:
+            continue
+        groups.setdefault((r["skill"], r.get("object_actor") or r["object"].lower()), []).append(r)
+    out = []
+    for (skill, obj), rs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        acc = [r for r in rs if r.get("label") == "accepted"]
+        if len(acc) < min_accepted:
+            continue
+        arms_c, tgt_c = Counter(r.get("arm") for r in rs), Counter(r.get("target") for r in rs if r.get("target"))
+        out.append({"id": f"L{len(out) + 1}", "skill": skill, "kind": sd.SKILLS[skill]["kind"],
+                    "object": obj.replace("_", " "), "object_actor": obj, "n": len(rs), "n_accepted": len(acc),
+                    "arms": dict(arms_c), "targets": [t for t, _ in tgt_c.most_common(3)],
+                    "vla_instruction": acc[0].get("vla_instruction") or f"{skill.replace('_', ' ')} the {obj}",
+                    "example": f"{acc[0]['source']}#{acc[0]['id']}"})
+    return out
+
+
+def catalog_text(catalog: List[Dict[str, Any]]) -> str:
+    return "\n".join(f"- {c['id']}: {c['skill']} | {c['object']}"
+                     + (f" -> {' / '.join(c['targets'][:2])}" if c["targets"] else "")
+                     + f" | e.g. \"{c['vla_instruction']}\"" for c in catalog)
+
+
+def from_catalog(obj: Any, catalog: List[Dict[str, Any]]) -> List[str]:
+    """Fill each raw step's skill from its library_skill id (in place) before plan validation. Errors for steps without
+    a known id."""
+    by_id, errs = {c["id"]: c for c in catalog}, []
+    for i, r in enumerate(_parse_raw(obj)):
+        if not isinstance(r, dict):
+            continue
+        c = by_id.get(str(r.get("library_skill") or "").strip())
+        if c is None:
+            errs.append(f"skills[{i}].library_skill {r.get('library_skill')!r} is not a library id {sorted(by_id)}")
+            continue
+        r["library_skill"], r["skill"] = c["id"], c["skill"]
+    return errs
+
+
+def bind_catalog(nodes: List[Dict[str, Any]], catalog: List[Dict[str, Any]]) -> List[str]:
+    """Give every node its library entry (``library_skill``) and take the VLA instruction from it
+    (``vla_instruction_source`` = "library"). A pick-up the plan validation inserted has no id yet: it takes the entry
+    with the same skill and the library object of the step it was inserted for (else the most words shared with the
+    node's object). Warnings for chosen entries whose object shares no word with the node's object; ValueError when an
+    inserted step has no entry."""
+    by_id, warns = {c["id"]: c for c in catalog}, []
+    for i, n in enumerate(nodes):
+        c = by_id.get(n.get("library_skill") or "")
+        if c is None:
+            later = next((by_id[m["library_skill"]]["object_actor"] for m in nodes[i + 1:]
+                          if m["object"] == n["object"] and m.get("library_skill") in by_id), None)
+            same = [c for c in catalog if c["skill"] == n["skill"]]
+            c = next((c for c in same if c["object_actor"] == later), None) or max(
+                same, key=lambda c: len(_tokens(c["object"]) & _tokens(n["object"])), default=None)
+            if c is not None and not (c["object_actor"] == later or _tokens(c["object"]) & _tokens(n["object"])):
+                c = None
+            if c is None:
+                raise ValueError(f"{n['id']} {n['skill']} {n['object']!r}: no library skill")
+            warns.append(f"{n['id']}: inserted {n['skill']} bound to {c['id']}")
+        elif not _tokens(c["object"]) & _tokens(n["object"]):
+            warns.append(f"{n['id']}: library {c['id']} object {c['object']!r} shares no word with {n['object']!r}")
+        n["library_skill"], n["library_object"] = c["id"], c["object_actor"]
+        n["vla_instruction"], n["vla_instruction_source"] = c["vla_instruction"], "library"
+    return warns
+

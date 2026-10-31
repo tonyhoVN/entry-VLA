@@ -107,11 +107,69 @@ def test_library_selection_and_support():
     assert any("handover" in w for w in g.metadata["warnings"])
 
 
-def test_entry_gripper_rule():
-    assert entry_gripper({"kind": "grasp"}, "left", 0.0) == 1.0
+SHOE_LIB = [{"source": f"lib/place_dual_shoes/episode_{e}/tag/skill_library.json", "task": "place_dual_shoes",
+             "id": f"S{k}", "skill": sk, "kind": tg.sd.SKILLS[sk]["kind"], "arm": arm, "object": f"{arm} {desc} shoe",
+             "object_actor": f"{arm}_shoe", "target": tgt, "label": lab, "vla_duration_s": 3.0,
+             "vla_instruction": f"{sk.replace('_', ' ')} the {arm} {desc} shoe" + (f" in the {tgt}" if tgt else "")}
+            for e, desc in enumerate(["dark", "red"]) for k, (sk, arm, tgt, lab) in enumerate(
+                [("pick_up", "left", None, "accepted"), ("place", "left", "orange box", "accepted"),
+                 ("pick_up", "right", None, "accepted"), ("place", "right", "orange box", "accepted"),
+                 ("open", "right", None, "needs_review")])]
+
+
+def test_library_catalog_plan_takes_skill_and_vla_instruction_from_the_library():
+    idx = tg.SkillLibraryIndex(SHOE_LIB + [{**SHOE_LIB[0], "task": "other_task", "object_actor": "mug"}])
+    cat = tg.library_catalog(idx, task="place_dual_shoes")
+    assert [(c["skill"], c["object_actor"]) for c in cat] == [("pick_up", "left_shoe"), ("pick_up", "right_shoe"),
+                                                              ("place", "left_shoe"), ("place", "right_shoe")]
+    assert cat[0]["n"] == 2 and cat[0]["vla_instruction"] == "pick up the left dark shoe"   # "open": no accepted record
+    step = lambda i, lib, o, t=None, dep=(): {"id": i, "library_skill": lib, "arm": "any", "object": o, "target": t,
+                                              "depends_on": list(dep)}
+    bad = {"skills": [step("S1", "L9", "left shoe")]}
+    good = {"skills": [step("S1", "L1", "left shoe"), step("S2", "L2", "right shoe"),
+                       step("S3", "L3", "left shoe", "box", ["S1"]),
+                       step("S4", "L4", "right shoe", "box", ["S2"])]}
+    answers = iter([json.dumps(bad), json.dumps(good)])
+    g = tg.plan_graph("put both shoes in the box", CallableBackend(lambda t: next(answers)), retries=1,
+                      name_side=True, catalog=cat)
+    assert "SKILL LIBRARY" in g.metadata["prompt"] and "L1: pick_up | left shoe" in g.metadata["prompt"]
+    assert "not a library id" in g.metadata["attempts"][0]["errors"][0] and g.metadata["skill_source"] == "library"
+    n = g.by_id
+    assert [n[k]["skill"] for k in ("S1", "S2", "S3", "S4")] == ["pick_up", "pick_up", "place", "place"]
+    assert n["S3"]["vla_instruction"] == "place the left dark shoe in the orange box"
+    assert n["S3"]["vla_instruction_source"] == "library" and n["S3"]["library_object"] == "left_shoe"
+    assert n["S3"]["arms"] == ["left"] and n["S4"]["arms"] == ["right"]
+    # a place without its pick: plan validation inserts the pick, which is bound to the library by skill and object
+    only_place = {"skills": [step("S1", "L4", "right shoe", "box")]}
+    g = tg.plan_graph("x", CallableBackend(lambda t: json.dumps(only_place)), catalog=cat)
+    assert [x["library_skill"] for x in g.nodes] == ["L2", "L4"]
+    assert any("inserted pick_up bound to L2" in w for w in g.metadata["warnings"])
+
+
+def test_vla_runs_on_the_per_arm_instruction():
+    seen = []
+
+    class Recorder(HoldArmPolicy):
+        def act(self, obs, arm, instruction, entry):
+            seen.append((arm, instruction))
+            return super().act(obs, arm, instruction, entry)
+
+    g, _ = _graph({"skills": [{"skill": "press", "arm": "left", "object": "bell"}]})
+    g.nodes[0]["vla_instruction_by_arm"] = {"left": "press the small silver bell"}
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, _offset_entry(), LinearCartesianPlanner(0.02), Recorder(), lambda: _AfterSteps(3),
+                    ExecConfig(max_total_steps=200)).run(be, be.reset(seed=0))
+    assert seen and set(seen) == {("left", "press the small silver bell")}
+    assert out["skills"][0]["manipulation"]["vla_instruction"] == {"left": "press the small silver bell"}
+
+
+def test_motion_phase_keeps_the_gripper_command():
+    """The motion phase carries the last VLA gripper command over, whatever the next skill is."""
+    assert entry_gripper({"kind": "grasp"}, "left", 0.0) == 0.0
     assert entry_gripper({"kind": "place"}, "left", 0.0) == 0.0
-    assert entry_gripper({"kind": "handover", "roles": {"left": "taker", "right": "giver"}}, "left", 0.0) == 1.0
-    assert entry_gripper({"kind": "handover", "roles": {"left": "taker", "right": "giver"}}, "right", 0.0) == 0.0
+    assert entry_gripper({"kind": "grasp"}, "left", 1.0) == 1.0
+    assert entry_gripper({"kind": "handover", "roles": {"left": "taker", "right": "giver"}}, "left", 0.0) == 0.0
 
 
 def _obs_with(t, cams=("head", "wrist_left")):
@@ -182,7 +240,11 @@ def test_scheduler_runs_independent_arms_in_parallel_and_orders_dependencies():
     assert rec["S1"]["start_step"] == rec["S2"]["start_step"] == 0                       # parallel
     assert rec["S3"]["start_step"] >= max(rec["S1"]["end_step"], rec["S2"]["end_step"])   # arm order + dependency
     assert [s["stage"] for s in rec["S1"]["stages"]] == ["entry", "transit", "settle", "flush", "vla", "done"]
-    assert all(v["pos_err_m"] < 0.01 for v in rec["S1"]["arrival"].values())
+    assert [s["phase"] for s in rec["S1"]["stages"]] == ["motion"] * 4 + ["manipulation", "end"]
+    m, v = rec["S1"]["motion"], rec["S1"]["manipulation"]
+    assert all(x["pos_err_m"] < 0.01 for x in m["arrival"].values())
+    assert m["start_step"] == rec["S1"]["start_step"] and m["end_step"] == v["start_step"] < v["end_step"]
+    assert v["end_step"] == rec["S1"]["end_step"] and set(v["gripper_at_end"]) == {"left"}
     assert out["task_success_predicate"]["use"] == "labelling only"
 
 
@@ -214,7 +276,7 @@ def test_mock_bimanual_lift_end_to_end():
                     ExecConfig(n_action_steps=4, max_total_steps=400)).run(be, obs)
     assert out["all_skills_succeeded"], out["terminated_by"]
     r = out["skills"][0]
-    assert r["arms"] == ["left", "right"] and r["entry"]["source"] == "oracle:above_handle"
+    assert r["arms"] == ["left", "right"] and r["motion"]["entry"]["source"] == "oracle:above_handle"
     assert out["task_success_predicate"]["value"] is True
     assert ("acquire" in [e["event"] for e in out["arbiter_log"]])
 
@@ -312,7 +374,7 @@ def test_open_loop_runs_fixed_vla_steps_and_continues_after_failures():
     rec = {r["id"]: r for r in out["skills"]}
     assert [rec[k]["terminated_by"] for k in ("S1", "S2", "S3")] == ["vla:open_loop_steps", "entry:error",
                                                                       "vla:open_loop_steps"]
-    assert rec["S1"]["success"] is None and rec["S2"]["success"] is False and rec["S1"]["vla"]["steps"] == 7
+    assert rec["S1"]["success"] is None and rec["S2"]["success"] is False and rec["S1"]["manipulation"]["vla"]["steps"] == 7
     vla_start = next(s["step"] for s in rec["S1"]["stages"] if s["stage"] == "vla")
     assert rec["S1"]["end_step"] - vla_start == 7
     assert out["all_skills_succeeded"] is False and out["terminated_by"] == "plan_finished"
@@ -345,6 +407,12 @@ def test_dataset_entry_matches_by_arm_kind_and_order(tmp_path):
         {"S1": 21, "S2": 77, "S3": 166, "S4": 305}
     assert frames["S1"].source == "oracle:dataset_entry" and frames["S1"].gripper == {"left": 1.0}
     assert frames["S4"].info["library_skill"]["right"]["skill"] == "place"
+    lib["skills"][0]["vla_instruction"] = "pick up the white mug"      # the demo's command for this scene
+    (tmp_path / "lib.json").write_text(json.dumps(lib))
+    pred = DatasetEntryPredictor(g, str(tmp_path / "lib.json"), str(tmp_path / "states.npz"))
+    assert pred.instructions(g.by_id["S3"]) == {"right": "pick up the white mug"}
+    with pytest.raises(ValueError, match="no VLA instruction"):
+        pred.instructions(g.by_id["S1"])
 
 
 def test_pi05_skill_state_layout_matches_the_export():

@@ -61,23 +61,46 @@ def model_backend(cfg, section, base_url=None, **extra):
     return vs.make_backend(name, **{**opts, **extra})
 
 
+def library_index(cfg):
+    g = cfg["library"]["glob"]
+    return tg.SkillLibraryIndex.from_glob(g if os.path.isabs(g) else os.path.join(REPO, g))
+
+
+def plan_catalog(a, cfg, index):
+    """Library list for library-grounded planning (plan.skill_source=library), or None (free planning)."""
+    if cfg["plan"].get("skill_source", "free") != "library":
+        return None
+    task = a.task or cfg["plan"].get("library_task")
+    if not task:
+        raise SystemExit("plan.skill_source=library needs --task (a skill-library task folder, e.g. place_dual_shoes)")
+    cat = tg.library_catalog(index, task, int(cfg["plan"].get("catalog_min_accepted", 1)))
+    if not cat:
+        raise SystemExit(f"no library skills for task {task!r} under {cfg['library']['glob']!r}")
+    return cat
+
+
 def cmd_plan(a, cfg):
-    if a.dry_run:
-        print(tg.GRAPH_PROMPT.format(robot=sd.TWO_ARMS if len(cfg["arms"]) == 2 else sd.ONE_ARM,
-                                     skills=sd._skill_list(), instruction=a.instruction))
-        print(f"dry run: config valid; library glob {cfg['library']['glob']!r}; no model call")
-        return
-    be = model_backend(cfg, "plan", a.base_url, **cfg["plan"].get("generation", {}))
-    graph = tg.plan_graph(a.instruction, be, cfg["plan"]["retries"], tuple(cfg["arms"]),
-                          name_side=bool(cfg["plan"].get("arm_from_object_name", False)))
     lib = cfg["library"]
-    index = tg.SkillLibraryIndex.from_glob(os.path.join(REPO, lib["glob"]) if not os.path.isabs(lib["glob"])
-                                           else lib["glob"])
+    index = library_index(cfg)
+    if a.dry_run:
+        robot = sd.TWO_ARMS if len(cfg["arms"]) == 2 else sd.ONE_ARM
+        cat = plan_catalog(a, cfg, index) if index.records else None
+        if cfg["plan"].get("skill_source", "free") == "library" and cat is None:
+            print(f"(no library records match {lib['glob']!r} here; the library list is built on the server)")
+        print(tg.LIBRARY_GRAPH_PROMPT.format(robot=robot, catalog=tg.catalog_text(cat), instruction=a.instruction)
+              if cat else tg.GRAPH_PROMPT.format(robot=robot, skills=sd._skill_list(), instruction=a.instruction))
+        print(f"dry run: config valid; library glob {lib['glob']!r} ({len(index.records)} records); no model call")
+        return
     if not index.records:
         raise SystemExit(f"no skill-library records match {lib['glob']!r} (run from the server checkout)")
+    catalog = plan_catalog(a, cfg, index)
+    be = model_backend(cfg, "plan", a.base_url, **cfg["plan"].get("generation", {}))
+    graph = tg.plan_graph(a.instruction, be, cfg["plan"]["retries"], tuple(cfg["arms"]),
+                          name_side=bool(cfg["plan"].get("arm_from_object_name", False)), catalog=catalog)
     tg.attach_library(graph, index, lib["require_support"], timeout_factor=lib["timeout_factor"],
                       min_s=lib["min_timeout_s"], max_s=lib["max_timeout_s"])
-    graph.metadata["library"] = {"glob": lib["glob"], "records": len(index.records)}
+    graph.metadata["library"] = {"glob": lib["glob"], "records": len(index.records),
+                                 "task": a.task or cfg["plan"].get("library_task")}
     write_graph(graph, a.out)
 
 
@@ -87,7 +110,8 @@ def write_graph(graph, out):
     open(os.path.join(out, "task_graph.mmd"), "w").write(graph.to_mermaid() + "\n")
     for n in graph.nodes:
         print(f"{n['id']:>4} {'+'.join(n['arms']):<10} {n['skill']:<9} {n['object']:<30} after {n['depends_on']}"
-              f"  | done when: {n['success_condition']}")
+              + (f"  | library {n['library_skill']}" if n.get("library_skill") else "")
+              + f"  | VLA: {n['vla_instruction']!r}  | done when: {n['success_condition']}")
     print(f"wrote {out}/task_graph.json, task_graph.mmd")
 
 
@@ -136,6 +160,8 @@ def main():
     p = sub.add_parser("plan", help="instruction -> task graph (language model)")
     p.add_argument("--instruction", required=True)
     p.add_argument("--base-url", default=None, help="model server URL (default from configs/video_segment.yaml)")
+    p.add_argument("--task", default=None, help="skill-library task folder for plan.skill_source=library "
+                                                 "(default: plan.library_task)")
     r = sub.add_parser("run-mock", help="execute a graph on the MOCK backend with oracle components")
     r.add_argument("--graph", default=None, help="task_graph.json (default: the mock task's one-skill graph)")
     r.add_argument("--seed", type=int, default=None, help="first episode seed (default: config seed)")

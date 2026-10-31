@@ -6,14 +6,17 @@ Each control step the scheduler
   2. asks every running skill for its arms' commands; free arms hold their last command;
   3. steps the backend once with the merged two-arm command and passes the observation to every running skill.
 
-A skill (SkillRun) goes through
-  entry    the entry predictor proposes the VLA entry pose(s) for the skill's arm(s);
-  transit  the motion planner's waypoints drive the arm(s) to the entry (gripper as entry_gripper);
-  settle   hold the entry until arrived and stopped, then flush (command the measured pose); a two-arm skill waits
-           here until both arms have settled, then both hand over in the same step;
-  vla      the frozen VLA runs receding-horizon on the skill's vla_instruction; the termination monitor decides
-           success / failure; the VLA time budget comes from the library (node['library']['vla_timeout_s']);
-  done     success, or failure with a reason (entry / planning / not arrived / monitor failure / timeout).
+A skill (SkillRun) has two phases, recorded as rec['motion'] and rec['manipulation']:
+  motion        entry: the entry predictor proposes the VLA entry pose(s) for the skill's arm(s);
+                transit: the motion planner's waypoints drive the arm(s) there from wherever the previous skill
+                ended; the gripper keeps its current command (the last command of the arm's previous VLA phase);
+                settle: hold the entry until arrived and stopped, then flush (command the measured pose); a two-arm
+                skill waits here until both arms have settled, then both hand over in the same step;
+  manipulation  the frozen VLA runs receding-horizon on the skill's VLA instruction (per arm:
+                node['vla_instruction_by_arm'] when set, else node['vla_instruction']); the termination monitor
+                decides success / failure; the VLA time budget comes from the library
+                (node['library']['vla_timeout_s']);
+  done          success, or failure with a reason (entry / planning / not arrived / monitor failure / timeout).
 A failed skill stops the episode (re-execution is not implemented yet) unless ``continue_on_failure``: then the plan
 runs to its end and a dependent skill starts once its dependencies have finished, whatever their outcome.
 Open-loop mode (``vla_open_loop_steps`` > 0, no monitor): the VLA runs exactly that many control steps, then the skill
@@ -83,19 +86,31 @@ class SkillRun:
         self.arbiter = arbiter
         self.stage, self.result, self.reason = "entry", None, None
         self.vla_timeout_s = (node.get("library") or {}).get("vla_timeout_s") or cfg.default_vla_timeout_s[node["kind"]]
+        self.instruction = {a: (node.get("vla_instruction_by_arm") or {}).get(a, node["vla_instruction"])
+                            for a in self.arms}
+        self.motion: Dict[str, Any] = {}
+        self.manip: Dict[str, Any] = {"vla_instruction": self.instruction,
+                                      "vla_instruction_source": node.get("vla_instruction_source", "plan"),
+                                      "vla_timeout_s": self.vla_timeout_s}
         self.rec: Dict[str, Any] = {"id": node["id"], "skill": node["skill"], "object": node["object"],
-                                    "arms": self.arms, "vla_instruction": node["vla_instruction"],
-                                    "vla_timeout_s": self.vla_timeout_s, "stages": []}
+                                    "target": node.get("target"), "library_skill": node.get("library_skill"),
+                                    "arms": self.arms, "motion": self.motion, "manipulation": self.manip,
+                                    "stages": []}
 
     # -------------------------------------------------------------- stage bookkeeping
     def _enter(self, stage: str, obs: Observation) -> None:
         self.stage = stage
-        self.rec["stages"].append({"stage": stage, "step": obs.step, "t_s": round(obs.time, 4)})
+        phase = {"vla": "manipulation", "done": "end"}.get(stage, "motion")
+        self.rec["stages"].append({"phase": phase, "stage": stage, "step": obs.step, "t_s": round(obs.time, 4)})
 
     def _finish(self, ok: bool, reason: str, obs: Observation, judged: bool = True) -> None:
         for who in (f"planner:{self.node['id']}", f"vla:{self.node['id']}"):
             self.arbiter.release(who, self.arms)
         self.result, self.reason = ok, reason
+        if self.stage == "vla":
+            self.manip["end_step"] = obs.step
+        elif "end_step" not in self.motion:
+            self.motion["end_step"] = obs.step
         self._enter("done", obs)
         self.rec.update({"success": ok if judged else None, "terminated_by": reason, "end_step": obs.step,
                          "end_t_s": round(obs.time, 4)})
@@ -105,25 +120,27 @@ class SkillRun:
     # -------------------------------------------------------------- lifecycle
     def begin(self, obs: Observation, gripper_now: Dict[str, float]) -> None:
         self.rec.update({"start_step": obs.step, "start_t_s": round(obs.time, 4)})
+        self.motion["start_step"] = obs.step
         self._enter("entry", obs)
         t0 = time.perf_counter()
         try:
             prop = self.entry.predict(obs, self.node, gripper_now)
         except Exception as e:                                          # recorded as a skill failure, not swallowed
-            self.rec["entry"] = {"error": repr(e)}
+            self.motion["entry"] = {"error": repr(e)}
             return self._finish(False, "entry:error", obs)
         self.goal, self.grip = prop.T_WE, prop.gripper
-        self.rec["entry"] = {"source": prop.source, "T_WE": {a: prop.T_WE[a].tolist() for a in self.arms},
-                             "gripper": prop.gripper, "info": prop.info, "wall_s": round(time.perf_counter() - t0, 4)}
+        self.motion["entry"] = {"source": prop.source, "T_WE": {a: prop.T_WE[a].tolist() for a in self.arms},
+                                "info": prop.info, "wall_s": round(time.perf_counter() - t0, 4)}
+        self.motion["gripper"] = prop.gripper                          # kept from the previous VLA phase
         self.paths, plans = {}, {}
         for a in self.arms:
             path, info = self.planner.plan(obs, a, self.goal[a])
             plans[a] = info
             if path is None:
-                self.rec["plan"] = plans
+                self.motion["plan"] = plans
                 return self._finish(False, f"planning:{a}:{info.get('reason')}", obs)
             self.paths[a] = list(path)
-        self.rec["plan"] = plans
+        self.motion["plan"] = plans
         self.arbiter.acquire(f"planner:{self.node['id']}", self.arms)
         self.settled = {a: 0 for a in self.arms}
         self.settle_steps = 0
@@ -143,12 +160,14 @@ class SkillRun:
             if not all(self.queue[a] for a in self.arms):
                 q0 = time.perf_counter()
                 for a in self.arms:
-                    T, g = self.policy.act(obs, a, self.node["vla_instruction"], self.entry_T[a])
+                    T, g = self.policy.act(obs, a, self.instruction[a], self.entry_T[a])
                     n = min(self.cfg.n_action_steps, len(T))
                     self.queue[a] = [(T[k], float(g[k])) for k in range(n)]
                 self.queries += 1
                 self.query_latency.append(time.perf_counter() - q0)
-            return {a: self.queue[a].pop(0) for a in self.arms}
+            out = {a: self.queue[a].pop(0) for a in self.arms}
+            self.last_grip = {a: out[a][1] for a in self.arms}
+            return out
         raise RuntimeError(f"{self.node['id']}: no commands in stage {self.stage!r}")
 
     def after_step(self, obs: Observation) -> None:
@@ -163,10 +182,11 @@ class SkillRun:
             if all(v >= self.cfg.settle_steps for v in self.settled.values()):    # both arms of a dual skill at once
                 self._enter("flush", obs)
             elif self.settle_steps >= self.cfg.max_settle_steps:
-                self.rec["arrival"] = self._arrival(obs)
+                self.motion["arrival"] = self._arrival(obs)
                 self._finish(False, "transit:not_arrived", obs)
         elif self.stage == "flush":
-            self.rec["arrival"] = self._arrival(obs)
+            self.motion["arrival"] = self._arrival(obs)
+            self.motion["end_step"] = self.manip["start_step"] = obs.step
             self.arbiter.release(f"planner:{self.node['id']}", self.arms)
             self.arbiter.acquire(f"vla:{self.node['id']}", self.arms)
             self.entry_T = {a: _T(obs, a).copy() for a in self.arms}       # measured handoff pose
@@ -174,6 +194,7 @@ class SkillRun:
                 self.policy.reset(a)                                         # history reset at the handoff
             self.queue = {a: [] for a in self.arms}
             self.queries, self.query_latency, self.vla_steps = 0, [], 0
+            self.last_grip = dict(self.grip)
             if not self.cfg.vla_open_loop_steps:
                 self.monitor.start(self.node, obs)
             self.vla_t0 = obs.time
@@ -195,11 +216,12 @@ class SkillRun:
                 self._finish(False, "vla:timeout", obs)
 
     def _close_vla(self, obs: Observation) -> None:
-        self.rec["vla"] = {"sim_time_s": round(obs.time - self.vla_t0, 4), "queries": self.queries,
-                           "mean_query_latency_s": float(np.mean(self.query_latency)) if self.query_latency else 0.0,
-                           "steps": self.vla_steps if self.cfg.vla_open_loop_steps else None,
-                           "backend_info_at_end": dict(obs.backend_info)}
-        self.rec["monitor_queries"] = len(self.monitor.log())
+        self.manip["vla"] = {"sim_time_s": round(obs.time - self.vla_t0, 4), "queries": self.queries,
+                             "mean_query_latency_s": float(np.mean(self.query_latency)) if self.query_latency else 0.0,
+                             "steps": self.vla_steps if self.cfg.vla_open_loop_steps else None,
+                             "backend_info_at_end": dict(obs.backend_info)}
+        self.manip["gripper_at_end"] = {a: float(v) for a, v in self.last_grip.items()}   # carried into the next motion
+        self.manip["monitor_queries"] = len(self.monitor.log())
 
     def _arrival(self, obs: Observation) -> Dict[str, Any]:
         return {a: {"pos_err_m": float(np.linalg.norm(_T(obs, a)[:3, 3] - self.goal[a][:3, 3])),
