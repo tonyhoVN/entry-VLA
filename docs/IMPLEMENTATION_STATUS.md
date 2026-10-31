@@ -313,6 +313,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Largest losses: open_box 4/10 (RGB 10/10), press_switch 4/10 (8/10), open_microwave 1/10 (RGB 4, DeFM 7).
   - Failures end at the 1000-query cap twice as often as RGB (40 vs 18) with about twice the IK failures: the arm stalls. Hypothesis (unverified): with a stationary history the policy keeps predicting no motion (copycat / causal confusion). The 16k checkpoint is not evaluated.
   - Output: runs/steps1000_defmhist10k_{seen,unseen}, runs/defmhist10k_vs_rgb10k_defm16k_{seen,unseen}.
+- Evaluation at step 15999 (GPU 1, same protocol; logs/hist10_eval16k.sh): 68/147 (46%; seen 39/75, unseen 29/72) vs RGB@16k 79/147 and DeFM@16k 83/147.
+  - Paired: vs RGB@16k 6 vs 17 (p = 0.035); vs DeFM@16k 6 vs 21 (p = 0.006); vs its own 10k 14 vs 7 (p = 0.19).
+  - Still behind on open_box (2/10 vs RGB 9, DeFM 10) and open_microwave (3/10 vs DeFM 7); ahead only on press_switch (7/10 vs 6 and 4).
+  - Failures still hit the 1000-query cap twice as often (37 vs 19 for RGB and DeFM): the stall pattern remains.
+  - Output: runs/steps1000_defmhist16k_{seen,unseen}, runs/defmhist16k_vs_rgb16k_defm16k_{seen,unseen}.
 
 ## RoboDojo (read-only look, 2026-10-21)
 - RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
