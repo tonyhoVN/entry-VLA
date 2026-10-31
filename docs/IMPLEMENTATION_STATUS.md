@@ -794,6 +794,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Both shoes stayed on the table. The places ran with empty grippers.
   - The demo closes about 18 frames after the pre-contact stop and needs 12 more frames to close fully, so a pick
     needs roughly 35 or more VLA steps.
+- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla40/`: same setup with **40** VLA steps. **Task success: no.**
+  Per-frame shoe pose in the TCP frame (diagnostic only):
+  - Both picks closed on the shoe with the demo's grasp: shoe at (0.060, 0.00, -0.031) m in the TCP frame, demo
+    (0.061, 0.00, -0.027). The right shoe stayed fixed in the hand through its 238-step wait.
+  - The picks ended before the lift. The shoe was <= 1 cm above the table. The demo lifts about 14 cm (frames 69-87)
+    before it moves sideways.
+  - Both shoes slipped out early in the 2x-slowed cuRobo carry: left at steps 89-93, right at 336-342. At that point
+    the TCP sped up to 0.25-0.37 m/s and had rotated 0.4-0.8 rad. The shoe was flung sideways, away from the box, so a
+    box collision is unlikely.
+  - Next fix (not done): a straight vertical lift before a carry when the gripper is closed, as in the demo's carry
+    phase, and/or more pick VLA steps, so that the policy's own lift runs.
 
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
