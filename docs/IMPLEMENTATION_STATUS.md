@@ -742,4 +742,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - `summarize_deploy.py`: per-episode table of both phases per skill, waits and returns home.
 - **Tests:** `tests/test_deploy.py` 19; full suite 259 passed / 16 skipped. Server dry runs: plan prompt with the
   library list (1475 records, no model call); deploy dry run for episodes 0-1 (entries and per-scene instructions).
-- **Not run:** a new plan with the model and a sim episode under these changes.
+- **Run (2026-10-31, server GPU 1, servers stopped after):** instruction "Pick up 2 shoes left and right, place the
+  left shoes to the box then right shoes to the box".
+  - Plan (`runs/deploy/place_dual_shoes_lib/`): 4 library skills, no retries or warnings: L2 left pick, L1 right pick,
+    L3 left place, L4 right place; arms from the object names. The model did not link the right place to the left
+    place ("then"); the shared-box wait still ordered them (S4 waited steps 104-212).
+  - Episode 0 open loop (`runs/deploy/place_dual_shoes_lib_openloop/`, seed 1, 100 VLA steps, oracle entry): **task
+    success no**. Simulator state and frames, diagnostic only:
+    - Both picks grasped and lifted their shoe (+6-7 cm).
+    - The left shoe left the gripper during the transit to the place entry (steps 105-106), with the gripper still
+      commanded closed. The frames show the held shoe at the box rim; cuRobo's collision world has neither the box
+      nor the held shoe. The VLA place then started with an empty gripper and the shoe ended on the table ~0.4 m away.
+    - Right place: the shoe was released into the box and rests tilted against the box wall.
