@@ -178,13 +178,13 @@ def test_soft_gripper_variant():
 
 
 def test_soft_gripper_head_camera_from_gui():
-    """fr3-duo-soft head camera = the pose saved with scripts/robotwin/head_camera_gui.py: xyz, rpy (0, 70, 90) deg."""
+    """fr3-duo-soft head camera = the pose saved with scripts/robotwin/head_camera_gui.py: xyz, rpy (0, 64, 90) deg."""
     from entry_vla.sim.robotwin.camera_pose import camera_info_to_xyz_rpy
     with open(os.path.join(REPO, "configs/robotwin/fr3_duo_soft.yaml")) as f:
         head = yaml.safe_load(f)["static_camera_list"][0]
     xyz, rpy = camera_info_to_xyz_rpy(head)
-    np.testing.assert_allclose(xyz, [-0.03, -0.45, 1.65])
-    np.testing.assert_allclose(rpy, [0.0, 70.0, 90.0], atol=0.01)
+    np.testing.assert_allclose(xyz, [-0.03, -0.45, 1.6])
+    np.testing.assert_allclose(rpy, [0.0, 64.0, 90.0], atol=0.01)
 
 
 def test_write_scaled_stl(tmp_path):

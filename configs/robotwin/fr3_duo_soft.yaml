@@ -59,6 +59,6 @@ wrist_camera_from: configs/scene/dual_rlbench.yaml   # user's calibrated tool0 -
 wrist_camera_type: D435i_fr3duo
 static_camera_list:
   - name: head_camera
-    position: [-0.03, -0.45, 1.65]     # set in scripts/robotwin/head_camera_gui.py (2026-10-31): xyz as listed,
-    forward: [0.0, 0.342, -0.9397]     # roll/pitch/yaw (0, 70, 90) deg; fr3-duo: (-0.032, -0.45, 1.35), (0, 53.13, 90)
+    position: [-0.03, -0.45, 1.6]      # set in scripts/robotwin/head_camera_gui.py (2026-10-31): xyz as listed,
+    forward: [0.0, 0.4384, -0.8988]    # roll/pitch/yaw (0, 64, 90) deg; fr3-duo: (-0.032, -0.45, 1.35), (0, 53.13, 90)
     left: [-1.0, 0.0, 0.0]
