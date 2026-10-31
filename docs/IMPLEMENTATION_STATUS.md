@@ -815,6 +815,25 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Both places ran empty. More VLA steps alone do not fix the carry; the vertical lift before the carry is still
     the open fix.
 
+## Deployment: ready pose, lift after a pick (2026-10-31)
+- `robotwin.backend.ready_joints`: the fr3 "ready" configuration (0, -0.785, 0, -2.356, 0, 1.571, 0.785) for both
+  arms. After reset the arms drive there in joint space (cosine profile, <= 0.6 rad/s, no collision check), recorded as
+  `ready_at_start`. A park goal equal to the ready TCP is reached by the same joint-space move, so parked arms return
+  to the ready joints. `execution.retreat_at_end`: the arm of the last skill also parks before the episode ends.
+- `execution.lift_after_grasp_m: 0.10`: after a pick the arm lifts 10 cm (cuRobo, slowed 2x because the gripper is
+  closed) before its next skill can start. It is recorded in `parks` with kind `lift_after_grasp`, and the annotated
+  video shows READY / LIFT / PARK.
+- Tests: 24 in `tests/test_deploy.py`; full suite 269 passed / 16 skipped.
+- **Run** `runs/deploy/place_dual_shoes_ready_lift_vla50/`: episode 0, seed 1, 50 VLA steps, LABELLED ORACLE entry.
+  **Task success: no.** The ready start (33 steps, 0.013 rad error), both lifts and both final retreats worked.
+  - Left shoe: lifted to z 0.78 m and carried to the place entry with no slip. At the hand-off it hung at an angle
+    across the box's right rim. As the place VLA lowered it, it caught the rim and was knocked out, then fell off the
+    table. The gripper stayed commanded closed throughout.
+  - Right shoe: lifted and held through its wait. cuRobo carried it only 10 cm above the pick height, and the hanging
+    shoe hit the box's right rim (steps 573-579) and was knocked out. cuRobo's world has no box or held object.
+  - Open fixes: carry at a safe height or add the box and the held object to cuRobo's world; an object-centred place
+    entry (align the held shoe with the demo's shoe pose rather than copying the demo TCP).
+
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
   (head | skill-arm wrist, prompt, label, gripper state/command); one mp4 per segment + one per demo episode. Read-only.

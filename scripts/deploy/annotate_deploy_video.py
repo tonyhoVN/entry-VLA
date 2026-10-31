@@ -8,7 +8,7 @@ Inputs, written by run_robotwin_deploy.py for one episode:
 
 Output: episode_<k>_annotated.mp4. A header names, per arm, the skill (id, name, object, library skill and demo frame of
 its entry) and the phase and stage it is in: MOTION (entry / transit / settle / flush) or MANIPULATION (vla), or WAIT
-(retract-wait rule), PARK, IDLE. On every tile, the entry pose of each arm's current skill is drawn as a TCP frame
+(retract-wait rule), LIFT (after a pick), PARK (lift + ready pose), READY (move to the ready pose at the start), IDLE. On every tile, the entry pose of each arm's current skill is drawn as a TCP frame
 (x red, y green, z blue, 6 cm), solid during the motion phase, thin during manipulation.
 
 Frame k shows the state after control step k-1, so it is labelled with the stage that commanded step k-1 (a stage
@@ -30,7 +30,7 @@ import numpy as np
 ARMS = ("left", "right")
 ARM_BGR = {"left": (255, 160, 60), "right": (60, 200, 255)}
 PHASE_BGR = {"MOTION": (80, 220, 80), "MANIPULATION": (60, 120, 255), "WAIT": (200, 200, 200),
-             "PARK": (200, 140, 220), "IDLE": (150, 150, 150)}
+             "PARK": (200, 140, 220), "LIFT": (220, 200, 80), "READY": (200, 140, 220), "IDLE": (150, 150, 150)}
 HEADER = 64
 
 
@@ -58,7 +58,12 @@ def arm_status(rec: Dict[str, Any], arm: str, k: int) -> Dict[str, Any]:
                     "skill": None}
     for p in rec.get("parks", []):
         if p["arm"] == arm and p["start_step"] <= c < p.get("end_step", 1 << 30):
-            return {"phase": "PARK", "stage": "lift + home", "skill": None}
+            if p.get("kind") == "lift_after_grasp":
+                return {"phase": "LIFT", "stage": "lift after the pick", "skill": None}
+            return {"phase": "PARK", "stage": "lift + ready pose", "skill": None}
+    ready = rec.get("ready_at_start") or {}
+    if ready and ready["start_step"] <= c < ready["end_step"]:
+        return {"phase": "READY", "stage": "move to the ready pose", "skill": None}
     return {"phase": "IDLE", "stage": "", "skill": None}
 
 

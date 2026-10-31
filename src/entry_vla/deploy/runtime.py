@@ -26,7 +26,11 @@ ends UNJUDGED (record success = None) and the arm goes on with its next skill. S
 separately from the simulator predicate (``success_key``) for labelling only; the monitor never reads it.
 Optional parking (``park_finished_arms``, a fixed deployment rule, not learned): an arm whose skills are all done lifts
 its TCP by ``park_lift_m`` and returns to its start pose while the other arm continues, as the RoboTwin demonstrations
-do after a hand-off placement. Parking never fails the episode; its arrival is recorded.
+do after a hand-off placement; with ``retreat_at_end`` the arm(s) of the last skill park too before the episode ends.
+Parking never fails the episode; its arrival is recorded.
+Optional lift after a grasp (``lift_after_grasp_m``, fixed rule): when a grasp skill ends, its arm lifts the TCP
+straight up by that distance (gripper command kept) before its next skill can start, as the demonstrations lift a
+picked object before carrying it. Recorded in 'parks' with kind 'lift_after_grasp'.
 Optional retract wait (``wait_for_retract_same_object``, fixed rule): a skill does not start while another arm is
 running a skill that shares an object or target with it (skill_decompose.plan_object_key of 'object' / 'target'), or is
 parking after such a skill, so the second arm reaches for the object (or the shared container) only after the first
@@ -74,6 +78,8 @@ class ExecConfig:
     wait_for_retract_same_object: bool = False   # wait for the other arm's park when it last handled the same object
     vla_open_loop_steps: int = 0         # > 0: no monitor, the VLA runs this many control steps, outcome unjudged
     continue_on_failure: bool = False    # run the plan to its end; dependents start once dependencies have finished
+    lift_after_grasp_m: float = 0.0      # > 0: after a grasp skill, lift the TCP this far (world z) before the arm's next skill
+    retreat_at_end: bool = False         # with park_finished_arms: the arm(s) of the last skill also park before the end
 
 
 def _executing(obs: Observation, arms) -> bool:
@@ -239,16 +245,17 @@ class SkillRun:
 
 class ParkRun:
     """Moves one arm with no skills left out of the way: lift by ``park_lift_m`` (world z), then back to its pose at
-    the episode start, each leg planned by the motion planner. Keeps the gripper command. Never fails the episode."""
+    the episode start, each leg planned by the motion planner. Keeps the gripper command. Never fails the episode.
+    ``home=None``: only the lift (by ``lift_m``), e.g. after a grasp (kind 'lift_after_grasp')."""
 
-    def __init__(self, arm: str, home: np.ndarray, grip: float, planner: ArmPlanner, cfg: ExecConfig,
-                 arbiter: CommandArbiter, obs: Observation):
+    def __init__(self, arm: str, home: Optional[np.ndarray], grip: float, planner: ArmPlanner, cfg: ExecConfig,
+                 arbiter: CommandArbiter, obs: Observation, lift_m: Optional[float] = None, kind: str = "park"):
         self.arm, self.grip, self.planner, self.cfg, self.arbiter = arm, float(grip), planner, cfg, arbiter
         lift = _T(obs, arm).copy()
-        lift[2, 3] += cfg.park_lift_m
-        self.legs = [("lift", lift), ("home", np.asarray(home, np.float64))]
+        lift[2, 3] += cfg.park_lift_m if lift_m is None else lift_m
+        self.legs = [("lift", lift)] + ([("home", np.asarray(home, np.float64))] if home is not None else [])
         self.done = False
-        self.rec: Dict[str, Any] = {"arm": arm, "start_step": obs.step, "legs": []}
+        self.rec: Dict[str, Any] = {"arm": arm, "kind": kind, "start_step": obs.step, "legs": []}
         arbiter.acquire(f"park:{arm}", [arm])
         self._next(obs)
 
@@ -326,7 +333,7 @@ class Scheduler:
                 continue
             nxt = all(next((x for x in self.graph.arm_sequence(a) if x not in done), None) == nid for a in n["arms"])
             deps = all((d in done) if self.cfg.continue_on_failure else done.get(d) for d in n["depends_on"])
-            if nxt and all(busy[a] is None for a in n["arms"]) and deps:
+            if nxt and all(busy[a] is None and a not in (parks or {}) for a in n["arms"]) and deps:
                 wait = self.retracting(n, done, active, parks or {}) if self.cfg.wait_for_retract_same_object else []
                 if wait:
                     if waits is not None:
@@ -358,14 +365,22 @@ class Scheduler:
         def retire(nid):
             run = running.pop(nid)
             why = self._retire(run, done, busy, records, hold, obs, self.cfg.continue_on_failure)
-            if why is None and self.cfg.park_finished_arms and len(done) < len(self.graph.nodes):
-                for a in run.arms:
-                    if all(x in done for x in self.graph.arm_sequence(a)):
-                        p = ParkRun(a, home[a], hold[a][1], self.planner, self.cfg, arbiter, obs)
-                        park_records.append(p.rec)
-                        if not p.done:                           # both legs may fail to plan at once
-                            parks[a] = p
-            return why
+            if why is not None:
+                return why
+            last = len(done) == len(self.graph.nodes)
+            for a in run.arms:
+                finished = all(x in done for x in self.graph.arm_sequence(a))
+                if self.cfg.park_finished_arms and finished and (not last or self.cfg.retreat_at_end):
+                    p = ParkRun(a, home[a], hold[a][1], self.planner, self.cfg, arbiter, obs)
+                elif self.cfg.lift_after_grasp_m > 0 and run.node["kind"] == "grasp" and not finished:
+                    p = ParkRun(a, None, hold[a][1], self.planner, self.cfg, arbiter, obs,
+                                lift_m=self.cfg.lift_after_grasp_m, kind="lift_after_grasp")
+                else:
+                    continue
+                park_records.append(p.rec)
+                if not p.done:                                   # every leg may fail to plan at once
+                    parks[a] = p
+            return None
 
         while reason is None:
             for nid in self.ready(done, running, busy, parks, waits, steps):
@@ -376,7 +391,7 @@ class Scheduler:
                 run.begin(obs, {a: hold[a][1] for a in ARMS})
             for nid in [k for k, r in running.items() if r.stage == "done"]:   # failed before moving
                 reason = retire(nid) or reason
-            if reason or len(done) == len(self.graph.nodes):
+            if reason or (len(done) == len(self.graph.nodes) and not parks):
                 break
             if not running and not parks and not self.ready(done, running, dict(busy)):
                 reason = "plan:blocked"                                 # nothing can start (a dependency failed)

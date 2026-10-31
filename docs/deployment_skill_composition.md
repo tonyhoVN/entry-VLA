@@ -240,6 +240,11 @@ phase, as in the pi0.5 skill export) gives 30, 30, 99 and 170. For both picks th
 the places, frames 99 and 170 are in the middle of the carry, with the arm moving at about 24 mm per frame. A skill
 with no such stop falls back to the first VLA frame and is marked `first_vla_frame:fallback` in the record.
 
+**Ready pose and lifts.** Every episode starts by driving both arms in joint space to the fr3 "ready" configuration
+(`robotwin.backend.ready_joints`). An arm whose skills are done lifts 10 cm and returns to the same joint
+configuration; with `retreat_at_end` this includes the arm of the last skill. After a pick, the arm lifts the object
+10 cm straight up (`execution.lift_after_grasp_m`) before its next skill, as the demonstrations do.
+
 **Annotated video.** For every episode, `episode_<k>_annotated.mp4` (written by
 `scripts/deploy/annotate_deploy_video.py` from `episode_<k>.json`, the mosaic `episode_<k>.mp4` and the per-frame
 camera poses in `episode_<k>_cams.npz`) has a header line per arm: the phase (MOTION, MANIPULATION, WAIT, PARK or

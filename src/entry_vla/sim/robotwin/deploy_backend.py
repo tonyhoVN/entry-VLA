@@ -22,6 +22,12 @@ Commands. Each control step takes one absolute TCP target per arm (sim.contracts
   * Held objects: when a stored path starts with the arm's gripper commanded closed (< 0.5), it is slowed down by
     held_time_scale (path resampled to that many times as many points; same geometry, lower speeds and accelerations),
     so a grasped object is less likely to slip out during the carry.
+  * Ready pose (``ready_joints``, 7 joint angles per arm, rad): after reset both arms drive there in joint space
+    (cosine-profile interpolation at <= ready_joint_speed rad/s, gripper open, no collision check), so every episode
+    starts at the ready configuration instead of the embodiment's homestate; the steps are recorded in
+    ``ready_info``. A later planner goal equal to the TCP measured at the ready pose (the runtime's park 'home') is
+    reached by the same joint-space interpolation to ``ready_joints`` (not by cuRobo), so the arm retreats to the
+    ready configuration itself, not only to its TCP.
 The gripper target is applied every physics step through robot.set_gripper (RoboTwin's normalised value, 1 = open).
 
 Observations: TCP = robot.get_<arm>_tcp_pose() (xyz + quaternion wxyz -> 4x4), arm joints and velocities, gripper
@@ -90,6 +96,12 @@ class RoboTwinDeployBackend(SimBackend):
         self.small_move = (float(c.get("small_move_m", 0.05)), float(c.get("small_move_rad", 0.35)))
         self.hold_tol = (float(c.get("hold_tol_m", 5e-4)), float(c.get("hold_tol_rad", 5e-3)))
         self.held_time_scale = float(c.get("held_time_scale", 1.0))
+        rj = c.get("ready_joints")
+        self.ready_joints = None if rj is None else {a: np.asarray(rj[a] if isinstance(rj, dict) else rj, np.float64)
+                                                     for a in ARMS}
+        self.ready_joint_speed = float(c.get("ready_joint_speed", 0.6))
+        self.ready_tcp: Dict[str, np.ndarray] = {}
+        self.ready_info: Dict[str, Any] = {}
         self.cameras = tuple(c.get("cameras", ("head_camera", "left_camera", "right_camera")))
         self.task = args["task_name"]
         self.frame_sink: Optional[Callable[[Observation], None]] = None    # e.g. a video writer
@@ -134,7 +146,47 @@ class RoboTwinDeployBackend(SimBackend):
         self.active: Dict[str, Dict[str, Any]] = {}          # stored path being executed: pos, vel, next index
         self.plan_failures = {a: 0 for a in ARMS}
         self.plans = {a: 0 for a in ARMS}
-        return self.observe()
+        self.ready_tcp, self.ready_info = {}, {}
+        obs = self.observe()
+        if self.ready_joints is not None:
+            obs = self.go_ready()
+        return obs
+
+    # ------------------------------------------------------------ ready pose (joint space)
+    def _q(self, arm: str) -> np.ndarray:
+        return np.asarray(self.entity[arm].get_qpos(), np.float64)[self.arm_idx[arm]]
+
+    def joint_path(self, arm: str, q_goal: np.ndarray) -> Dict[str, Any]:
+        """Cosine-profile joint interpolation from the current joints to ``q_goal``, one point per physics step,
+        peak joint speed <= ready_joint_speed (no collision check)."""
+        q0 = self._q(arm)
+        d = np.asarray(q_goal, np.float64) - q0
+        dur = max(np.pi / 2 * float(np.max(np.abs(d))) / self.ready_joint_speed, self.steps_per_action * self.dt)
+        n = int(np.ceil(dur / self.dt))
+        u = np.arange(1, n + 1) / n
+        pos = q0 + np.outer(0.5 - 0.5 * np.cos(np.pi * u), d)
+        vel = np.outer(0.5 * np.pi * np.sin(np.pi * u) / dur, d)
+        return {"status": "Success", "position": pos, "velocity": vel, "planner": "joint_interpolation"}
+
+    def go_ready(self) -> Observation:
+        """Drive both arms to ``ready_joints`` (gripper open), over as many control steps as needed."""
+        start = self.steps
+        cmd = BimanualTcpCommand({a: self._tcp(a) for a in ARMS}, {a: 1.0 for a in ARMS})
+        for a in ARMS:
+            res = self.joint_path(a, self.ready_joints[a])
+            self.active[a] = {"pos": res["position"], "vel": res["velocity"], "i": 0, "time_scale": 1.0}
+            self.last_target[a] = cmd.T_WE[a]
+        obs = None
+        while self.active:
+            obs = self.step_native(cmd).obs
+        for _ in range(3):                                      # let the drives settle
+            obs = self.step_native(cmd).obs
+        self.ready_tcp = {a: self._tcp(a) for a in ARMS}
+        self.ready_info = {"start_step": start, "end_step": self.steps, "joints": {a: self.ready_joints[a].tolist()
+                           for a in ARMS}, "joint_error_rad": {a: float(np.max(np.abs(self._q(a) - self.ready_joints[a])))
+                                                                for a in ARMS},
+                           "method": "joint-space cosine interpolation, no collision check"}
+        return obs
 
     def close(self) -> None:
         self.env.close_env(clear_cache=True)
@@ -155,6 +207,11 @@ class RoboTwinDeployBackend(SimBackend):
         return res
 
     def plan_to(self, arm: str, T_goal: np.ndarray) -> Tuple[bool, Dict[str, Any]]:
+        if arm in self.ready_tcp and all(g < t for g, t in zip(pose_gap(self.ready_tcp[arm], T_goal), (1e-3, 1e-2))):
+            res = self.joint_path(arm, self.ready_joints[arm])                  # retreat to the ready configuration
+            self.pending[arm] = (np.array(T_goal, np.float64), res)
+            return True, {"reason": "ok", "planner": "joint_interpolation_to_ready", "joint_points": len(res["position"]),
+                          "duration_s": round(len(res["position"]) * self.dt, 3)}
         res = self._plan(arm, T_goal)
         if res is None:
             return False, {"reason": "curobo_plan_failed"}
@@ -283,7 +340,9 @@ class RoboTwinCuroboPlanner(ArmPlanner):
 
     def plan(self, obs: Observation, arm: str, T_goal: np.ndarray):
         ok, info = self.backend.plan_to(arm, T_goal)
-        info["collision_checked"] = "table only (other arm ignored)"
+        info["collision_checked"] = ("none (joint interpolation to the ready configuration)"
+                                     if info.get("planner") == "joint_interpolation_to_ready"
+                                     else "table only (other arm ignored)")
         return (np.asarray(T_goal, np.float64)[None] if ok else None), info
 
     def describe(self) -> Dict[str, Any]:

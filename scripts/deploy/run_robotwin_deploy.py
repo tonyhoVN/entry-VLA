@@ -69,6 +69,10 @@ def labels(cfg):
         out.append("VLA instruction: per arm, the command of the demo skill that gives the entry (same LABELLED ORACLE "
                    "demo of this scene)")
     out.append("motion phase keeps the gripper command of the arm's previous VLA phase")
+    if cfg["robotwin"]["backend"].get("ready_joints") is not None:
+        out.append("start and retreat: joint-space move to the fr3 ready configuration (no collision check)")
+    if ex.get("lift_after_grasp_m"):
+        out.append(f"rule: after a pick the arm lifts {ex['lift_after_grasp_m']:.2f} m before its next skill")
     if ex.get("wait_for_retract_same_object"):
         out.append("rule: a skill sharing an object or target with the other arm's skill waits until that skill is done and the arm has parked (lift + home)")
     return out
@@ -203,6 +207,7 @@ def deploy(env, args, a, cfg, graphs, eps, entries):
             if writer is not None:
                 writer.release()
                 backend.frame_sink = None
+        out["ready_at_start"] = dict(backend.ready_info)
         out.update({"episode": ep, "seed": seeds[ep], "task": rt["task"], "task_config": rt["task_config"],
                     "graph": os.path.abspath(a.graph), "labels": labels(cfg), "wall_time_s": round(time.time() - t0, 1),
                     "policy_checkpoint": pol["checkpoint"], "policy_queries": list(policy.log)})

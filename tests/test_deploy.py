@@ -367,6 +367,39 @@ def test_transit_waits_for_the_backend_path():
     assert st["transit"] == 0 and st["settle"] == 3                     # steps 1 and 2 still report path_remaining
 
 
+def test_lift_after_grasp_and_retreat_at_end():
+    """lift_after_grasp_m: a pick is followed by a lift of its arm before that arm's next skill; retreat_at_end: the
+    arm of the last skill also parks before the episode ends."""
+    from entry_vla.deploy.monitor import NoMonitor
+    g, _ = _graph({"skills": [{"id": "S1", "skill": "pick_up", "arm": "left", "object": "bar"},
+                              {"id": "S2", "skill": "place", "arm": "left", "object": "bar", "target": "tray",
+                               "depends_on": ["S1"]}]})
+    be = MockBackend({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, _offset_entry(0.01), LinearCartesianPlanner(0.02), HoldArmPolicy(), NoMonitor,
+                    ExecConfig(max_total_steps=400, vla_open_loop_steps=3, park_finished_arms=True,
+                               retreat_at_end=True, lift_after_grasp_m=0.05)).run(be, be.reset(seed=0))
+    rec = {r["id"]: r for r in out["skills"]}
+    kinds = [(p["kind"], p["arm"]) for p in out["parks"]]
+    assert kinds == [("lift_after_grasp", "left"), ("park", "left")]
+    lift, park = out["parks"]
+    assert [l["leg"] for l in lift["legs"]] == ["lift"] and lift["legs"][0]["arrived"]
+    assert rec["S1"]["end_step"] == lift["start_step"] and rec["S2"]["start_step"] >= lift["end_step"]
+    assert [l["leg"] for l in park["legs"]] == ["lift", "home"] and out["steps"] >= park["end_step"]
+
+
+def test_ready_joint_path_ends_at_ready_within_speed_limit():
+    from entry_vla.sim.robotwin.deploy_backend import RoboTwinDeployBackend
+    be = RoboTwinDeployBackend.__new__(RoboTwinDeployBackend)            # no simulator: only the interpolation
+    be.dt, be.steps_per_action, be.ready_joint_speed = 0.004, 15, 0.6
+    q0, q1 = np.zeros(7), np.array([0, -0.785398, 0, -2.35619, 0, 1.5708, 0.785398])
+    be._q = lambda arm: q0
+    res = be.joint_path("left", q1)
+    pos, vel = res["position"], res["velocity"]
+    assert np.allclose(pos[-1], q1) and np.abs(vel).max() <= 0.6 + 1e-9
+    assert np.allclose(np.diff(np.vstack([q0, pos]), axis=0) / be.dt, vel, atol=0.01)
+
+
 def test_open_loop_runs_fixed_vla_steps_and_continues_after_failures():
     """vla_open_loop_steps: no monitor, every VLA phase lasts exactly N steps and is unjudged; continue_on_failure: a
     skill that fails to plan does not stop the plan."""
@@ -485,7 +518,7 @@ def test_annotated_video_labels_skill_phase_and_entry(tmp_path):
     rec["skills"].append({"id": "S2", "skill": "place", "object": "shoe", "arms": ["right"], "stages": []})
     got = [(av.arm_status(rec, "left", k)["phase"], av.arm_status(rec, "left", k)["stage"]) for k in range(1, 9)]
     assert got == [("MOTION", "transit"), ("MOTION", "settle"), ("MOTION", "settle"), ("MOTION", "flush"),
-                   ("MANIPULATION", "vla"), ("MANIPULATION", "vla"), ("PARK", "lift + home"), ("IDLE", "")]
+                   ("MANIPULATION", "vla"), ("MANIPULATION", "vla"), ("PARK", "lift + ready pose"), ("IDLE", "")]
     assert av.arm_status(rec, "right", 2)["phase"] == "WAIT"
     assert "entry=demo S1 f29" in av.skill_text(rec["skills"][0], "left")
     cams = ["head", "wl", "wr"]
