@@ -61,7 +61,8 @@ def mesh_dst(package: str, rel: str) -> str:
 def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCameraSpec],
                slider: float = 0.0, packages: Sequence[str] = ("franka_description",),
                link_colors: Optional[Dict[str, Sequence[float]]] = None) -> Tuple[str, List[Tuple[str, str]]]:
-    """Rewritten URDF text and the ``(package, relative path)`` of every mesh it needs.
+    """Rewritten URDF text, the ``(package, relative path)`` of every mesh copied as is, and the unit-scale copies
+    to write: ``{(package, new relative path): ((package, source relative path), scale)}`` (scaled collision STLs).
 
     ``link_colors``: link-name suffix -> rgba, given to visuals of those links that have no material."""
     tree = ET.parse(src_urdf)
@@ -79,12 +80,23 @@ def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCamer
                     j.remove(e)
         for m in j.findall("mimic"):              # RoboTwin drives mimic joints itself (config gripper_name.mimic)
             j.remove(m)
-    meshes = []
+    meshes, rescaled = [], {}
+    collision_meshes = {id(m) for c in root.iter("collision") for m in c.iter("mesh")}
     for m in root.iter("mesh"):
         fn = m.get("filename")
         pkg, _, rel = fn[len(PACKAGE_PREFIX):].partition("/")
         if not fn.startswith(PACKAGE_PREFIX) or pkg not in packages:
             raise ValueError(f"unexpected mesh path {fn} (packages: {list(packages)})")
+        scale = tuple(float(v) for v in m.get("scale", "1 1 1").split())
+        if id(m) in collision_meshes and not np.allclose(scale, 1.0):
+            # mplib (RoboTwin's TOPP planner) rejects scaled collision meshes: use a unit-scale copy
+            if not rel.lower().endswith(".stl"):
+                raise ValueError(f"scaled collision mesh {fn}: only STL can be rescaled")
+            unit = (pkg, f"{rel[:-4]}_scaled_{'_'.join(f'{s:g}' for s in scale)}.stl")
+            rescaled[unit] = ((pkg, rel), scale)
+            m.set("filename", mesh_dst(*unit))
+            del m.attrib["scale"]
+            continue
         meshes.append((pkg, rel))
         m.set("filename", mesh_dst(pkg, rel))
     for link in root.findall("link"):
@@ -103,7 +115,22 @@ def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCamer
             ET.SubElement(j, "origin", xyz=_fmt(xyz), rpy=_fmt(rpy))
     if hasattr(ET, "indent"):   # Python >= 3.9
         ET.indent(tree, "  ")
-    return ET.tostring(root, encoding="unicode"), sorted(set(meshes))
+    return ET.tostring(root, encoding="unicode"), sorted(set(meshes)), rescaled
+
+
+def write_scaled_stl(src: str, dst: str, scale: Sequence[float]) -> None:
+    """Binary STL with every vertex multiplied by ``scale`` (normals kept; positive scales only)."""
+    with open(src, "rb") as f:
+        data = f.read()
+    n = int.from_bytes(data[80:84], "little")
+    if len(data) != 84 + 50 * n:
+        raise ValueError(f"{src}: not a binary STL")
+    if min(scale) <= 0:
+        raise ValueError(f"scale must be positive: {scale}")
+    rec = np.frombuffer(data[84:], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])).copy()
+    rec["v"] *= np.asarray(scale, np.float32)
+    with open(dst, "wb") as f:
+        f.write(data[:84] + rec.tobytes())
 
 
 def clean_srdf(src_srdf: str, link_names: Sequence[str]) -> str:

@@ -80,7 +80,7 @@ def main():
     with open(F.expand(cfg["wrist_camera_from"], REPO)) as f:
         wc = (yaml.safe_load(f) or {}).get("wrist_camera")
     spec = WristCameraSpec(**wc) if wc else None
-    urdf_text, meshes = F.build_urdf(src_urdf, layout, spec, float(cfg.get("slider", 0.0)), packages=list(mesh_roots),
+    urdf_text, meshes, rescaled = F.build_urdf(src_urdf, layout, spec, float(cfg.get("slider", 0.0)), packages=list(mesh_roots),
                                      link_colors=cfg.get("link_colors"))
     q_home = F.home_q(layout, cfg["home_tcp_root"])
     emb = F.embodiment_config(cfg, q_home)
@@ -100,7 +100,7 @@ def main():
         print(json.dumps({k: v for k, v in report.items() if k != "T_tcp_camera_sapien"}, indent=1))
         return
 
-    src = {m: os.path.join(F.expand(mesh_roots[m[0]], REPO), m[1]) for m in meshes}
+    src = {m: os.path.join(F.expand(mesh_roots[m[0]], REPO), m[1]) for m in meshes + [s for s, _ in rescaled.values()]}
     if not a.no_meshes:
         missing = [p for p in src.values() if not os.path.isfile(p)]
         if missing:
@@ -126,6 +126,10 @@ def main():
             dst = os.path.join(out, F.mesh_dst(*m))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src[m], dst)
+        for m, (s, scale) in rescaled.items():   # scaled collision STLs -> unit-scale copies (mplib)
+            dst = os.path.join(out, F.mesh_dst(*m))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            F.write_scaled_stl(src[s], dst, scale)
     with open(os.path.join(out, "build_report.json"), "w") as f:
         json.dump(report, f, indent=1)
 

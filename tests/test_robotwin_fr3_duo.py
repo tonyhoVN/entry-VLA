@@ -23,7 +23,7 @@ def layout():
 
 @pytest.fixture(scope="module")
 def built(layout, tmp_path_factory):
-    text, meshes = F.build_urdf(DEFAULT_URDF, layout, SPEC, slider=0.0)
+    text, meshes, _ = F.build_urdf(DEFAULT_URDF, layout, SPEC, slider=0.0)
     p = tmp_path_factory.mktemp("rt") / "fr3_duo.urdf"
     p.write_text(text)
     return text, meshes, parse_urdf_joints(str(p))
@@ -54,7 +54,7 @@ def test_urdf_rewrite(built):
 
 
 def test_slider_value_is_baked(layout):
-    text, _ = F.build_urdf(DEFAULT_URDF, layout, None, slider=0.1)
+    text, _, _ = F.build_urdf(DEFAULT_URDF, layout, None, slider=0.1)
     j = next(j for j in ET.fromstring(text).findall("joint") if j.get("name") == "base_slider_joint")
     np.testing.assert_allclose([float(v) for v in j.find("origin").get("xyz").split()], [0, 0.1, 0.08])
 
@@ -149,7 +149,7 @@ def test_soft_gripper_variant():
         np.testing.assert_allclose(T_hand_s, T_hand_b, atol=2e-3)
         np.testing.assert_allclose(soft.T_flange_tcp(a) @ F.T_tcp_camera_sapien(soft, a, SPEC),
                                    base.T_flange_tcp(a) @ F.T_tcp_camera_sapien(base, a, SPEC), atol=1e-9)
-    text, meshes = F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, SPEC, packages=list(cfg["mesh_roots"]) +
+    text, meshes, rescaled = F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, SPEC, packages=list(cfg["mesh_roots"]) +
                                 ["franka_description"], link_colors=cfg["link_colors"])
     r = ET.fromstring(text)
     assert {p for p, _ in meshes} == {"franka_description", "prismatic_fr3_duo_description"}
@@ -158,6 +158,11 @@ def test_soft_gripper_variant():
     assert len(fingers) == 4
     for l in fingers:
         assert l.find("visual/material/color").get("rgba").startswith("0.8 0.05 0.05")
+    for c in r.iter("collision"):        # mplib needs unit-scale collision meshes
+        for m in c.iter("mesh"):
+            assert m.get("scale") in (None, "1 1 1"), m.get("filename")
+    assert rescaled and all(src == ("prismatic_fr3_duo_description", "meshes/mount_gripper.stl")
+                            and scale == (0.001,) * 3 for src, scale in rescaled.values())
     with pytest.raises(ValueError):
         F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None)   # prismatic_fr3_duo_description not allowed
     emb = F.embodiment_config(cfg, q_soft)
@@ -180,3 +185,18 @@ def test_soft_gripper_head_camera_from_gui():
     xyz, rpy = camera_info_to_xyz_rpy(head)
     np.testing.assert_allclose(xyz, [-0.03, -0.45, 1.65])
     np.testing.assert_allclose(rpy, [0.0, 70.0, 90.0], atol=0.01)
+
+
+def test_write_scaled_stl(tmp_path):
+    n = 2
+    v = np.arange(n * 9, dtype=np.float32).reshape(n, 3, 3)
+    rec = np.zeros(n, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
+    rec["v"], rec["n"] = v, [0, 0, 1]
+    src, dst = tmp_path / "a.stl", tmp_path / "b.stl"
+    src.write_bytes(b"\0" * 80 + n.to_bytes(4, "little") + rec.tobytes())
+    F.write_scaled_stl(str(src), str(dst), (0.001, 0.001, 0.001))
+    out = np.frombuffer(dst.read_bytes()[84:], dtype=rec.dtype)
+    np.testing.assert_allclose(out["v"], v * 0.001, rtol=1e-6)
+    np.testing.assert_array_equal(out["n"], rec["n"])
+    with pytest.raises(ValueError):
+        F.write_scaled_stl(str(src), str(dst), (0.001, -0.001, 0.001))

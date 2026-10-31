@@ -40,7 +40,7 @@ FIELDS = (("x", -1.5, 1.5, 0.005), ("y", -1.5, 1.5, 0.005), ("z", 0.3, 2.5, 0.00
           ("roll", -180, 180, 0.5), ("pitch", -90, 90, 0.5), ("yaw", -180, 180, 0.5))
 
 
-def resolve(root, task, task_config):
+def resolve(root, task, task_config, seed_file=None):
     """Task config, head-camera entry, camera types and seeds, read the way collect_data.py does."""
     cfg_dir = os.path.join(root, "env_cfg", "task_config")
     with open(os.path.join(cfg_dir, f"{task_config}.yml")) as f:
@@ -57,8 +57,9 @@ def resolve(root, task, task_config):
         raise SystemExit(f"{emb[0]} has no head_camera in static_camera_list")
     with open(os.path.join(cfg_dir, "_camera_config.yml")) as f:
         cam_types = yaml.safe_load(f)
-    seed_file = os.path.join(args["save_path"], task_config, task,
+    seed_file_default = os.path.join(args["save_path"], task_config, task,
                              "".join(c if c.isalnum() or c == "_" else "_" for c in emb[0]).lower(), "seed.txt")
+    seed_file = seed_file or seed_file_default
     seeds = [int(s) for s in open(seed_file).read().split()] if os.path.isfile(seed_file) else []
     return {"head": head[0], "head_type": args["camera"]["head_camera_type"], "cam_types": cam_types,
             "seed_file": seed_file, "seeds": seeds, "embodiment": emb[0]}
@@ -277,6 +278,7 @@ def main():
     ap.add_argument("--task-config", default="demo_robodojo_fr3duo_soft", help="RoboTwin env_cfg/task_config name")
     ap.add_argument("--robotwin-root", default="ext/RoboTwin")
     ap.add_argument("--episode", type=int, default=0, help="initial scene: seed.txt[episode]")
+    ap.add_argument("--seed-file", default=None, help="scene seeds (default: the task config's seed.txt)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--out", default="runs/head_camera_gui")
@@ -284,7 +286,7 @@ def main():
     a = ap.parse_args()
     root = os.path.abspath(a.robotwin_root)
     a.out = os.path.abspath(a.out)
-    info = resolve(root, a.task, a.task_config)
+    info = resolve(root, a.task, a.task_config, a.seed_file and os.path.abspath(a.seed_file))
     if not info["seeds"]:
         raise SystemExit(f"no seeds in {info['seed_file']}: collect the task first")
     if not 0 <= a.episode < len(info["seeds"]):
