@@ -1,10 +1,11 @@
 # RoboTwin 2.0 embodiment "fr3-duo-soft": the fr3-duo (configs/robotwin/fr3_duo.yaml) with the user's soft-gripper
-# fingers and D405 wrist-camera mounts (prismatic_fr3_duo_description @ 4577268, xacro output copied unchanged to
+# fingers and D405 wrist-camera mounts (prismatic_fr3_duo_description @ 02566d8 + working-tree edits of 2026-10-31:
+# mount_gripper.stl pads, TCP 0.195; xacro output copied unchanged to
 # configs/robots/prismatic_fr3_duo_soft.urdf). Same arm chain, base, table placement and wrist-camera optics as fr3-duo.
 # Differences that matter for RoboTwin:
-#   * hand_tcp is 0.15 m below the hand (soft-pad centre; was 0.1034) and yawed +90 deg about the hand z axis.
-#   * gripper_bias (hand -> grasp point along the approach axis) = 0.08 + (0.15 - 0.1034): same grasp depth on the pads.
-#   * home TCP z is 0.0466 m lower, so the hand starts where fr3-duo's does (home_q keeps the hand top-down).
+#   * hand_tcp is 0.195 m below the hand (13 mm above the pad tips at 0.208; was 0.1034) and yawed +90 deg about z.
+#   * gripper_bias (hand -> grasp point along the approach axis) = 0.08 + (0.195 - 0.1034): grasps at the user's TCP.
+#   * home TCP z is 0.0916 m lower, so the hand starts where fr3-duo's does (home_q keeps the hand top-down).
 #   * cuRobo plans against the table: extra spheres cover the soft pads (finger links) and the camera mount (hand).
 #   * The soft-finger visuals have no material in the URDF: coloured red here (the real pads are red).
 #   * The pads are listed in fix_gripper_name so contact-based success checks see them.
@@ -19,11 +20,11 @@ panda_collision_spheres: ~/.cache/huggingface/hub/datasets--TianxingChen--RoboTw
 slider: 0.0
 robot_pose: [0.0, -0.475, 0.755, 0.7071068, 0.0, 0.0, 0.7071068]
 home_tcp_root:
-  left: [0.35, 0.25, 0.3364]
-  right: [0.35, -0.25, 0.3364]
+  left: [0.35, 0.25, 0.2914]
+  right: [0.35, -0.25, 0.2914]
 delta_matrix: [[0, 0, 1], [0, -1, 0], [1, 0, 0]]
 global_trans_matrix: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
-gripper_bias: 0.1266
+gripper_bias: 0.1716
 gripper_scale: [-0.01, 0.05]
 joint_stiffness: 1000
 joint_damping: 200
@@ -38,11 +39,12 @@ fix_gripper_name: [left_fr3_leftfinger_soft_finger, left_fr3_rightfinger_soft_fi
                    right_fr3_leftfinger_soft_finger, right_fr3_rightfinger_soft_finger]
 link_colors:
   _soft_finger: [0.8, 0.05, 0.05, 1.0]
-# cuRobo spheres in FR3 link frames. Soft pad (each finger frame, both fingers alike since each frame's +y points
-# outward): box x +-0.02, y 0..0.04, z 0.0265..0.15. Camera mount (hand frame): box x 0.015..0.133, y +-0.03,
-# z 0.0005..0.0645; D405 body centred at (0.117, 0.0115, 0.052).
+# cuRobo spheres in FR3 link frames. Soft pad (mount_gripper.stl in each finger frame, both fingers alike since each
+# frame's +y points outward): x +-0.019, y 0..0.041, z 0.0075..0.15. Camera mount (hand frame): box x 0.015..0.133,
+# y +-0.03, z 0.0005..0.0645; D405 body centred at (0.117, 0.0115, 0.052).
 extra_spheres:
   leftfinger: &pad
+    - {center: [0.0, 0.02, 0.022], radius: 0.02}
     - {center: [0.0, 0.02, 0.047], radius: 0.02}
     - {center: [0.0, 0.02, 0.075], radius: 0.02}
     - {center: [0.0, 0.02, 0.103], radius: 0.02}
@@ -57,6 +59,6 @@ wrist_camera_from: configs/scene/dual_rlbench.yaml   # user's calibrated tool0 -
 wrist_camera_type: D435i_fr3duo
 static_camera_list:
   - name: head_camera
-    position: [-0.032, -0.45, 1.35]
-    forward: [0, 0.6, -0.8]
-    left: [-1, 0, 0]
+    position: [-0.03, -0.45, 1.65]     # set in scripts/robotwin/head_camera_gui.py (2026-10-31): xyz as listed,
+    forward: [0.0, 0.342, -0.9397]     # roll/pitch/yaw (0, 70, 90) deg; fr3-duo: (-0.032, -0.45, 1.35), (0, 53.13, 90)
+    left: [-1.0, 0.0, 0.0]

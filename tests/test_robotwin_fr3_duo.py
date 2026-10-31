@@ -140,7 +140,7 @@ def test_soft_gripper_variant():
         cfg = yaml.safe_load(f)
     soft = DuoFrankaLayout.from_urdf(os.path.join(REPO, cfg["urdf"]), rail_xyz=(0.0, 0.0, 0.0))
     base = DuoFrankaLayout.from_urdf(DEFAULT_URDF, rail_xyz=(0.0, 0.0, 0.0))
-    np.testing.assert_allclose(soft.T_flange_tcp("left")[:3, 3], [0, 0, 0.15], atol=1e-9)
+    np.testing.assert_allclose(soft.T_flange_tcp("left")[:3, 3], [0, 0, 0.195], atol=1e-9)
     q_soft = F.home_q(soft, cfg["home_tcp_root"])
     q_base = F.home_q(base, {"left": [0.35, 0.25, 0.383], "right": [0.35, -0.25, 0.383]})
     for a in ("left", "right"):
@@ -161,12 +161,22 @@ def test_soft_gripper_variant():
     with pytest.raises(ValueError):
         F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None)   # prismatic_fr3_duo_description not allowed
     emb = F.embodiment_config(cfg, q_soft)
-    assert abs(emb["gripper_bias"] - (0.08 + 0.15 - 0.1034)) < 1e-9
+    assert abs(emb["gripper_bias"] - (0.08 + 0.195 - 0.1034)) < 1e-9
     assert {l.get("name") for l in fingers} == set(emb["fix_gripper_name"])
     assert "fix_gripper_name" not in F.embodiment_config(dict(cfg, fix_gripper_name=None), q_soft)
     sph = F.collision_spheres({"collision_spheres": {"panda_hand": [], "panda_leftfinger": [],
                                                      "panda_rightfinger": []}}, "left", cfg["extra_spheres"])
     sph = sph["collision_spheres"]
-    assert len(sph["left_fr3_leftfinger"]) == len(sph["left_fr3_rightfinger"]) == 4 and len(sph["left_fr3_hand"]) == 3
+    assert len(sph["left_fr3_leftfinger"]) == len(sph["left_fr3_rightfinger"]) == 5 and len(sph["left_fr3_hand"]) == 3
     tip = max(s["center"][2] + s["radius"] for s in sph["left_fr3_leftfinger"])
     assert 0.0584 + tip >= 0.0584 + 0.1499 - 1e-9   # spheres reach the pad tip (0.208 m below the hand)
+
+
+def test_soft_gripper_head_camera_from_gui():
+    """fr3-duo-soft head camera = the pose saved with scripts/robotwin/head_camera_gui.py: xyz, rpy (0, 70, 90) deg."""
+    from entry_vla.sim.robotwin.camera_pose import camera_info_to_xyz_rpy
+    with open(os.path.join(REPO, "configs/robotwin/fr3_duo_soft.yaml")) as f:
+        head = yaml.safe_load(f)["static_camera_list"][0]
+    xyz, rpy = camera_info_to_xyz_rpy(head)
+    np.testing.assert_allclose(xyz, [-0.03, -0.45, 1.65])
+    np.testing.assert_allclose(rpy, [0.0, 70.0, 90.0], atol=0.01)

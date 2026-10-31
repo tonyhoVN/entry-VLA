@@ -520,7 +520,7 @@
   <!-- Define the hand_tcp frame -->
   <link name="left_fr3_hand_tcp"/>
   <joint name="left_fr3_hand_tcp_joint" type="fixed">
-    <origin rpy="0 0 1.5707963267948966" xyz="0 0 0.15"/>
+    <origin rpy="0 0 1.5707963267948966" xyz="0 0 0.195"/>
     <parent link="left_fr3_hand"/>
     <child link="left_fr3_hand_tcp"/>
   </joint>
@@ -1089,7 +1089,7 @@
   <!-- Define the hand_tcp frame -->
   <link name="right_fr3_hand_tcp"/>
   <joint name="right_fr3_hand_tcp_joint" type="fixed">
-    <origin rpy="0 0 1.5707963267948966" xyz="0 0 0.15"/>
+    <origin rpy="0 0 1.5707963267948966" xyz="0 0 0.195"/>
     <parent link="right_fr3_hand"/>
     <child link="right_fr3_hand_tcp"/>
   </joint>
@@ -1206,7 +1206,7 @@
       </material>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="-0.0739 0 0.0245"/>
+      <origin rpy="0 0 3.14150" xyz="-0.0739 0 0.0245"/>
       <geometry>
         <box size="0.1178 0.060 0.0641"/>
       </geometry>
@@ -1220,7 +1220,7 @@
   <joint name="left_camera_mount_joint" type="fixed">
     <parent link="left_fr3_hand"/>
     <child link="left_camera_mount"/>
-    <origin rpy="0 0 3.14159" xyz="0 0 0.008"/>
+    <origin rpy="0 0 3.141592653589793" xyz="0 0 0.008"/>
   </joint>
   <link name="left_d405">
     <visual>
@@ -1259,7 +1259,7 @@
       </material>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="-0.0739 0 0.0245"/>
+      <origin rpy="0 0 3.14150" xyz="-0.0739 0 0.0245"/>
       <geometry>
         <box size="0.1178 0.060 0.0641"/>
       </geometry>
@@ -1273,7 +1273,7 @@
   <joint name="right_camera_mount_joint" type="fixed">
     <parent link="right_fr3_hand"/>
     <child link="right_camera_mount"/>
-    <origin rpy="0 0 3.14159" xyz="0 0 0.008"/>
+    <origin rpy="0 0 3.141592653589793" xyz="0 0 0.008"/>
   </joint>
   <link name="right_d405">
     <visual>
@@ -1306,14 +1306,17 @@
     <visual>
       <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <mesh filename="package://prismatic_fr3_duo_description/meshes/soft_gripper_finger.stl" scale="0.001 0.001 0.001"/>
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="0 0.02 0.0882134"/>
+      <!-- <origin xyz="0 0.02 0.0882134" rpy="0 0 0"/> -->
+      <!-- <geometry> -->
+      <!-- <box size="0.040 0.04 .1234"/> -->
+      <!-- </geometry> -->
+      <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <box size="0.040 0.04 .1234"/>
-        <!--<cylinder length="0.04" radius="0.02"/> -->
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </collision>
     <inertial>
@@ -1335,14 +1338,17 @@
     <visual>
       <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <mesh filename="package://prismatic_fr3_duo_description/meshes/soft_gripper_finger.stl" scale="0.001 0.001 0.001"/>
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="0 0.02 0.0882134"/>
+      <!-- <origin xyz="0 0.02 0.0882134" rpy="0 0 0"/> -->
+      <!-- <geometry> -->
+      <!-- <box size="0.040 0.04 .1234"/> -->
+      <!-- </geometry> -->
+      <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <box size="0.040 0.04 .1234"/>
-        <!--<cylinder length="0.04" radius="0.02"/> -->
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </collision>
     <inertial>
@@ -1364,14 +1370,17 @@
     <visual>
       <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <mesh filename="package://prismatic_fr3_duo_description/meshes/soft_gripper_finger.stl" scale="0.001 0.001 0.001"/>
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="0 0.02 0.0882134"/>
+      <!-- <origin xyz="0 0.02 0.0882134" rpy="0 0 0"/> -->
+      <!-- <geometry> -->
+      <!-- <box size="0.040 0.04 .1234"/> -->
+      <!-- </geometry> -->
+      <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <box size="0.040 0.04 .1234"/>
-        <!--<cylinder length="0.04" radius="0.02"/> -->
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </collision>
     <inertial>
@@ -1393,14 +1402,17 @@
     <visual>
       <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <mesh filename="package://prismatic_fr3_duo_description/meshes/soft_gripper_finger.stl" scale="0.001 0.001 0.001"/>
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </visual>
     <collision>
-      <origin rpy="0 0 0" xyz="0 0.02 0.0882134"/>
+      <!-- <origin xyz="0 0.02 0.0882134" rpy="0 0 0"/> -->
+      <!-- <geometry> -->
+      <!-- <box size="0.040 0.04 .1234"/> -->
+      <!-- </geometry> -->
+      <origin rpy="3.1420 0 1.5708" xyz="0.0129 0 0.0265134"/>
       <geometry>
-        <box size="0.040 0.04 .1234"/>
-        <!--<cylinder length="0.04" radius="0.02"/> -->
+        <mesh filename="package://prismatic_fr3_duo_description/meshes/mount_gripper.stl" scale="0.001 0.001 0.001"/>
       </geometry>
     </collision>
     <inertial>
