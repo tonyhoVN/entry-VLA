@@ -415,6 +415,77 @@ def test_dataset_entry_matches_by_arm_kind_and_order(tmp_path):
         pred.instructions(g.by_id["S1"])
 
 
+def test_pre_contact_stop_is_the_stop_before_the_approach():
+    """Scripted demo: move, stop above the object, descend, stop, close. A place adds a lift stop and a hold."""
+    from entry_vla.deploy.dataset_entry import library_entries, pre_contact_stop
+
+    def seg(a, b, n):
+        return np.linspace(a, b, n, endpoint=False)
+    z = np.r_[seg(1.0, 0.8, 20), [0.8] * 6, seg(0.8, 0.7, 10), [0.7] * 10,                 # 0-45: pick
+              seg(0.7, 0.85, 10), [0.85] * 5, seg(0.85, 0.82, 10), [0.82] * 5,             # 46-75: lift, carry to stop
+              seg(0.82, 0.78, 5), [0.78] * 15]                                              # 76-95: lower, open
+    pos = np.c_[np.zeros_like(z), np.zeros_like(z), z]
+    grip = np.r_[np.ones(40), np.zeros(44), np.ones(len(z) - 84)]     # close at 40, open at 84 (after a stop)
+    pick = {"phases": [{"executor": "motion_planner", "start_frame": 0, "end_frame": 19},
+                       {"executor": "vla", "start_frame": 20, "end_frame": 45}]}
+    place = {"phases": [{"executor": "motion_planner", "start_frame": 46, "end_frame": 60},
+                        {"executor": "vla", "start_frame": 61, "end_frame": 95}]}
+    assert pre_contact_stop(pos, grip, pick) == 26                     # last frame of the stop at z = 0.8
+    assert pre_contact_stop(pos, grip, place) == 76                    # the stop at 0.82, not the lift stop at 0.85
+    lib = {"skills": [{"id": "S1", "skill": "pick_up", "arm": "left", **pick},
+                      {"id": "S2", "skill": "place", "arm": "left", **place},
+                      {"id": "S3", "skill": "place", "arm": "left",    # no gripper change: falls back
+                       "phases": [{"executor": "vla", "start_frame": 50, "end_frame": 60}]}]}
+    tcp = np.c_[pos, np.tile([1.0, 0, 0, 0], (len(z), 1))]
+    E = library_entries(lib, {"left": tcp}, {"left": grip}, "pre_contact_stop")["left"]
+    assert [(e["id"], e["frame"], e["frame_rule"], e["vla_frame"]) for e in E] == [
+        ("S1", 26, "pre_contact_stop", 20), ("S3", 50, "first_vla_frame:fallback", 50), ("S2", 76, "pre_contact_stop", 61)]
+    with pytest.raises(ValueError, match="gripper command"):
+        library_entries(lib, {"left": tcp}, None, "pre_contact_stop")
+
+
+def test_annotated_video_labels_skill_phase_and_entry(tmp_path):
+    import importlib.util
+    import os
+    cv2 = pytest.importorskip("cv2")
+    spec = importlib.util.spec_from_file_location(
+        "annotate_deploy_video", os.path.join(os.path.dirname(__file__), "..", "scripts", "deploy",
+                                              "annotate_deploy_video.py"))
+    av = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(av)
+    T = np.eye(4)
+    T[:3, 3] = [0, 0, 1.0]
+    rec = {"skills": [{"id": "S1", "skill": "pick_up", "object": "shoe", "arms": ["left"], "library_skill": "L1",
+                       "motion": {"entry": {"T_WE": {"left": T.tolist()},
+                                            "info": {"library_skill": {"left": {"id": "S1", "frame": 29}}}}},
+                       "stages": [{"stage": "entry", "step": 0}, {"stage": "transit", "step": 0},
+                                  {"stage": "settle", "step": 0}, {"stage": "flush", "step": 3},
+                                  {"stage": "vla", "step": 4}, {"stage": "done", "step": 6}]}],
+           "retract_waits": [{"node": "S2", "for_arms": ["left"], "from_step": 0, "to_step": 5}],
+           "parks": [{"arm": "left", "start_step": 6, "end_step": 7}]}
+    rec["skills"].append({"id": "S2", "skill": "place", "object": "shoe", "arms": ["right"], "stages": []})
+    got = [(av.arm_status(rec, "left", k)["phase"], av.arm_status(rec, "left", k)["stage"]) for k in range(1, 9)]
+    assert got == [("MOTION", "transit"), ("MOTION", "settle"), ("MOTION", "settle"), ("MOTION", "flush"),
+                   ("MANIPULATION", "vla"), ("MANIPULATION", "vla"), ("PARK", "lift + home"), ("IDLE", "")]
+    assert av.arm_status(rec, "right", 2)["phase"] == "WAIT"
+    assert "entry=demo S1 f29" in av.skill_text(rec["skills"][0], "left")
+    cams = ["head", "wl", "wr"]
+    K = np.array([[100.0, 0, 160], [0, 100.0, 120], [0, 0, 1]])
+    n = 4
+    w = cv2.VideoWriter(str(tmp_path / "ep.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 10, (960, 240))
+    for _ in range(n):
+        w.write(np.full((240, 960, 3), 40, np.uint8))
+    w.release()
+    np.savez(tmp_path / "ep_cams.npz", cameras=np.array(cams), step=np.arange(n),
+             **{f"K/{c}": np.tile(K, (n, 1, 1)) for c in cams}, **{f"T_WC/{c}": np.tile(np.eye(4), (n, 1, 1)) for c in cams})
+    assert av.annotate(rec, str(tmp_path / "ep.mp4"), str(tmp_path / "ep_cams.npz"), str(tmp_path / "out.mp4")) == n
+    cap = cv2.VideoCapture(str(tmp_path / "out.mp4"))
+    ok, img = cap.read()
+    assert ok and img.shape == (240 + av.HEADER, 960, 3)
+    ok, img = cap.read()                                                 # frame 1: transit, entry drawn at the centre
+    assert ok and img[av.HEADER + 120, 160].max() > 120
+
+
 def test_pi05_skill_state_layout_matches_the_export():
     import importlib.util
     import os

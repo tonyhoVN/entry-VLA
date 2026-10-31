@@ -75,6 +75,8 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     libraries: data/entry_process/skill_library
     tag: qwen38_skill_v1
     states: data/entry_process/robotwin_states
+    frame_rule: pre_contact_stop   # pre_contact_stop: where the demo arm stops before it picks up or places;
+                                   # first_vla_frame: first frame of the demo skill's VLA phase (pi0.5 export entry)
   vla_instruction: scene_library   # scene_library: per arm, the command of the demo skill that gives the entry (it
                                    # names this scene's objects; same LABELLED ORACLE demo); plan: the graph's command
   backend:                    # sim/robotwin/deploy_backend.py
@@ -89,4 +91,5 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     checkpoint: runs/pi05/checkpoints/pi05_robotwin_skill_wristhead/skill_wristhead_lora/9999
     gripper_threshold: 0.5    # commanded closedness above this closes the gripper (trained on binary targets)
     timeout_s: 120
-  video: true                 # head | left wrist | right wrist mosaic per control step (episode_<k>.mp4)
+  video: true                 # head | left wrist | right wrist mosaic per control step (episode_<k>.mp4) and a copy
+                              # with skill / phase / entry-pose overlays (episode_<k>_annotated.mp4)

@@ -225,10 +225,27 @@ and their poses are those of demo episode k.
 | Part | What is used | File |
 |---|---|---|
 | Simulator | RoboTwin task env built by RoboTwin's `collect_data.py` with the demo config (`demo_robodojo_fr3duo`) | `src/entry_vla/sim/robotwin/deploy_backend.py` |
-| Entry pose | **Labelled oracle, temporary.** The matching skill's TCP at its first VLA frame in the demo of the same scene (the pose the VLA's training data starts from). Stand-in until the entry model is trained. | `src/entry_vla/deploy/dataset_entry.py` |
+| Entry pose | **Labelled oracle, temporary.** The matching skill's TCP in the demo of the same scene, at the frame where the demo arm **stops before it picks up or places** (`robotwin.entry.frame_rule: pre_contact_stop`, see below). Stand-in until the entry model is trained. | `src/entry_vla/deploy/dataset_entry.py` |
 | Transit | RoboTwin's cuRobo planner (the demos' planner). Its collision world is the table only, and each arm ignores the other. | `deploy_backend.py` (`RoboTwinCuroboPlanner`) |
 | VLA | pi0.5 one-arm skill policy, LoRA. Inputs: the arm's wrist RGB, the head RGB, the TCP in the entry frame and the prompt "left arm: ...". Output: 16 targets 0.06 s apart; 8 are executed per query. | `src/entry_vla/deploy/pi05_skill_client.py`, `scripts/pi05/pi05_policy_server.py` |
 | Termination | Video monitor (Qwen3.8-27B): head camera plus the skill arm's wrist camera | `src/entry_vla/deploy/monitor.py` |
+
+**Which demo frame gives the entry.** The scripted demos move above the object, stop, approach, stop again and then
+close (pick) or open (place) the gripper. The entry is the first of these two stops: the pose above the object (pick)
+or above the box (place), where the robot would hand over to the VLA. A stop is a run of at least 2 frames with TCP
+speed below 1.5 mm per frame (0.025 m/s), searched from the start of the skill's last motion-planner phase up to the
+first change of the gripper command. In demo 0 of place_dual_shoes this gives frame 29 for both picks, 119 for the
+left place and 194 for the right place. The older rule (`first_vla_frame`: the first frame of the demo skill's VLA
+phase, as in the pi0.5 skill export) gives 30, 30, 99 and 170. For both picks the two rules give the same pose. For
+the places, frames 99 and 170 are in the middle of the carry, with the arm moving at about 24 mm per frame. A skill
+with no such stop falls back to the first VLA frame and is marked `first_vla_frame:fallback` in the record.
+
+**Annotated video.** For every episode, `episode_<k>_annotated.mp4` (written by
+`scripts/deploy/annotate_deploy_video.py` from `episode_<k>.json`, the mosaic `episode_<k>.mp4` and the per-frame
+camera poses in `episode_<k>_cams.npz`) has a header line per arm: the phase (MOTION, MANIPULATION, WAIT, PARK or
+IDLE), the stage (entry, transit, settle, flush, vla), the skill with its library id and the demo frame of its entry.
+On every view, the entry pose of each arm's current skill is drawn as a TCP frame (x red, y green, z blue, 6 cm long):
+thick during the motion phase, thin during manipulation.
 
 **Matching a plan skill to the demo.** For each arm, the k-th skill of a kind (grasp, place, ...) in the plan takes
 the k-th skill of that kind in the demo. Kinds are used rather than names because curation sometimes names the same

@@ -2,8 +2,9 @@
 """Execute a deployment task graph (compose_and_execute.py plan) in RoboTwin 2.0 with the fr3-duo, one episode per
 demo scene, and write one record per episode.
 
-Per skill, two phases. Motion: entry pose = LABELLED ORACLE dataset entry (the matching skill's first VLA frame in the
-demo of the same scene, deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit from wherever the arm is; the
+Per skill, two phases. Motion: entry pose = LABELLED ORACLE dataset entry (the matching skill's TCP in the demo of the
+same scene at the frame robotwin.entry.frame_rule picks: by default where the demo arm stops before it picks up or
+places; deploy/dataset_entry.py) -> RoboTwin's cuRobo plans the transit from wherever the arm is; the
 gripper keeps its last VLA command. Manipulation: the pi0.5 one-arm skill policy (wrist + head RGB, entry frame; served
 by scripts/pi05/pi05_policy_server.py) runs on "<arm> arm: <VLA instruction>" (robotwin.vla_instruction=scene_library:
 the command of the same demo skill, which names this scene's objects; plan: the graph's command) -> the video
@@ -22,7 +23,8 @@ robotwin env from the entry-VLA root:
   ... --dry-run     # config, graph and the dataset entry of every node in every episode; no simulator, no servers
   ... --episodes 0 execution.vla_open_loop_steps=100 execution.continue_on_failure=true   # open loop, no monitor
 Outputs in --out: episode_<k>.json (scheduler record + seed + labels), episode_<k>.mp4 (head | left wrist | right
-wrist per control step; transit steps last longer than VLA steps), summary.json. Summarise with
+wrist per control step; transit steps last longer than VLA steps), episode_<k>_cams.npz (per frame: step, camera K
+and T_WC), episode_<k>_annotated.mp4 (skill, phase and entry pose overlays; annotate_deploy_video.py), summary.json. Summarise with
 scripts/deploy/summarize_deploy.py.
 """
 
@@ -35,13 +37,16 @@ import sys
 import time
 import traceback
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
 sys.path.insert(0, HERE)
 from entry_vla.deploy import task_graph as tg  # noqa: E402
-from entry_vla.deploy.dataset_entry import DatasetEntryPredictor, match_node  # noqa: E402
+from entry_vla.deploy.dataset_entry import FRAME_RULES, DatasetEntryPredictor, match_node  # noqa: E402
 from entry_vla.utils.config import load_config  # noqa: E402
+from annotate_deploy_video import annotate as annotate_video  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(REPO, "configs", "deploy.yaml")
 LABELS = ["RoboTwin 2.0 sim, fr3-duo, RGB only", "entry: LABELLED ORACLE dataset entry from the demo of the same scene",
@@ -57,6 +62,9 @@ def labels(cfg):
         out[out.index("termination: video monitor (VLM)")] = (
             f"termination: OPEN LOOP, {ex['vla_open_loop_steps']} VLA control steps per skill, no monitor, skill "
             "outcomes unjudged" + ("; plan runs to its end" if ex.get("continue_on_failure") else ""))
+    rule = cfg["robotwin"]["entry"].get("frame_rule", "first_vla_frame")
+    out.append("entry frame: " + ("where the demo arm stops before it picks up or places (pre_contact_stop)"
+                                  if rule == "pre_contact_stop" else "first VLA frame of the demo skill"))
     if cfg["robotwin"].get("vla_instruction", "plan") == "scene_library":
         out.append("VLA instruction: per arm, the command of the demo skill that gives the entry (same LABELLED ORACLE "
                    "demo of this scene)")
@@ -92,6 +100,8 @@ def check(cfg, eps):
         errs.append("robotwin.backend.steps_per_action in [1, 100]")
     if not (1 <= ex["n_action_steps"] <= 64 and 1 <= ex["max_total_steps"] <= 5000):
         errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
+    if rt["entry"].get("frame_rule", "first_vla_frame") not in FRAME_RULES:
+        errs.append(f"robotwin.entry.frame_rule in {FRAME_RULES}")
     if rt.get("vla_instruction", "plan") not in ("plan", "scene_library"):
         errs.append("robotwin.vla_instruction: plan or scene_library")
     if not 0 <= ex.get("vla_open_loop_steps", 0) <= 1000:
@@ -112,16 +122,33 @@ def scene_graph(graph, entry, mode):
     return g
 
 
-def video_sink(path, fps, cams):
-    import cv2
-    w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320 * len(cams), 240))
+class VideoSink:
+    """Mosaic video (one frame per observation) plus, per frame, the control step and each camera's K (scaled to the
+    320 x 240 tile) and T_WC, saved to ``<video>_cams.npz`` on release for annotate_deploy_video.py."""
 
-    def sink(obs):
-        tiles = [cv2.resize(obs.cameras[c].rgb, (320, 240), interpolation=cv2.INTER_AREA) for c in cams]
+    def __init__(self, path, fps, cams):
+        import cv2
+        self.cv2, self.path, self.cams = cv2, path, cams
+        self.w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320 * len(cams), 240))
+        self.meta = {"step": [], **{f"K/{c}": [] for c in cams}, **{f"T_WC/{c}": [] for c in cams}}
+
+    def __call__(self, obs):
+        cv2 = self.cv2
+        tiles = [cv2.resize(obs.cameras[c].rgb, (320, 240), interpolation=cv2.INTER_AREA) for c in self.cams]
         img = cv2.cvtColor(cv2.hconcat(tiles), cv2.COLOR_RGB2BGR)
         cv2.putText(img, f"step {obs.step}  t={obs.time:.2f}s", (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        w.write(img)
-    return sink, w
+        self.w.write(img)
+        self.meta["step"].append(obs.step)
+        for c in self.cams:
+            cam = obs.cameras[c]
+            S = np.diag([320.0 / cam.width, 240.0 / cam.height, 1.0])
+            self.meta[f"K/{c}"].append(S @ cam.K)
+            self.meta[f"T_WC/{c}"].append(cam.T_WC)
+
+    def release(self):
+        self.w.release()
+        np.savez(os.path.splitext(self.path)[0] + "_cams.npz", cameras=np.array(self.cams),
+                 **{k: np.asarray(v) for k, v in self.meta.items()})
 
 
 def deploy(env, args, a, cfg, graphs, eps, entries):
@@ -159,7 +186,7 @@ def deploy(env, args, a, cfg, graphs, eps, entries):
         policy.log.clear()
         try:
             if rt["video"]:
-                backend.frame_sink, writer = video_sink(os.path.join(a.out, f"episode_{ep}.mp4"), fps, cams)
+                backend.frame_sink = writer = VideoSink(os.path.join(a.out, f"episode_{ep}.mp4"), fps, cams)
             obs = backend.reset(seed=seeds[ep], episode=ep)
             out = Scheduler(graphs[ep], entries[ep], planner, policy, make_monitor, ex).run(backend, obs)
         except Exception:
@@ -174,6 +201,14 @@ def deploy(env, args, a, cfg, graphs, eps, entries):
                     "policy_checkpoint": pol["checkpoint"], "policy_queries": list(policy.log)})
         with open(os.path.join(a.out, f"episode_{ep}.json"), "w") as fh:
             json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+        if writer is not None:
+            try:
+                with open(os.path.join(a.out, f"episode_{ep}.json")) as fh:
+                    n = annotate_video(json.load(fh), writer.path, os.path.splitext(writer.path)[0] + "_cams.npz",
+                                       os.path.join(a.out, f"episode_{ep}_annotated.mp4"))
+                print(f"annotated video: {n} frames", flush=True)
+            except Exception:
+                print(traceback.format_exc(), flush=True)
         row = {"episode": ep, "seed": seeds[ep], "task_success": out.get("task_success_predicate", {}).get("value"),
                "all_skills_succeeded": out.get("all_skills_succeeded"), "terminated_by": out.get("terminated_by"),
                "skills": {r["id"]: r.get("terminated_by") for r in out.get("skills", [])},
@@ -208,7 +243,7 @@ def main():
     entries, graphs = {}, {}
     for ep in eps:
         lib, states = entry_paths(rt, ep)
-        entries[ep] = DatasetEntryPredictor(graph, lib, states)
+        entries[ep] = DatasetEntryPredictor(graph, lib, states, rt["entry"].get("frame_rule", "first_vla_frame"))
         m = {n["id"]: {arm: (lambda e: e and f"{e['id']} {e['skill']} f{e['frame']}")(
             match_node(graph, n, arm, entries[ep].entries)) for arm in n["arms"]} for n in graph.nodes}
         print(f"episode {ep}: {m}")

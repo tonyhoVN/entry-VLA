@@ -755,6 +755,28 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
       nor the held shoe. The VLA place then started with an empty gripper and the shoe ended on the table ~0.4 m away.
     - Right place: the shoe was released into the box and rests tilted against the box wall.
 
+## Deployment: entry at the demo's pre-contact stop, annotated video (2026-10-31)
+- `dataset_entry.pre_contact_stop` and `robotwin.entry.frame_rule: pre_contact_stop` (default): the entry is the demo
+  TCP at the stop before the arm picks up or places (the first of the last two stops before the gripper command
+  changes). The record keeps `frame_rule` and `vla_frame`. place_dual_shoes demo 0: frames 29 / 29 / 119 / 194 (old
+  rule 30 / 30 / 99 / 170; the old place frames were mid-carry). Checked on demos 0, 5 and 12: picks give the stop
+  above the shoe, places the stop above the box.
+- `scripts/deploy/annotate_deploy_video.py`; the runner writes `episode_<k>_cams.npz` (per-frame step, K, T_WC) and
+  `episode_<k>_annotated.mp4` (per-arm phase / stage / skill header, entry pose drawn on all views).
+- Tests: `tests/test_deploy.py` 21 (frame rule on a synthetic scripted trajectory; annotator stage mapping and render);
+  full suite 265 passed / 16 skipped.
+- **Run (server GPU 1, servers stopped after)**, same plan (`runs/deploy/place_dual_shoes_lib/`), episode 0, seed 1,
+  open loop with 100 VLA steps, LABELLED ORACLE entry: `runs/deploy/place_dual_shoes_lib_stopentry/`. **Task success:
+  no.** Diagnostics only:
+  - Both picks lifted their shoe by about 6 cm.
+  - Arrival errors at the entry poses were 0.3 to 0.5 cm.
+  - Both shoes were lost in the transit to the place entry:
+    - The left shoe dropped back onto the table near its start during transit 105-106. The left place then ran with
+      an empty gripper.
+    - The right shoe was thrown off the table during transit 211-212, after the shared-box wait.
+  - So the new place entry did not fix the carry. The hold during the cuRobo carry, a whole path in one control step,
+    is the failure point in both runs.
+
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
   (head | skill-arm wrist, prompt, label, gripper state/command); one mp4 per segment + one per demo episode. Read-only.
