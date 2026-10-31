@@ -754,3 +754,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
       commanded closed. The frames show the held shoe at the box rim; cuRobo's collision world has neither the box
       nor the held shoe. The VLA place then started with an empty gripper and the shoe ended on the table ~0.4 m away.
     - Right place: the shoe was released into the box and rests tilted against the box wall.
+
+## Skill training-set videos (2026-10-31)
+- `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
+  (head | skill-arm wrist, prompt, label, gripper state/command); one mp4 per segment + one per demo episode. Read-only.
+- Run for place_dual_shoes episodes 0-2 (server + local `runs/visualization/pi05_skill_dataset/place_dual_shoes/`).
+  Finding: episode 2 has only the right arm's pick_up + insert (both needs_review): the instruction names one shoe
+  ("both the red shoe"), so the Stage 0 plan left out the left arm's shoe and its skills are missing from training.
