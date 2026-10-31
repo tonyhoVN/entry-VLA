@@ -761,3 +761,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Run for place_dual_shoes episodes 0-2 (server + local `runs/visualization/pi05_skill_dataset/place_dual_shoes/`).
   Finding: episode 2 has only the right arm's pick_up + insert (both needs_review): the instruction names one shoe
   ("both the red shoe"), so the Stage 0 plan left out the left arm's shoe and its skills are missing from training.
+
+## Head-camera extrinsics GUI, RoboTwin (2026-10-31)
+- `scripts/robotwin/head_camera_gui.py`: browser page served from the robotwin env. Left: RoboTwin's own head-camera render of a task scene (default place_dual_shoes, `demo_robodojo_fr3duo_soft`, scene = `seed.txt[k]`, initial state, no motion). Right: x/y/z (m, world) and roll/pitch/yaw (deg) sliders, episode, camera type, Reset, Save (YAML + PNG in `runs/head_camera_gui/`). It shows the `static_camera_list` entry to paste into `configs/robotwin/<emb>.yaml` and T_WC in OpenCV axes.
+- Convention (`src/entry_vla/sim/robotwin/camera_pose.py`): camera x forward, y left, z up (RoboTwin's forward/left); R = Rz(yaw) Ry(pitch) Rx(roll); pitch > 0 looks down. Current head camera = xyz (-0.032, -0.45, 1.35), rpy (0, 53.13, 90).
+- Checked on the server: dry run; one scene setup (15 s) and two renders (D435 320×240 matches the dataset view; 0.04–0.4 s per render). Tests: `tests/test_robotwin_camera_pose.py` (3 passed, offline).
+- Run: `CUDA_VISIBLE_DEVICES=1 ~/miniconda3/envs/robotwin/bin/python scripts/robotwin/head_camera_gui.py --port 8765` (tmux window `head_cam_gui`), then locally `ssh -N -L 8765:localhost:8765 hierlab@10.153.9.189` and open http://localhost:8765.
