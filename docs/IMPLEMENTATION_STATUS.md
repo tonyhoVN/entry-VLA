@@ -300,7 +300,19 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Differences from the DeFM run above: fresh from pi05_base (not warm-started), one cosine over 16k steps (batch 32). RGB lora_split/15999 was 10k + a resume to 16k, so the schedules are not identical.
 - Training: LeRobot delta_timestamps on "state" (pi05_rlbench.install_state_history; openpi checkout unmodified). Serving: pi05_policy_server stacks the request's "tcp_history" (rollout --send-tcp-history / PI05_HIST=1: the measured TCP after each executed waypoint since the handoff, history reset at the handoff). Rollout history is per executed waypoint, not wall-clock 30 Hz.
 - Checks: 8 tests in tests/test_pi05_depth.py pass (CPU); on the real dataset the history equals parquet rows t-9..t with entry padding; --dry-run OK. Rollouts not run.
-- Server: logs/hist10_train.sh (tmux window hist10) -> runs/pi05_lora/checkpoints/pi05_rlbench_manip_hist10/lora_split_defm_hist10; own norm stats (100-D state). Evaluation pending (not requested yet).
+- Server: logs/hist10_train.sh (tmux window hist10) -> runs/pi05_lora/checkpoints/pi05_rlbench_manip_hist10/lora_split_defm_hist10; own norm stats (100-D state). Training finished (16k, 4.1 s/step).
+- Validation at step 10000 (user request; servers on GPU 0; exact entry, 1000 sim steps, 147 paired scenes; logs/hist10_eval10k.sh):
+
+  | Model | Success | Seen | Unseen |
+  |---|---|---|---|
+  | RGB lora_split/10000 | 86/147 (59%) | 45/75 | 41/72 |
+  | DeFM @16k | 83/147 (56%) | 45/75 | 38/72 |
+  | DeFM + 10-state history @10k | 61/147 (41%) | 33/75 | 28/72 |
+
+  - Paired vs RGB@10k: 2 history-only, 27 RGB-only (exact McNemar p < 0.001); vs DeFM@16k: 2 vs 24 (p < 0.001).
+  - Largest losses: open_box 4/10 (RGB 10/10), press_switch 4/10 (8/10), open_microwave 1/10 (RGB 4, DeFM 7).
+  - Failures end at the 1000-query cap twice as often as RGB (40 vs 18) with about twice the IK failures: the arm stalls. Hypothesis (unverified): with a stationary history the policy keeps predicting no motion (copycat / causal confusion). The 16k checkpoint is not evaluated.
+  - Output: runs/steps1000_defmhist10k_{seen,unseen}, runs/defmhist10k_vs_rgb10k_defm16k_{seen,unseen}.
 
 ## RoboDojo (read-only look, 2026-10-21)
 - RoboDojo @ f57e163 (shallow clone in git-ignored ext/RoboDojo): Isaac Sim benchmark, eval-only (task rewards/scores,
