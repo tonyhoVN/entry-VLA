@@ -805,6 +805,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     box collision is unlikely.
   - Next fix (not done): a straight vertical lift before a carry when the gripper is closed, as in the demo's carry
     phase, and/or more pick VLA steps, so that the policy's own lift runs.
+- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla50/`: same setup with **50** VLA steps. **Task success: no.**
+  - Both grasps held through the pick. The left shoe rose 1.8 cm and the right shoe was not lifted, so the policy's
+    lift is still short at 50 steps.
+  - The left shoe slipped 15-19 steps into the carry, at a low speed (0.08-0.14 m/s). The TCP had risen only 1-2 cm
+    and turned 0.14-0.25 rad. The shoe fell back to the table at its start position.
+  - The right shoe held for 32 steps (2.1 cm up, 0.9 rad turned) and slipped when cuRobo sped up to 0.31 m/s at
+    step 376.
+  - Both places ran empty. More VLA steps alone do not fix the carry; the vertical lift before the carry is still
+    the open fix.
 
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
