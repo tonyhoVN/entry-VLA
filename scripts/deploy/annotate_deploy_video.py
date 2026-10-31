@@ -11,9 +11,8 @@ its entry) and the phase and stage it is in: MOTION (entry / transit / settle / 
 (retract-wait rule), PARK, IDLE. On every tile, the entry pose of each arm's current skill is drawn as a TCP frame
 (x red, y green, z blue, 6 cm), solid during the motion phase, thin during manipulation.
 
-Frame k shows the state after control step k-1, so it is labelled with the stage that commanded step k-1. A stage that
-begins in after_step(k) is recorded with step k and first commands step k. Transit -> settle is recorded when the
-last waypoint is commanded, so that frame is labelled transit.
+Frame k shows the state after control step k-1, so it is labelled with the stage that commanded step k-1 (a stage
+recorded with step s first commands step s).
 
   python scripts/deploy/annotate_deploy_video.py --episode runs/deploy/<run>/episode_0.json
   python scripts/deploy/annotate_deploy_video.py --episode ... --dry-run     # check the inputs only
@@ -40,10 +39,7 @@ def stage_at(stages: List[Dict[str, Any]], c: int) -> Optional[str]:
     seen = [s for s in stages if s["step"] <= c]
     if not seen or seen[-1]["stage"] == "done":
         return None
-    last = seen[-1]
-    if last["stage"] == "settle" and last["step"] == c and len(seen) > 1 and seen[-2]["stage"] == "transit":
-        return "transit"
-    return last["stage"]
+    return seen[-1]["stage"]
 
 
 def arm_status(rec: Dict[str, Any], arm: str, k: int) -> Dict[str, Any]:

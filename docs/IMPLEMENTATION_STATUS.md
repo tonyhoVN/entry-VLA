@@ -777,6 +777,24 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - So the new place entry did not fix the carry. The hold during the cuRobo carry, a whole path in one control step,
     is the failure point in both runs.
 
+## Deployment: chunked cuRobo transit, slower carry (2026-10-31)
+- `RoboTwinDeployBackend`: a stored cuRobo path (transit or park leg) now runs `steps_per_action` physics steps per
+  control step: one observation and one video frame each, instead of the whole path inside one step.
+  `backend_info.path_remaining` reports what is left. A path that starts with the gripper closed is resampled
+  `robotwin.backend.held_time_scale` (2.0) times slower: same geometry, lower speeds.
+- `runtime.SkillRun` stays in transit until `path_remaining` is 0 and only then settles, so settling no longer counts
+  transit time. ParkRun waits the same way. Settle is now recorded at the step it first commands.
+- The video sink also stores the per-frame TCP and the actor positions (`episode_<k>_cams.npz`, labelling only).
+- Tests: 22 in `tests/test_deploy.py`, including the new `test_transit_waits_for_the_backend_path`; full suite 267
+  passed / 16 skipped.
+- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla20/`: episode 0, seed 1, open loop with **20** VLA steps
+  (user's choice), LABELLED ORACLE entry. **Task success: no.** The carry was not tested:
+  - The picks never closed the gripper. At the step-47 query the policy planned to close 6 (right) and 11 (left)
+    actions ahead. Only 8 actions run per query, and the phase ended at step 51.
+  - Both shoes stayed on the table. The places ran with empty grippers.
+  - The demo closes about 18 frames after the pre-contact stop and needs 12 more frames to close fully, so a pick
+    needs roughly 35 or more VLA steps.
+
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
   (head | skill-arm wrist, prompt, label, gripper state/command); one mp4 per segment + one per demo episode. Read-only.

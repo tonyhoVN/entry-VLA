@@ -226,7 +226,7 @@ and their poses are those of demo episode k.
 |---|---|---|
 | Simulator | RoboTwin task env built by RoboTwin's `collect_data.py` with the demo config (`demo_robodojo_fr3duo`) | `src/entry_vla/sim/robotwin/deploy_backend.py` |
 | Entry pose | **Labelled oracle, temporary.** The matching skill's TCP in the demo of the same scene, at the frame where the demo arm **stops before it picks up or places** (`robotwin.entry.frame_rule: pre_contact_stop`, see below). Stand-in until the entry model is trained. | `src/entry_vla/deploy/dataset_entry.py` |
-| Transit | RoboTwin's cuRobo planner (the demos' planner). Its collision world is the table only, and each arm ignores the other. | `deploy_backend.py` (`RoboTwinCuroboPlanner`) |
+| Transit | RoboTwin's cuRobo planner (the demos' planner). Its collision world is the table only, and each arm ignores the other. The planned joint path runs over several control steps (0.06 s each, one video frame each). It runs `held_time_scale` = 2 times slower when the gripper is closed, so a held object is carried more gently. | `deploy_backend.py` (`RoboTwinCuroboPlanner`) |
 | VLA | pi0.5 one-arm skill policy, LoRA. Inputs: the arm's wrist RGB, the head RGB, the TCP in the entry frame and the prompt "left arm: ...". Output: 16 targets 0.06 s apart; 8 are executed per query. | `src/entry_vla/deploy/pi05_skill_client.py`, `scripts/pi05/pi05_policy_server.py` |
 | Termination | Video monitor (Qwen3.8-27B): head camera plus the skill arm's wrist camera | `src/entry_vla/deploy/monitor.py` |
 

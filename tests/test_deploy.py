@@ -348,6 +348,25 @@ def test_places_into_the_same_box_run_one_after_the_other():
     assert out["retract_waits"][0]["node"] == "S4"
 
 
+def test_transit_waits_for_the_backend_path():
+    """A backend that runs a stored planner path over several control steps (RoboTwin chunked transit) reports
+    backend_info['path_remaining']; the skill stays in transit until it is 0, then settles."""
+    from entry_vla.deploy.monitor import NoMonitor
+
+    class ChunkedMock(MockBackend):
+        def _observe(self):
+            o = super()._observe()
+            o.backend_info["path_remaining"] = {"left": {1: 30, 2: 15}.get(o.step, 0)}   # path runs steps 0-2
+            return o
+    g, _ = _graph({"skills": [{"id": "S1", "skill": "press", "arm": "left", "object": "bell"}]})
+    be = ChunkedMock({"dt": 0.1})
+    be.make("mock_bimanual_reach")
+    out = Scheduler(g, _offset_entry(0.01), LinearCartesianPlanner(0.02), HoldArmPolicy(), NoMonitor,
+                    ExecConfig(max_total_steps=100, vla_open_loop_steps=2)).run(be, be.reset(seed=0))
+    st = {s["stage"]: s["step"] for s in out["skills"][0]["stages"]}
+    assert st["transit"] == 0 and st["settle"] == 3                     # steps 1 and 2 still report path_remaining
+
+
 def test_open_loop_runs_fixed_vla_steps_and_continues_after_failures():
     """vla_open_loop_steps: no monitor, every VLA phase lasts exactly N steps and is unjudged; continue_on_failure: a
     skill that fails to plan does not stop the plan."""
@@ -459,7 +478,7 @@ def test_annotated_video_labels_skill_phase_and_entry(tmp_path):
                        "motion": {"entry": {"T_WE": {"left": T.tolist()},
                                             "info": {"library_skill": {"left": {"id": "S1", "frame": 29}}}}},
                        "stages": [{"stage": "entry", "step": 0}, {"stage": "transit", "step": 0},
-                                  {"stage": "settle", "step": 0}, {"stage": "flush", "step": 3},
+                                  {"stage": "settle", "step": 1}, {"stage": "flush", "step": 3},
                                   {"stage": "vla", "step": 4}, {"stage": "done", "step": 6}]}],
            "retract_waits": [{"node": "S2", "for_arms": ["left"], "from_step": 0, "to_step": 5}],
            "parks": [{"arm": "left", "start_step": 6, "end_step": 7}]}

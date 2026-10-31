@@ -9,7 +9,9 @@ Each control step the scheduler
 A skill (SkillRun) has two phases, recorded as rec['motion'] and rec['manipulation']:
   motion        entry: the entry predictor proposes the VLA entry pose(s) for the skill's arm(s);
                 transit: the motion planner's waypoints drive the arm(s) there from wherever the previous skill
-                ended; the gripper keeps its current command (the last command of the arm's previous VLA phase);
+                ended, and the skill stays in transit while the backend still runs a stored planner path
+                (backend_info['path_remaining']); the gripper keeps its current command (the last command of the
+                arm's previous VLA phase);
                 settle: hold the entry until arrived and stopped, then flush (command the measured pose); a two-arm
                 skill waits here until both arms have settled, then both hand over in the same step;
   manipulation  the frozen VLA runs receding-horizon on the skill's VLA instruction (per arm:
@@ -72,6 +74,12 @@ class ExecConfig:
     wait_for_retract_same_object: bool = False   # wait for the other arm's park when it last handled the same object
     vla_open_loop_steps: int = 0         # > 0: no monitor, the VLA runs this many control steps, outcome unjudged
     continue_on_failure: bool = False    # run the plan to its end; dependents start once dependencies have finished
+
+
+def _executing(obs: Observation, arms) -> bool:
+    """The backend is still running a stored planner path for one of ``arms`` (backend_info['path_remaining'])."""
+    rem = (obs.backend_info or {}).get("path_remaining") or {}
+    return any(rem.get(a, 0) > 0 for a in arms)
 
 
 def _T(obs: Observation, a: str) -> np.ndarray:
@@ -148,10 +156,7 @@ class SkillRun:
 
     def commands(self, obs: Observation) -> Dict[str, tuple]:
         if self.stage == "transit":
-            out = {a: (self.paths[a].pop(0) if self.paths[a] else self.goal[a], self.grip[a]) for a in self.arms}
-            if not any(self.paths.values()):
-                self._enter("settle", obs)
-            return out
+            return {a: (self.paths[a].pop(0) if self.paths[a] else self.goal[a], self.grip[a]) for a in self.arms}
         if self.stage == "settle":
             return {a: (self.goal[a], self.grip[a]) for a in self.arms}
         if self.stage == "flush":
@@ -171,6 +176,10 @@ class SkillRun:
         raise RuntimeError(f"{self.node['id']}: no commands in stage {self.stage!r}")
 
     def after_step(self, obs: Observation) -> None:
+        if self.stage == "transit":
+            if any(self.paths.values()) or _executing(obs, self.arms):
+                return
+            self._enter("settle", obs)                                   # this step already counts for settling
         if self.stage == "settle":
             self.settle_steps += 1
             for a in self.arms:
@@ -262,6 +271,8 @@ class ParkRun:
         return {self.arm: (self.path.pop(0) if self.path else self.goal, self.grip)}
 
     def after_step(self, obs: Observation) -> None:
+        if _executing(obs, [self.arm]):                                 # the backend is still running the leg's path
+            return
         self.leg_steps += 1
         T = _T(obs, self.arm)
         arrived = (not self.path and np.linalg.norm(T[:3, 3] - self.goal[:3, 3]) < self.cfg.pos_tol

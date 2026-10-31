@@ -15,7 +15,13 @@ Commands. Each control step takes one absolute TCP target per arm (sim.contracts
   * A target equal to the previous one, or within hold_tol of the measured TCP, holds the joint drive targets.
   * A failed plan holds the arm for that step; failures are counted in obs.backend_info['plan_failures'].
   * ``plan_to`` (used by RoboTwinCuroboPlanner) plans before the move and keeps the path, so a transit that cannot be
-    planned fails as a planning failure, not as "did not arrive".
+    planned fails as a planning failure, not as "did not arrive". That path (a transit or a park leg) runs over as
+    many control steps as it needs, steps_per_action physics steps (one observation, one video frame) per control
+    step; obs.backend_info['path_remaining'][arm] counts its physics steps still to run, and the runtime keeps the
+    skill in transit until it is 0. A different target for that arm cancels the rest of the path.
+  * Held objects: when a stored path starts with the arm's gripper commanded closed (< 0.5), it is slowed down by
+    held_time_scale (path resampled to that many times as many points; same geometry, lower speeds and accelerations),
+    so a grasped object is less likely to slip out during the carry.
 The gripper target is applied every physics step through robot.set_gripper (RoboTwin's normalised value, 1 = open).
 
 Observations: TCP = robot.get_<arm>_tcp_pose() (xyz + quaternion wxyz -> 4x4), arm joints and velocities, gripper
@@ -83,6 +89,7 @@ class RoboTwinDeployBackend(SimBackend):
         self.steps_per_action = int(c.get("steps_per_action", args.get("save_freq", 15)))
         self.small_move = (float(c.get("small_move_m", 0.05)), float(c.get("small_move_rad", 0.35)))
         self.hold_tol = (float(c.get("hold_tol_m", 5e-4)), float(c.get("hold_tol_rad", 5e-3)))
+        self.held_time_scale = float(c.get("held_time_scale", 1.0))
         self.cameras = tuple(c.get("cameras", ("head_camera", "left_camera", "right_camera")))
         self.task = args["task_name"]
         self.frame_sink: Optional[Callable[[Observation], None]] = None    # e.g. a video writer
@@ -124,6 +131,7 @@ class RoboTwinDeployBackend(SimBackend):
         self.steps, self.physics_steps, self.seed, self.episode = 0, 0, seed, episode
         self.last_target: Dict[str, Optional[np.ndarray]] = {a: None for a in ARMS}
         self.pending: Dict[str, Tuple[np.ndarray, Dict[str, Any]]] = {}
+        self.active: Dict[str, Dict[str, Any]] = {}          # stored path being executed: pos, vel, next index
         self.plan_failures = {a: 0 for a in ARMS}
         self.plans = {a: 0 for a in ARMS}
         return self.observe()
@@ -165,9 +173,17 @@ class RoboTwinDeployBackend(SimBackend):
             T = np.asarray(cmd.T_WE[a], np.float64)
             pend = self.pending.pop(a, None)
             if pend is not None and np.allclose(pend[0], T, atol=1e-9):
-                paths[a] = (np.asarray(pend[1]["position"]), np.asarray(pend[1]["velocity"]))
+                pos, vel = np.asarray(pend[1]["position"]), np.asarray(pend[1]["velocity"])
+                scale = self.held_time_scale if float(cmd.gripper[a]) < 0.5 else 1.0
+                if scale != 1.0:
+                    pos, vel = resample_path(pos, max(1, round(len(pos) * scale)), self.dt)
+                self.active[a] = {"pos": pos, "vel": vel, "i": 0, "time_scale": scale}
                 self.last_target[a] = T
                 continue
+            if a in self.active:
+                if np.allclose(self.last_target[a], T, atol=1e-9):
+                    continue                                   # keep running the stored path
+                del self.active[a]                             # a new target cancels it
             prev = self.last_target[a]
             self.last_target[a] = T
             if prev is not None and np.allclose(prev, T, atol=1e-9):
@@ -189,9 +205,19 @@ class RoboTwinDeployBackend(SimBackend):
                     robot.set_arm_joints(pos[i], vel[i], a)
                 elif i == len(pos):
                     robot.set_arm_joints(pos[-1], np.zeros_like(vel[-1]), a)
+            for a, p in self.active.items():
+                j = p["i"] + i
+                if j < len(p["pos"]):
+                    robot.set_arm_joints(p["pos"][j], p["vel"][j], a)
+                elif j == len(p["pos"]):
+                    robot.set_arm_joints(p["pos"][-1], np.zeros_like(p["vel"][-1]), a)
             for a in ARMS:
                 robot.set_gripper(float(cmd.gripper[a]), a)
             self.env.scene.step()
+        for a in list(self.active):
+            self.active[a]["i"] += n
+            if self.active[a]["i"] >= len(self.active[a]["pos"]):
+                del self.active[a]
         self.physics_steps += n
         self.steps += 1
         obs = self.observe()
@@ -220,7 +246,9 @@ class RoboTwinDeployBackend(SimBackend):
         obs = Observation(step=self.steps, time=self.physics_steps * self.dt, arms=arms, cameras=cams,
                           oracle={"success": bool(env.check_success()), "diagnostics": self.diagnostics()},
                           backend_info={"plan_failures": dict(self.plan_failures), "plans": dict(self.plans),
-                                        "physics_steps": self.physics_steps})
+                                        "physics_steps": self.physics_steps,
+                                        "path_remaining": {a: len(p["pos"]) - p["i"] for a, p in self.active.items()},
+                                        "path_time_scale": {a: p["time_scale"] for a, p in self.active.items()}})
         if self.frame_sink is not None:
             self.frame_sink(obs)
         return obs

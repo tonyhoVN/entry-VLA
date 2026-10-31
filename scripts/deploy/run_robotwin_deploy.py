@@ -123,14 +123,16 @@ def scene_graph(graph, entry, mode):
 
 
 class VideoSink:
-    """Mosaic video (one frame per observation) plus, per frame, the control step and each camera's K (scaled to the
-    320 x 240 tile) and T_WC, saved to ``<video>_cams.npz`` on release for annotate_deploy_video.py."""
+    """Mosaic video (one frame per observation) plus, per frame, the control step, each camera's K (scaled to the
+    320 x 240 tile) and T_WC, each arm's measured TCP (T_WE/<arm>) and, from the oracle diagnostics, each task actor's
+    position (actor/<name>, labelling only), saved to ``<video>_cams.npz`` on release (annotate_deploy_video.py)."""
 
     def __init__(self, path, fps, cams):
         import cv2
         self.cv2, self.path, self.cams = cv2, path, cams
         self.w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320 * len(cams), 240))
-        self.meta = {"step": [], **{f"K/{c}": [] for c in cams}, **{f"T_WC/{c}": [] for c in cams}}
+        self.meta = {"step": [], **{f"K/{c}": [] for c in cams}, **{f"T_WC/{c}": [] for c in cams},
+                     "T_WE/left": [], "T_WE/right": []}
 
     def __call__(self, obs):
         cv2 = self.cv2
@@ -144,11 +146,16 @@ class VideoSink:
             S = np.diag([320.0 / cam.width, 240.0 / cam.height, 1.0])
             self.meta[f"K/{c}"].append(S @ cam.K)
             self.meta[f"T_WC/{c}"].append(cam.T_WC)
+        for a in ("left", "right"):
+            self.meta[f"T_WE/{a}"].append(obs.arms[a].T_WE)
+        for k, v in ((obs.oracle.get("diagnostics") or {}).get("actor_xyz") or {}).items():
+            self.meta.setdefault(f"actor/{k}", []).append(v)
 
     def release(self):
         self.w.release()
+        n = len(self.meta["step"])
         np.savez(os.path.splitext(self.path)[0] + "_cams.npz", cameras=np.array(self.cams),
-                 **{k: np.asarray(v) for k, v in self.meta.items()})
+                 **{k: np.asarray(v) for k, v in self.meta.items() if len(v) == n})
 
 
 def deploy(env, args, a, cfg, graphs, eps, entries):

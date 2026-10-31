@@ -85,6 +85,8 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     small_move_rad: 0.35
     hold_tol_m: 0.0005        # targets this close to the measured TCP hold the joints
     hold_tol_rad: 0.005
+    held_time_scale: 2.0      # a stored cuRobo path (transit, park leg) started with the gripper closed runs this many
+                              # times slower (same geometry); every path runs over several control steps, 1 frame each
   policy:                     # scripts/pi05/pi05_policy_server.py --cameras wrist,head --entry-relative
     port: 6020
     authkey: entry-vla-xvla
