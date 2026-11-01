@@ -63,21 +63,29 @@ def arm_context(side_phrase, wrist_only, fixed="HEAD", tint=None):
     return " ".join(ctx)
 
 
-def robotwin_tint(f, mask_config, repo_root):
+def mask_section(hdf5, section="auto"):
+    """configs/arm_masks.yaml section of a RoboTwin HDF5: 'auto' picks the soft-finger fr3-duo from the embodiment
+    folder in the path (.../<task>/fr3_duo_soft/data/...), else the rigid fr3-duo."""
+    if section != "auto":
+        return section
+    return "robotwin_fr3duo_soft" if "fr3_duo_soft" in os.path.normpath(hdf5).split(os.sep) else "robotwin"
+
+
+def robotwin_tint(f, mask_config, repo_root, section="robotwin"):
     """(ArmTint for this RoboTwin HDF5, per-frame URDF joint dicts, TCP check) from configs/arm_masks.yaml."""
     import yaml
     from scipy.spatial.transform import Rotation
     from entry_vla.perception.arm_masks import ArmTint
     cfg = yaml.safe_load(open(mask_config))
-    emb = yaml.safe_load(open(os.path.join(repo_root, cfg["robotwin"]["embodiment_config"])))
+    emb = yaml.safe_load(open(os.path.join(repo_root, cfg[section]["embodiment_config"])))
     x, y, z, qw, qx, qy, qz = emb["robot_pose"][0]  # SAPIEN Pose: position + quaternion (w, x, y, z)
     T = np.eye(4)
     T[:3, :3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix()
     T[:3, 3] = [x, y, z]
-    tint = ArmTint(cfg, "robotwin", T, repo_root)
+    tint = ArmTint(cfg, section, T, repo_root)
     n = len(f["state/left_ee_poses"])
     arm_q = {arm: f[f"state/{arm}_arm_joint_states"][:] for arm in tint.arms}
-    grip = {arm: np.clip(f[f"state/{arm}_ee_joint_states"][:, 0], 0, 1) * cfg["robotwin"]["finger_open_m"]
+    grip = {arm: np.clip(f[f"state/{arm}_ee_joint_states"][:, 0], 0, 1) * cfg[section]["finger_open_m"]
             for arm in tint.arms}
     qs = [tint.joints({arm: arm_q[arm][i] for arm in tint.arms}, {arm: [grip[arm][i]] for arm in tint.arms})
           for i in range(n)]
@@ -113,6 +121,8 @@ def main():
     ap.add_argument("--height", type=int, default=240, help="panel height (px)")
     ap.add_argument("--arm-masks", action="store_true", help="tint each arm with its colour (URDF + joints + cameras)")
     ap.add_argument("--mask-config", default=os.path.join(REPO, "configs", "arm_masks.yaml"))
+    ap.add_argument("--mask-section", default="auto",
+                    help="arm_masks.yaml section; auto = robotwin_fr3duo_soft for fr3_duo_soft data, else robotwin")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     views = ([f"{a.arm}_wrist"] if a.wrist_only else ["head", f"{a.arm}_wrist"]) if a.arm else a.views.split(",")
@@ -131,7 +141,7 @@ def main():
         tint = qs = check = None
         if a.arm_masks:
             from entry_vla.perception.arm_masks import opengl_to_opencv, scale_K
-            tint, qs, check = robotwin_tint(f, a.mask_config, REPO)
+            tint, qs, check = robotwin_tint(f, a.mask_config, REPO, mask_section(a.hdf5, a.mask_section))
             print(json.dumps({"tcp_check_m": check}))
         w = None
         for i in range(n):

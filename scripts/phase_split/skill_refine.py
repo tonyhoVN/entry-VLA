@@ -115,6 +115,8 @@ def contact_sheet(skills, videos, path, names, title):
 LIBRARY_LABELS = {"skill_library_s2gt": "simulator contacts",
                   "skill_library_wrist": "wrist depth ROI + gripper state (no simulator contacts)"}
 
+EMBODIMENT_LABELS = {"fr3duo_soft": "fr3-duo-soft (soft finger pads)"}   # run_skill_library_gt.sh NS
+
 
 def task_title(out):
     """Figure title from an output folder .../skill_library[_<variant>]/<task>/<episode>/<tag>:
@@ -124,7 +126,9 @@ def task_title(out):
     if idx:
         i = idx[-1]
         label = LIBRARY_LABELS.get(parts[i])
-        return f"{parts[i + 1].replace('__', ' / ')}  ({parts[i + 2]})" + (f"  |  {label}" if label else "")
+        emb = EMBODIMENT_LABELS.get(parts[i - 1]) if i else None  # data/entry_process/<namespace>/skill_library_*
+        return (f"{parts[i + 1].replace('__', ' / ')}  ({parts[i + 2]})" + (f"  |  {label}" if label else "")
+                + (f"  |  {emb}" if emb else ""))
     return os.path.basename(os.path.normpath(out))
 
 

@@ -849,3 +849,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Convention (`src/entry_vla/sim/robotwin/camera_pose.py`): camera x forward, y left, z up (RoboTwin's forward/left); R = Rz(yaw) Ry(pitch) Rx(roll); pitch > 0 looks down. Current head camera = xyz (-0.032, -0.45, 1.35), rpy (0, 53.13, 90).
 - Checked on the server: dry run; one scene setup (15 s) and two renders (D435 320×240 matches the dataset view; 0.04–0.4 s per render). Tests: `tests/test_robotwin_camera_pose.py` (3 passed, offline).
 - Run: `CUDA_VISIBLE_DEVICES=1 ~/miniconda3/envs/robotwin/bin/python scripts/robotwin/head_camera_gui.py --port 8765` (tmux window `head_cam_gui`), then locally `ssh -N -L 8765:localhost:8765 hierlab@10.153.9.189` and open http://localhost:8765.
+
+## Ground-truth skill decomposition for the soft-finger demos, fr3-duo-soft (2026-11-01)
+- **What:** `scripts/phase_split/run_skill_library_gt.sh` builds the simulator-contact library (same method as the rigid `skill_library_s2gt`: Stage 0+1, then Stage 2 on simulator contacts, no Stage 3) for any RoboTwin config. Default `demo_robodojo_fr3duo_soft`. Outputs go under `data/entry_process/fr3duo_soft/{robotwin_states,robotwin_views_masked,skill_coarse,skill_library_s2gt}/<task>/<episode>`, kept apart from the rigid outputs. It skips episodes still being collected and steps whose output already exists.
+- **Soft-specific parts:**
+  - Arm-tint videos: new `robotwin_fr3duo_soft` section in `configs/arm_masks.yaml` (soft URDF), picked automatically from the `fr3_duo_soft` folder in the HDF5 path.
+  - TCP check offset fitted at +0.0516 m along the hand axis (2–5 mm median error).
+  - Timeline titles name the embodiment.
+  - Contacts, link names and Stage 2 settings are unchanged, because the pad collisions are merged onto the finger links and the finger range is still 0–0.04 m.
+- **Checked on one episode** (handover_block episode 0, Stage 1 by DeepSeek because no Qwen3.8 server was running; replay on GPU 0 because the collection uses GPU 1): the pipeline ran end to end in 4.5 min.
+  - The ground truth shows that the demo has **no handover**. The left gripper closes empty (measured opening 0); one left finger only nudged the block, frames 26–65. The right arm picks the block up from the table (frame 155) and places it.
+  - RoboTwin's task check passed anyway, because it only checks that the block ends on the pad. The commanded gripper in the HDF5 cannot show this; only the replay's measured fingers and contacts can.
+  - The red block is the same colour as the red pads in the wrist images.
+- **Not run:** the batch over all soft episodes. It needs a Stage 1 model (Qwen3.8 server, or `BACKEND=deepseek`) and should wait for the recollection to finish.
+- **Tests:** `tests/test_skill_library_gt.py` (3, offline).

@@ -21,6 +21,17 @@ robotwin:
   # recorded state/<arm>_ee_poses = hand origin + (0, 0, -0.04) in the hand frame (fit over 2 episodes: 2 mm median)
   tcp_check: {link: "{arm}_fr3_hand", offset: [0.0, 0.0, -0.04]}
 
+robotwin_fr3duo_soft:             # fr3-duo-soft (configs/robotwin/fr3_duo_soft.yaml): same arms, soft pads on the fingers
+  urdf: ext/RoboTwin/assets/embodiments/fr3-duo-soft/fr3_duo.urdf
+  package_dirs: []
+  embodiment_config: ext/RoboTwin/assets/embodiments/fr3-duo-soft/config.yml
+  groups: {left: left_, right: right_}
+  arm_joint: "{arm}_fr3_joint{k}"
+  finger_joints: ["{arm}_fr3_finger_joint1"]
+  finger_open_m: 0.04
+  # recorded ee_poses = hand + (0, 0, 0.0516): the rigid -0.04 plus the 0.0916 m longer TCP (fit: 2-5 mm median)
+  tcp_check: {link: "{arm}_fr3_hand", offset: [0.0, 0.0, 0.0516]}
+
 dual_rlbench:
   urdf: configs/robots/prismatic_fr3_duo.urdf
   package_dirs: [ext/fr3_duo_inputs]

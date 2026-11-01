@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Ground-truth skill decomposition of a RoboTwin demo set (server, from the entry-VLA root, inside tmux), e.g. the
+# soft-finger fr3-duo-soft demos. Per finished episode:
+#   1. replay with simulator state + contacts (replay_object_states.py)  -> <ROOT>/robotwin_states/<task>/<ep>
+#   2. tinted per-arm videos (make_multiview_video.py --arm-masks)       -> <ROOT>/robotwin_views_masked/<task>/<ep>
+#   3. Stage 0 + 1 coarse skills (skill_segment.py, model BACKEND)        -> <ROOT>/skill_coarse/<task>/<ep>/<TAG>.json
+#   4. Stage 2 on simulator contacts (skill_refine.py --states)           -> <ROOT>/skill_library_s2gt/<task>/<ep>/<TAG>
+# No Stage 3 (labels are 'grounded' / 'no_physical_event'), as for the rigid fr3-duo skill_library_s2gt.
+# ROOT = data/entry_process/<NS>, separate from the rigid fr3-duo outputs. Steps whose output exists are skipped.
+# Episodes still being collected are skipped (no HDF5 / instruction yet, or the HDF5 changed in the last 2 minutes).
+#
+#   bash scripts/phase_split/run_skill_library_gt.sh                       # all soft tasks, episodes 0-19, Qwen3.8
+#   TASKS=hanging_mug EPS=0 BACKEND=deepseek bash scripts/phase_split/run_skill_library_gt.sh
+# Env: CONFIG (demo_robodojo_fr3duo_soft), NS (fr3duo_soft), TASKS (default: every task folder of CONFIG),
+#      EPS ("0 1 ... 19"), BACKEND (qwen38: needs serve_vlm.sh serve qwen38_27b; deepseek: needs $DEEPSEEK_API_KEY),
+#      TAG (<BACKEND>_skill_v1), BASE_URL (qwen38 server, http://localhost:8000/v1), GPU (replay, 1), JOBS (2),
+#      MEDIA (1: timeline, contact sheet, skill clips), REDO=1 (redo every step), DRY=1 (list episodes and exit).
+set -uo pipefail
+CONFIG=${CONFIG:-demo_robodojo_fr3duo_soft}; NS=${NS:-fr3duo_soft}; BACKEND=${BACKEND:-qwen38}
+TAG=${TAG:-${BACKEND}_skill_v1}; BASE_URL=${BASE_URL:-http://localhost:8000/v1}; GPU=${GPU:-1}; JOBS=${JOBS:-2}
+MEDIA=${MEDIA:-1}; EPS=${EPS:-$(seq 0 19)}
+PY=${PY:-$HOME/miniconda3/envs/robotwin/bin/python}
+export PATH=$(dirname "$PY"):$PATH
+ROOT=data/entry_process/$NS; RAWC=data/raw/robotwin/$CONFIG
+[ -d "$RAWC" ] || { echo "no $RAWC"; exit 1; }
+TASKS=${TASKS:-$(ls "$RAWC")}
+mkdir -p logs/phase_split/gt_$NS
+JOBLIST=()
+for t in $TASKS; do
+  D=$(ls -d "$RAWC/$t"/*/data 2>/dev/null | head -1); [ -n "$D" ] || continue
+  RAW=$(dirname "$D")
+  for i in $EPS; do
+    E=$(printf episode_%07d "$i")
+    [ -f "$RAW/data/$E.hdf5" ] && [ -f "$RAW/instruction/$E.json" ] || continue
+    [ -n "$(find "$RAW/data/$E.hdf5" -mmin -2)" ] && continue          # still being written
+    [ "${REDO:-0}" != 1 ] && [ -f "$ROOT/skill_library_s2gt/$t/$E/$TAG/skill_library.json" ] && continue
+    JOBLIST+=("$t $i $RAW")
+  done
+done
+echo "${#JOBLIST[@]} episodes to do: $CONFIG -> $ROOT, Stage 1 $BACKEND ($TAG), $(date)"
+[ "${DRY:-0}" = 1 ] && { printf '  %s\n' "${JOBLIST[@]}" | head -40; exit 0; }
+[ "$BACKEND" = deepseek ] && [ -z "${DEEPSEEK_API_KEY:-}" ] && { echo "set DEEPSEEK_API_KEY"; exit 1; }
+one() {
+  local t=$1 i=$2 RAW=$3 E; E=$(printf episode_%07d "$i")
+  local ST=$ROOT/robotwin_states/$t/$E V=$ROOT/robotwin_views_masked/$t/$E
+  local C=$ROOT/skill_coarse/$t/$E/$TAG.json F=$ROOT/skill_library_s2gt/$t/$E/$TAG L=logs/phase_split/gt_$NS/${t}_$E.log
+  local new=${REDO:-0}
+  if [ ! -f "$ST/states.npz" ] || [ "$new" = 1 ]; then
+    CUDA_VISIBLE_DEVICES=$GPU $PY scripts/robotwin/replay_object_states.py --robotwin-root ext/RoboTwin --task "$t" \
+        --config "$CONFIG" --episode "$i" --out "$ST" > "$L" 2>&1 || { echo "$t $E replay failed ($L)"; return; }
+  fi
+  for arm in left right; do
+    if [ ! -f "$V/arm_$arm.mp4" ] || [ "$new" = 1 ]; then
+      $PY scripts/robotwin/make_multiview_video.py --hdf5 "$RAW/data/$E.hdf5" --arm $arm --arm-masks \
+          --out "$V/arm_$arm.mp4" >> "$L" 2>&1 || { echo "$t $E video failed ($L)"; return; }
+    fi
+  done
+  if [ ! -f "$C" ] || [ "$new" = 1 ]; then
+    $PY scripts/phase_split/skill_segment.py --arm-video "left=$V/arm_left.mp4" --arm-video "right=$V/arm_right.mp4" \
+        --instruction-json "$RAW/instruction/$E.json" --backend "$BACKEND" --base-url "$BS_URL" --output "$C" \
+        >> "$L" 2>&1 || { echo "$t $E stage 0/1 failed ($L)"; return; }
+  fi
+  local media=(); [ "$MEDIA" = 1 ] || media=(--no-media)
+  $PY scripts/phase_split/skill_refine.py --coarse "$C" --states "$ST" --out "$F" "${media[@]}" \
+      >> "$L" 2>&1 || { echo "$t $E stage 2 failed ($L)"; return; }
+  echo "=== $t $E done $(date +%T)"
+}
+# deepseek is hosted: its base_url comes from configs/video_segment.yaml, not the local server's
+BS_URL=$BASE_URL; [ "$BACKEND" = deepseek ] && BS_URL=https://api.deepseek.com/v1
+export -f one; export PY TAG GPU CONFIG NS ROOT BACKEND BS_URL MEDIA REDO
+printf '%s\n' "${JOBLIST[@]}" | xargs -P "$JOBS" -I{} bash -c 'one $@' _ {}
+echo GT_DONE "$(date)"
