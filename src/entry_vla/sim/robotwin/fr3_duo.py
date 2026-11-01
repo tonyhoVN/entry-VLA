@@ -60,11 +60,15 @@ def mesh_dst(package: str, rel: str) -> str:
 
 def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCameraSpec],
                slider: float = 0.0, packages: Sequence[str] = ("franka_description",),
-               link_colors: Optional[Dict[str, Sequence[float]]] = None) -> Tuple[str, List[Tuple[str, str]]]:
+               link_colors: Optional[Dict[str, Sequence[float]]] = None,
+               merge_collision_into_parent: Sequence[str] = ()) -> Tuple[str, List[Tuple[str, str]]]:
     """Rewritten URDF text, the ``(package, relative path)`` of every mesh copied as is, and the unit-scale copies
     to write: ``{(package, new relative path): ((package, source relative path), scale)}`` (scaled collision STLs).
 
-    ``link_colors``: link-name suffix -> rgba, given to visuals of those links that have no material."""
+    ``link_colors``: link-name suffix -> rgba, given to visuals of those links that have no material.
+    ``merge_collision_into_parent``: fixed-joint child links whose collision shapes move to the parent link (origin
+    composed with the joint origin). SAPIEN only skips contacts between a parent and its direct child, so a pad
+    fixed to a finger would otherwise collide with the hand and jam the finger."""
     tree = ET.parse(src_urdf)
     root = tree.getroot()
     root.set("name", "fr3_duo_robotwin")
@@ -80,6 +84,7 @@ def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCamer
                     j.remove(e)
         for m in j.findall("mimic"):              # RoboTwin drives mimic joints itself (config gripper_name.mimic)
             j.remove(m)
+    _merge_collisions(root, merge_collision_into_parent)
     meshes, rescaled = [], {}
     collision_meshes = {id(m) for c in root.iter("collision") for m in c.iter("mesh")}
     for m in root.iter("mesh"):
@@ -116,6 +121,33 @@ def build_urdf(src_urdf: str, layout: DuoFrankaLayout, spec: Optional[WristCamer
     if hasattr(ET, "indent"):   # Python >= 3.9
         ET.indent(tree, "  ")
     return ET.tostring(root, encoding="unicode"), sorted(set(meshes)), rescaled
+
+
+def _origin_T(e: Optional[ET.Element]) -> np.ndarray:
+    o = e.find("origin") if e is not None else None
+    xyz = [float(v) for v in (o.get("xyz", "0 0 0") if o is not None else "0 0 0").split()]
+    rpy = [float(v) for v in (o.get("rpy", "0 0 0") if o is not None else "0 0 0").split()]
+    return make_T(Rotation.from_euler("xyz", rpy).as_matrix(), xyz)
+
+
+def _merge_collisions(root: ET.Element, names: Sequence[str]) -> None:
+    links = {l.get("name"): l for l in root.findall("link")}
+    joints = {j.find("child").get("link"): j for j in root.findall("joint")}
+    for name in names:
+        j = joints.get(name)
+        if name not in links or j is None or j.get("type") != "fixed":
+            raise ValueError(f"merge_collision_into_parent: {name} is not a link with a fixed parent joint")
+        parent = links[j.find("parent").get("link")]
+        T_pj = _origin_T(j)
+        for c in links[name].findall("collision"):
+            links[name].remove(c)
+            xyz, rpy = T_to_xyz_rpy(T_pj @ _origin_T(c))
+            o = c.find("origin")
+            if o is None:
+                o = ET.SubElement(c, "origin")
+            o.set("xyz", _fmt(xyz))
+            o.set("rpy", _fmt(rpy))
+            parent.append(c)
 
 
 def write_scaled_stl(src: str, dst: str, scale: Sequence[float]) -> None:

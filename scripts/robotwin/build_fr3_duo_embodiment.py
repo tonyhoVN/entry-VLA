@@ -81,7 +81,8 @@ def main():
         wc = (yaml.safe_load(f) or {}).get("wrist_camera")
     spec = WristCameraSpec(**wc) if wc else None
     urdf_text, meshes, rescaled = F.build_urdf(src_urdf, layout, spec, float(cfg.get("slider", 0.0)), packages=list(mesh_roots),
-                                     link_colors=cfg.get("link_colors"))
+                                     link_colors=cfg.get("link_colors"),
+                                     merge_collision_into_parent=cfg.get("merge_collision_into_parent", ()))
     q_home = F.home_q(layout, cfg["home_tcp_root"])
     emb = F.embodiment_config(cfg, q_home)
     spheres_tmp = {arm: f"${{ASSETS_PATH}}/assets/embodiments/{name}/collision_fr3_{arm}.yml" for arm in ARMS}

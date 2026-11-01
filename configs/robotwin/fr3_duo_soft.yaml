@@ -37,6 +37,11 @@ grasp_perfect_direction: [front_right, front_left]
 # children + fix_gripper_name) in its success checks, e.g. click_bell, so the pads must be listed here.
 fix_gripper_name: [left_fr3_leftfinger_soft_finger, left_fr3_rightfinger_soft_finger,
                    right_fr3_leftfinger_soft_finger, right_fr3_rightfinger_soft_finger]
+# Pad collision shapes move onto the finger links at build time: SAPIEN skips contacts only between a parent and its
+# direct child, so a pad on its own fixed link touched the hand and jammed the fingers at <= 0.016 m (no grasp of
+# blocks, cups, bottles, shoes; 2026-10-31). The pad links keep their visuals.
+merge_collision_into_parent: [left_fr3_leftfinger_soft_finger, left_fr3_rightfinger_soft_finger,
+                              right_fr3_leftfinger_soft_finger, right_fr3_rightfinger_soft_finger]
 link_colors:
   _soft_finger: [0.8, 0.05, 0.05, 1.0]
 # cuRobo spheres in FR3 link frames. Soft pad (mount_gripper.stl in each finger frame, both fingers alike since each

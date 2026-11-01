@@ -150,7 +150,8 @@ def test_soft_gripper_variant():
         np.testing.assert_allclose(soft.T_flange_tcp(a) @ F.T_tcp_camera_sapien(soft, a, SPEC),
                                    base.T_flange_tcp(a) @ F.T_tcp_camera_sapien(base, a, SPEC), atol=1e-9)
     text, meshes, rescaled = F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, SPEC, packages=list(cfg["mesh_roots"]) +
-                                ["franka_description"], link_colors=cfg["link_colors"])
+                                ["franka_description"], link_colors=cfg["link_colors"],
+                                merge_collision_into_parent=cfg["merge_collision_into_parent"])
     r = ET.fromstring(text)
     assert {p for p, _ in meshes} == {"franka_description", "prismatic_fr3_duo_description"}
     assert F.mesh_dst("franka_description", "meshes/x.dae") == "meshes/meshes/x.dae"   # fr3-duo paths unchanged
@@ -158,6 +159,11 @@ def test_soft_gripper_variant():
     assert len(fingers) == 4
     for l in fingers:
         assert l.find("visual/material/color").get("rgba").startswith("0.8 0.05 0.05")
+        assert l.find("collision") is None                   # pad collision lives on the finger (hand contact)
+    links = {l.get("name"): l for l in r.findall("link")}
+    for f in ("left_fr3_leftfinger", "right_fr3_rightfinger"):
+        pads = [c for c in links[f].findall("collision") if c.find("geometry/mesh") is not None]
+        assert len(pads) == 1 and pads[0].find("origin").get("xyz").startswith("0.0129 0 0.0265")
     for c in r.iter("collision"):        # mplib needs unit-scale collision meshes
         for m in c.iter("mesh"):
             assert m.get("scale") in (None, "1 1 1"), m.get("filename")
@@ -165,6 +171,9 @@ def test_soft_gripper_variant():
                             and scale == (0.001,) * 3 for src, scale in rescaled.values())
     with pytest.raises(ValueError):
         F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None)   # prismatic_fr3_duo_description not allowed
+    with pytest.raises(ValueError):                                   # not a fixed child link
+        F.build_urdf(os.path.join(REPO, cfg["urdf"]), soft, None, packages=list(cfg["mesh_roots"]) +
+                     ["franka_description"], merge_collision_into_parent=["left_fr3_leftfinger"])
     emb = F.embodiment_config(cfg, q_soft)
     assert abs(emb["gripper_bias"] - (0.08 + 0.195 - 0.1034)) < 1e-9
     assert {l.get("name") for l in fingers} == set(emb["fix_gripper_name"])
