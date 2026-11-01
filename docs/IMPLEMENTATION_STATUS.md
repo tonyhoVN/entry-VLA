@@ -836,6 +836,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     shoe hit the box's right rim (steps 573-579) and was knocked out. cuRobo's world has no box or held object.
   - Open fixes: carry at a safe height or add the box and the held object to cuRobo's world; an object-centred place
     entry (align the held shoe with the demo's shoe pose rather than copying the demo TCP).
+- **10 more scenes** (same settings, GPU 0 for this run only): `runs/deploy/place_dual_shoes_ready_lift_vla50_x10{A,B}/`,
+  scenes 1, 4, 5, 7, 8, 9, 11, 12 (policy train scenes) and 18, 19 (policy val), one trial each, LABELLED ORACLE entry.
+  Only 11 of 20 scenes have both arms' skills in the skill library. Scenes 2, 3, 6, 10, 13-16 lack one arm's entry, so
+  the launcher rejects them. **Task success: 0/10.** Per shoe (my in-box-footprint check, not the task predicate): 9/20
+  lifted, 4/20 ended in the box.
+  - Picks (11/20 not lifted): the hand-off was accurate (TCP within 2-8 mm of the entry). But each re-query
+    (every 8 steps) predicted the close about 9-13 steps ahead, so the closing kept being pushed back past the 8
+    executed actions. Partial grasps also happened (gripper closed on nothing in scenes 11 L and 19 R).
+  - Lifted shoes lost: 2 during the place VLA (the rim, as in episode 0), 1 during the cuRobo carry, 1 during a
+    retract wait, 1 ended on the table.
+  - Candidate fixes: run the pick until the gripper closes (not a fixed step count), or commit to the chunk once it
+    predicts a close; plus the carry and place fixes above.
 
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
