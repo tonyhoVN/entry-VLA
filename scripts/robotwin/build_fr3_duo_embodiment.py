@@ -90,11 +90,12 @@ def main():
     curobo = {arm: F.curobo_config(arm, q_home[arm], spheres_tmp[arm], urdf_tmp) for arm in ARMS}
     F.check_names(urdf_text, emb, curobo)
     links, _ = F.urdf_link_joint_names(urdf_text)
-    cam_type = F.camera_type_entry(spec) if spec is not None else None
+    cam_types = F.camera_types(cfg, spec)
     report = {"embodiment": name, "out": out, "source_urdf": src_urdf, "source_urdf_sha256": layout.urdf_sha256,
               "robotwin_commit": "ea8b21121ebb3cd201ff5b3fe361944ac94eda3f (code read for field semantics)",
               "home_q": q_home, "robot_pose_xyz_wxyz": cfg["robot_pose"], "meshes": len(meshes),
-              "wrist_camera_type": {cfg["wrist_camera_type"]: cam_type},
+              "wrist_camera_type": cfg["wrist_camera_type"], "head_camera_type": cfg.get("head_camera_type"),
+              "camera_types": cam_types,
               "T_tcp_camera_sapien": {arm: F.T_tcp_camera_sapien(layout, arm, spec).tolist() for arm in ARMS}
               if spec is not None else None}
     if a.dry_run:
@@ -141,17 +142,19 @@ def main():
             reg = yaml.safe_load(f) or {}
         reg[name] = {"file_path": f"./assets/embodiments/{name}/"}
         dump(reg_path, reg)
-        if cam_type is not None:
+        if cam_types:
             cam_path = os.path.join(tc, "_camera_config.yml")
             with open(cam_path) as f:
                 cams = yaml.safe_load(f) or {}
-            cams[cfg["wrist_camera_type"]] = cam_type
+            cams.update(cam_types)
             dump(cam_path, cams)
         with open(os.path.join(tc, "demo_clean.yml")) as f:
             demo = yaml.safe_load(f)
         demo["embodiment"] = [name]
-        if cam_type is not None:
+        if cam_types:
             demo.setdefault("camera", {})["wrist_camera_type"] = cfg["wrist_camera_type"]
+        if cfg.get("head_camera_type"):   # else demo_clean's (RoboTwin default D435, 320 x 240)
+            demo.setdefault("camera", {})["head_camera_type"] = cfg["head_camera_type"]
         dump(os.path.join(tc, f"demo_clean_{tag}.yml"), demo)
         smoke = dict(demo, episode_num=1)   # bounded first collection run
         dump(os.path.join(tc, f"demo_smoke_{tag}.yml"), smoke)

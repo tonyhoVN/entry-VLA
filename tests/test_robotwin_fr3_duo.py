@@ -196,6 +196,20 @@ def test_soft_gripper_head_camera_from_gui():
     np.testing.assert_allclose(rpy, [0.0, 64.0, 90.0], atol=0.01)
 
 
+def test_soft_gripper_camera_types():
+    """fr3-duo-soft: head D435 and wrist D405, both 640 x 480; config types override the calibrated wrist spec."""
+    with open(os.path.join(REPO, "configs/robotwin/fr3_duo_soft.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    t = F.camera_types(cfg, SPEC)
+    head, wrist = t[cfg["head_camera_type"]], t[cfg["wrist_camera_type"]]
+    assert (head["w"], head["h"]) == (wrist["w"], wrist["h"]) == (640, 480)
+    assert abs(head["fovy"] - np.degrees(2 * np.arctan(240 / 616.67))) < 1e-9
+    assert abs(wrist["fovy"] - np.degrees(2 * np.arctan(240 / 390.0))) < 1e-9
+    assert F.camera_types({"wrist_camera_type": "W"}, SPEC) == {"W": F.camera_type_entry(SPEC)}   # fr3-duo
+    with pytest.raises(ValueError):
+        F.camera_type_from_fx(640, 480, 0.0)
+
+
 def test_write_scaled_stl(tmp_path):
     n = 2
     v = np.arange(n * 9, dtype=np.float32).reshape(n, 3, 3)

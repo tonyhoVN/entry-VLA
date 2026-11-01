@@ -268,10 +268,26 @@ def curobo_config(arm: str, q_home: Sequence[float], spheres_path: str, urdf_pat
     }
 
 
+def camera_type_from_fx(w: int, h: int, fx: float) -> Dict:
+    """RoboTwin camera type (``_camera_config.yml``): vertical fovy in degrees, centred pinhole, fx = fy in px."""
+    if w <= 0 or h <= 0 or fx <= 0:
+        raise ValueError(f"camera type needs positive w, h, fx: {w}, {h}, {fx}")
+    return {"fovy": float(np.degrees(2 * np.arctan(h / 2 / fx))), "w": int(w), "h": int(h)}
+
+
 def camera_type_entry(spec: WristCameraSpec) -> Dict:
-    """RoboTwin camera type (``_camera_config.yml``): vertical fovy in degrees, centred pinhole."""
+    """RoboTwin camera type of a calibrated wrist camera (its resolution and fx)."""
     W, H = (int(x) for x in spec.resolution)
-    return {"fovy": float(np.degrees(2 * np.arctan(H / 2 / spec.fx))), "w": W, "h": H}
+    return camera_type_from_fx(W, H, spec.fx)
+
+
+def camera_types(cfg: Dict, spec: Optional[WristCameraSpec]) -> Dict[str, Dict]:
+    """Camera types to register: the wrist type from ``spec`` (if any), then ``cfg['camera_types']``
+    ({name: {w, h, fx}}), which override it. Head/wrist types not listed here must be RoboTwin built-ins."""
+    out = {cfg["wrist_camera_type"]: camera_type_entry(spec)} if spec is not None else {}
+    for name, v in (cfg.get("camera_types") or {}).items():
+        out[name] = camera_type_from_fx(v["w"], v["h"], v["fx"])
+    return out
 
 
 def urdf_link_joint_names(urdf_text: str) -> Tuple[set, set]:

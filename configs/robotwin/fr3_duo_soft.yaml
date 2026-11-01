@@ -1,7 +1,7 @@
 # RoboTwin 2.0 embodiment "fr3-duo-soft": the fr3-duo (configs/robotwin/fr3_duo.yaml) with the user's soft-gripper
 # fingers and D405 wrist-camera mounts (prismatic_fr3_duo_description @ 02566d8 + working-tree edits of 2026-10-31:
 # mount_gripper.stl pads, TCP 0.195; xacro output copied unchanged to
-# configs/robots/prismatic_fr3_duo_soft.urdf). Same arm chain, base, table placement and wrist-camera optics as fr3-duo.
+# configs/robots/prismatic_fr3_duo_soft.urdf). Same arm chain, base and table placement as fr3-duo; cameras below.
 # Differences that matter for RoboTwin:
 #   * hand_tcp is 0.195 m below the hand (13 mm above the pad tips at 0.208; was 0.1034) and yawed +90 deg about z.
 #   * gripper_bias (hand -> grasp point along the approach axis) = 0.08 + (0.195 - 0.1034): grasps at the user's TCP.
@@ -61,7 +61,16 @@ extra_spheres:
     - {center: [0.117, 0.0115, 0.052], radius: 0.026}
 wrist_camera_from: configs/scene/dual_rlbench.yaml   # user's calibrated tool0 -> camera_color_optical (matches the
                                                      # URDF's D405 link: same view axis, lens face ~2.5 cm ahead)
-wrist_camera_type: D435i_fr3duo
+wrist_camera_type: D405_fr3duo
+head_camera_type: D435_640_fr3duo
+# Camera optics (2026-11-01, user: head D435, wrist D405, all 640 x 480). Centred pinhole, fx = fy in px at w x h.
+# Nominal values, not a calibration: replace fx with the real cameras' (rs-enumerate-devices -c, color 640x480).
+#  * D435 colour (same OV2740 module as the D435i): fx 616.67 at 640x480 (as fr3-duo's wrist), fovy 42.5 deg.
+#  * D405 colour (OV9782, 87 x 58 deg at 1280x720, f ~ 650 px): RealSense's 640x480 mode is the 4:3 centre crop of
+#    1280x800 scaled by 0.6, so fx ~ 390, fovy 63.2 deg (about 79 deg horizontal).
+camera_types:
+  D435_640_fr3duo: {w: 640, h: 480, fx: 616.67}
+  D405_fr3duo: {w: 640, h: 480, fx: 390.0}
 static_camera_list:
   - name: head_camera
     position: [-0.03, -0.45, 1.6]      # set in scripts/robotwin/head_camera_gui.py (2026-10-31): xyz as listed,
