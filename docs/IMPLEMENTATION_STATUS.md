@@ -621,17 +621,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Caveat:** single episodes, not an evaluation. Stage 2/3 were not run on the DeepSeek output.
 - **Tests:** `tests/test_coarse_media.py` (3 passed; mocked, no API call).
 
-## RoboTwin demos with the soft-gripper URDF, fr3-duo-soft (2026-10-28)
-- **Embodiment:** `fr3-duo-soft` (`configs/robotwin/fr3_duo_soft.yaml`) is built from the user's `prismatic_fr3_duo.urdf` (`prismatic_fr3_duo_description` @ 4577268, copied to `configs/robots/prismatic_fr3_duo_soft.urdf`). It has red soft pads and a D405 mount on both hands; the arms, base, table and cameras are the same as `fr3-duo`.
-  - TCP 0.15 m below the hand (was 0.1034), so `gripper_bias` = 0.1266; home TCP 0.0466 m lower, so the hand starts where fr3-duo's does.
-  - cuRobo collision spheres added for the pads and the camera mount.
-  - The pads are separate links, so they are listed in `fix_gripper_name`. Without this, RoboTwin's contact-based success checks ignore them (`click_bell` found no successful seed).
-  - Wrist cameras keep the calibrated pose and intrinsics of fr3-duo (fx 616.67 px, 640×480). The URDF's D405 link has the same view axis; the intrinsics may not match a real D405.
-- **Data:** `data/raw/robotwin/demo_robodojo_fr3duo_soft/<task>/fr3_duo_soft/` on the server, 19 of 23 RoboDojo tasks × 20 demos = 380 episodes, 15 GB. All 380 HDF5 files open, with equal frame counts across head and both wrist cameras (60–480 frames).
-- **Incomplete (stopped, kept in the folder as seeds only):** `open_microwave` (14 of 20 seeds after 3 h), `pick_dual_bottles` (2 seeds in 1.5 h), `put_bottles_dustbin` (1 seed; grasp planner mostly finds no target pose), `lift_pot` (0 seeds in 100 tries). All four completed with the original fingers; the longer, wider pads are the likely cause (not verified).
-- **Cost of the pads:** some tasks need many more attempts per kept demo than with fr3-duo, e.g. `place_dual_shoes` 992 tries, `handover_block` 619, `hanging_mug` 344, `move_can_pot` 283 for 20 demos. The pads are rigid boxes in sim, and they fill much of the wrist view when the gripper closes.
-- **Commands (server, tmux `train_VLA_tony`, GPU 1):** `EMB=fr3_duo_soft bash scripts/robotwin/setup_robotwin_server.sh embodiment`, then `CONFIG=demo_robodojo_fr3duo_soft DATASET=demo_robodojo_fr3duo_soft TASK_TIMEOUT=3600 bash scripts/robotwin/collect_robodojo_fr3duo.sh <tasks>` (resumes from `seed.txt`).
-- **Tests:** `tests/test_robotwin_fr3_duo.py::test_soft_gripper_variant` (offline, URDF/config only).
+## RoboTwin demos with the soft-gripper URDF, fr3-duo-soft (v2, 2026-11-01)
+- **Embodiment:** `fr3-duo-soft` (`configs/robotwin/fr3_duo_soft.yaml`), built from the user's updated `prismatic_fr3_duo.urdf` (copied to `configs/robots/prismatic_fr3_duo_soft.urdf`). Red wedge-shaped soft pads and a D405 mount on both hands; arms, base and table as `fr3-duo`.
+  - TCP 0.195 m below the hand, `gripper_bias` 0.1716; home TCP z 0.2914 so the hand starts where fr3-duo's does. cuRobo spheres: 5 per pad, 3 for the camera mount.
+  - **Build fixes.** (1) mplib rejects scaled collision meshes, so the pad STL is written as a unit-scale copy. (2) SAPIEN skips contacts only between a link and its direct parent; the pads sit on their own fixed links, so they collided with the hand and jammed the fingers at ≤ 0.016 m opening. `merge_collision_into_parent` moves the pad collisions onto the finger links (visuals stay on the pad links, which remain in `fix_gripper_name`). Found with `scripts/robotwin/diagnose_seed.py`.
+  - Head camera set in the GUI: xyz (-0.03, -0.45, 1.6), roll/pitch/yaw (0, 64, 90) deg, D435 320×240. Wrist cameras: calibrated fr3-duo pose (matches the D405 link) but D435i optics (fx 616.67, 640×480), not D405 intrinsics.
+- **Data:** `data/raw/robotwin/demo_robodojo_fr3duo_soft/<task>/fr3_duo_soft/` on the server: 21 of 23 RoboDojo tasks × 20 demos = 420 episodes, 19 GB; all 420 HDF5 files open with equal frame counts across the three cameras and the actions. Expert replay only.
+  - Seeds tried for 20 demos: handover_block 462, hanging_mug 243, turn_switch 105, move_can_pot 87, lift_pot 48, the others 20–37.
+  - `put_bottles_dustbin`: 17 seeds after 2 h; resumed (tmux `rt_soft20_D`).
+  - `pick_dual_bottles`: 0 seeds in 561 tries. Diagnosed seeds 0 and 1: fingers close to 0 m and the bottle is pushed out of the grasp (seed 0: thrown off the table). Rigid long pads vs. a tapered bottle; unresolved, needs a modelling decision (softer gripper drive, shorter pad collision).
+  - Data from the jammed-finger build is in `data/raw/robotwin/_invalid_jammed_fingers_20261031/` (do not use).
+- **Commands (server, tmux `train_VLA_tony`, GPU 1):** `EMB=fr3_duo_soft bash scripts/robotwin/setup_robotwin_server.sh embodiment`, then `CONFIG=demo_robodojo_fr3duo_soft DATASET=demo_robodojo_fr3duo_soft TASK_TIMEOUT=7200 bash scripts/robotwin/collect_robodojo_fr3duo.sh <tasks>` (resumes from `seed.txt`). One-seed diagnosis: `CUDA_VISIBLE_DEVICES=1 ~/miniconda3/envs/robotwin/bin/python scripts/robotwin/diagnose_seed.py --task <task> --seed <s>`.
+- **Tests:** `tests/test_robotwin_fr3_duo.py` (soft variant, merged pad collisions, scaled STL, GUI camera), `tests/test_robotwin_camera_pose.py`; offline, 15 pass.
 
 ## RoboTwin deployment of the hanging_mug task graph, 10 training scenes (2026-10-29)
 - **Code** (commit 7223cad + follow-up):
