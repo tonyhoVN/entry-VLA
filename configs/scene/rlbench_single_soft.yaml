@@ -1,0 +1,38 @@
+# Single-arm RLBench with the soft-gripper FR3 hand (scene_id rlbench_single_fr3soft_v1, src/entry_vla/sim/rlbench_soft.py).
+# Separately named custom scene: RLBench's task_design.ttt Panda (stock base) + the hand of the URDF below.
+urdf: configs/robots/fr3_soft_single.urdf   # right arm of prismatic_fr3_duo_soft.urdf (scripts/setup/build_fr3_soft_single_urdf.py)
+mesh_roots:                                 # package://<pkg>/ -> first existing directory (relative = repo root)
+  prismatic_fr3_duo_description:
+    - ~/Projects/dual_arm_ws/src/prismatic_fr3_duo_description      # local
+    - ext/fr3_duo_inputs/prismatic_fr3_duo_description              # server
+tcp_link: fr3_hand_tcp       # RLBench Panda_tip -> this position (0.195 m from the flange; stock tip 0.110 m)
+pad_color: [0.8, 0.05, 0.05]
+pad_density: 350.0          # kg/m^3 over the pad hull (143 cm^3 -> ~50 g per pad); sets mass + inertia
+mount_visuals:               # visual-only meshes on the hand: link -> RGB
+  camera_mount: [0.15, 0.15, 0.17]
+  d405: [0.6, 0.6, 0.62]
+image_size: [640, 480]       # (W, H) for every camera
+depth_in_meters: false       # saved depth PNGs: RGB-packed linear buffer (DEPTH_SCALE 2**24-1), as the stock generator
+# Optics: nominal centred pinholes, fx = fy in px at 640 x 480, not a calibration (same values as RoboTwin
+# fr3-duo-soft): D435 colour fx 616.67 (HFOV 54.9, VFOV 42.5 deg); D405 fx 390 (HFOV 78.7, VFOV 63.2 deg).
+cameras:
+  ego:                       # head-style view behind the base, 0.35 m to the arm's left (base at x -0.31, table top
+    sensor: cam_overhead     # z 0.752), where the duo's head camera sits for its right arm; straight behind the base
+    model: D435              # the arm column hides most of the table. Stock sensor reused (renamed cam_ego).
+    fx: 616.67
+    eye: [-0.45, 0.35, 2.05]
+    target: [0.35, 0.0, 0.75]
+  exo:                       # stock RLBench front camera pose, facing the robot across the table
+    sensor: cam_front        # renamed cam_exo
+    model: D435
+    fx: 616.67
+  wrist:
+    sensor: cam_wrist
+    model: D405
+    fx: 390.0
+    mount:                   # user's tool0 -> camera_color_optical (OpenCV), as DualRLBench v3 / RoboTwin fr3-duo-soft
+      parent: hand
+      ee_axes_in_parent: {x: [0.0, -1.0, 0.0], y: [1.0, 0.0, 0.0], z: [0.0, 0.0, 1.0]}
+      optical_roll_deg: 0.0
+      xyz: [0.0005, 0.109028, 0.063277]
+      rpy: [-0.785398, 0.0, 3.141593]

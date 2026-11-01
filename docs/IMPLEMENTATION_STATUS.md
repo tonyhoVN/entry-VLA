@@ -863,3 +863,34 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - The red block is the same colour as the red pads in the wrist images.
 - **Not run:** the batch over all soft episodes. It needs a Stage 1 model (Qwen3.8 server, or `BACKEND=deepseek`) and should wait for the recollection to finish.
 - **Tests:** `tests/test_skill_library_gt.py` (3, offline).
+
+## Single-arm RLBench with the soft gripper and D435 / D405 cameras (2026-11-01)
+- **Scene** `rlbench_single_fr3soft_v1` (`src/entry_vla/sim/rlbench_soft.py`, `configs/scene/rlbench_single_soft.yaml`). It starts from RLBench's single-arm Panda scene (stock base and tasks) and adds the hand of the new single-arm URDF `configs/robots/fr3_soft_single.urdf` at launch. That URDF is the right arm of `prismatic_fr3_duo_soft.urdf` with the prefix removed; it is built by `scripts/setup/build_fr3_soft_single_urdf.py`. This is a separately named custom scene: stock RLBench demos do not transfer to it.
+  - **Soft pads:**
+    - The red pad mesh is rendered on each finger.
+    - Its convex hull is a dynamic contact shape on the finger's touch sensor, replacing RLBench's fingertip contact. This is the same hull RoboTwin collides with.
+    - Pad mass and inertia come from the hull volume at 350 kg/m³, about 50 g per pad. RLBench's fingertip mass (0.2 g) let the pads pass through objects: the fingers closed to 0 on a fixed 4 cm box. With the new mass they stop at 3.8 cm.
+  - **TCP:** RLBench's tip moves from 0.110 m to 0.195 m from the flange (the URDF `fr3_hand_tcp`; tip orientation unchanged). The tip is the IK and waypoint frame and the saved `gripper_pose`. The grasp proximity sensor and the attach point move with it, so task waypoints now place the pads, not the stock fingertips, on the object.
+  - **Camera mount and D405 body:** visual only. They are not physical and not in the planner's collision checks.
+  - **Cameras, 640×480, nominal intrinsics (not calibrated, as RoboTwin fr3-duo-soft):**
+
+    | Camera | Model | fx (px) | Pose |
+    |---|---|---|---|
+    | ego | D435 | 616.67 | eye (-0.45, 0.35, 2.05) looking at (0.35, 0, 0.75) |
+    | exo | D435 | 616.67 | stock RLBench front camera pose |
+    | wrist | D405 | 390 | user's hand-eye mount, same as DualRLBench v3 / RoboTwin |
+
+    - The ego pose is my choice: behind the base, to the arm's left, where the duo's head camera sits relative to its right arm. Views straight behind the base were mostly hidden by the arm.
+    - The stock sensors are renamed `cam_ego` / `cam_exo`.
+  - **Not modelled:** FR3 link meshes and inertias (RLBench's Panda, same chain), pad compliance. The Panda's flange is fitted from its joints: 0.6 mm position error, 4e-4 rad joint-axis error.
+- **Data:**
+  - Generator: `scripts/data_gen/rlbench_soft_single_generate.py`, with the same episode layout as `rlbench_single_generator.py`. Cameras are `ego`, `exo` and `wrist`, each with RGB, packed depth and mask PNGs. Each episode also has `scene_report.json` (pads, tip shift, camera K and poses).
+  - Runner: `scripts/data_gen/run_rlbench_soft_single.sh` collects the 15 tasks in `docs/select_single.md`, seeds 1–20, one episode each, into `data/raw/rlbench_single_soft/`.
+  - Demos are scripted waypoints plus motion planning (expert replay), not teleoperation.
+- **Checked:**
+  - Locally: pick_up_cup seed 1 succeeds (87 frames). The pads pinch the cup wall with the fingers at 3.7 mm and about 18 N of touch force.
+  - On the server: close_box seed 1 succeeds (185 frames, all images 640×480).
+  - Tests: `tests/test_rlbench_soft.py`, 6 offline. They check the URDF, the TCP, the wrist mount (equal to the DualRLBench one), look-at, the STL hull and the config.
+- **Server run (2026-11-01):** tmux window `rlb_soft`, log `logs/rlbench_single_soft.log`, `JOBS=8`. Rendering is moved to GPU 0 with PRIME offload, since GPU 1 is busy:
+  `DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority __NV_PRIME_RENDER_OFFLOAD=1 __NV_PRIME_RENDER_OFFLOAD_PROVIDER=NVIDIA-G0 __GLX_VENDOR_LIBRARY_NAME=nvidia JOBS=8 bash scripts/data_gen/run_rlbench_soft_single.sh`
+  The script can be re-run: it skips finished episodes.
