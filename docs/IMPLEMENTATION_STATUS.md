@@ -906,3 +906,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Server run (2026-11-01):** tmux window `rlb_soft`, log `logs/rlbench_single_soft.log`, `JOBS=8`. Rendering is moved to GPU 0 with PRIME offload, since GPU 1 is busy:
   `DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority __NV_PRIME_RENDER_OFFLOAD=1 __NV_PRIME_RENDER_OFFLOAD_PROVIDER=NVIDIA-G0 __GLX_VENDOR_LIBRARY_NAME=nvidia JOBS=8 bash scripts/data_gen/run_rlbench_soft_single.sh`
   The script can be re-run: it skips finished episodes.
+- **Result (finished 18:19):** 200 of 300 episodes, 47 GB.
+  - 10 tasks have 20 of 20: basketball_in_hoop, close_box, close_fridge, close_microwave, open_microwave, pick_up_cup, push_button, pour_from_cup_to_cup, put_plate_in_colored_dish_rack, wipe_desk.
+  - 5 tasks have 0 of 20: insert_onto_square_peg, open_box, press_switch, open_drawer, put_knife_in_knife_block.
+  - In those 5, every attempt fails one of two ways. RLBench's IK check says a waypoint is unreachable ("Can't reach waypoint"), or the planner finds no path to waypoint 0 or 1.
+  - Likely cause: the 8.5 cm longer TCP puts the wrist further from the waypoints than the stock Panda tip. This is not verified per task.
+  - Open decision (user): move the robot base closer for these tasks, accept the 10 tasks, or keep the stock tip for them.
+
