@@ -27,3 +27,22 @@ def test_task_title_names_soft_namespace():
     t = sr.task_title("data/entry_process/fr3duo_soft/skill_library_s2gt/handover_block/episode_0000003/qwen38_skill_v1")
     assert t.startswith("handover_block  (episode_0000003)") and "simulator contacts" in t and "fr3-duo-soft" in t
     assert "soft" not in sr.task_title("data/entry_process/skill_library_s2gt/a/episode_0000000/x")
+
+
+def test_plot_wrist_contact_writes_png(tmp_path):
+    import numpy as np
+    import plot_wrist_contact as pw
+    t = np.linspace(0, 2, 50)
+    est = {"left": (t > 1).astype(int), "right": np.zeros(50, int)}
+    opening = {"left": np.clip(2 - t, 0, 1), "right": np.ones(50)}
+    cmd = {"left": (t < 0.9).astype(float), "right": None}
+    out = tmp_path / "f.png"
+    pw.plot(t, est, est, opening, cmd, "synthetic", str(out))
+    assert out.stat().st_size > 1000
+
+
+def test_gt_runner_wrist_branch_dry_run():
+    import subprocess
+    r = subprocess.run(["bash", "-n", os.path.join(os.path.dirname(__file__), "..", "scripts", "phase_split",
+                                                   "run_skill_library_gt.sh")], capture_output=True)
+    assert r.returncode == 0, r.stderr
