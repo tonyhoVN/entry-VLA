@@ -7,7 +7,7 @@ column per arm, three rows sharing the frame axis:
   2. gripper state: measured finger opening (normalised, 1 = fully open) and the commanded gripper value
      (1 = open, 0 = closed) when the replay recorded it
   3. skill timeline: the Stage 2 phases of that arm (skill_library.json arm_timelines) from --gt-lib (simulator
-     contacts) and --est-lib (estimate), coloured by executor, VLA phases hatched, labelled "<skill id> <phase>";
+     contacts) and --est-lib (estimate), coloured by executor (VLA orange), labelled "<skill id> <phase>";
      below them the Stage 1 claims of that arm (grey)
 
   python scripts/phase_split/plot_wrist_contact.py --signals data/entry_process/fr3duo_soft/wrist_signals/lift_pot/episode_0000002 \\
@@ -65,7 +65,7 @@ def timeline(ax, libs, arm, n):
         for p in lib.get("arm_timelines", {}).get(arm, []):
             s, e = p["start_frame"], p["end_frame"] + 1
             ax.add_patch(Rectangle((s, y - 0.38), e - s, 0.76, fc=EXECUTOR.get(p["executor"], "#ccc"), ec="white",
-                                   lw=1, hatch="///" if p["executor"] == "vla" else None))
+                                   lw=1))
             if e - s > n * 0.045 and p["executor"] != "none":
                 ax.text((s + e) / 2, y, f"{p['skill']} {p['phase']}", ha="center", va="center", fontsize=6)
     for i, (sid, skill, s, e) in enumerate(stage1_claims(libs[0][1] or libs[-1][1], arm)):
@@ -87,15 +87,15 @@ def plot(est, gt, opening, cmd, libs, title, path):
     f = np.arange(n)
     for j, arm in enumerate(ARMS):
         a1, a2, a3 = axes[:, j]
-        a1.step(f, est[arm], where="post", color=LINE["est"], lw=2, label="estimated (wrist depth + gripper)")
+        a1.step(f, est[arm], where="post", color=LINE["est"], lw=2, label="estimated (wrist cam.)")
         if gt is not None:
-            a1.step(f, gt[arm], where="post", color=LINE["gt"], lw=1.2, ls="--", label="simulator contact (reference)")
+            a1.step(f, gt[arm], where="post", color=LINE["gt"], lw=1.2, ls="--", label="simulator")
         a1.set_yticks([0, 1], ["no contact", "contact"])
         a1.set_ylim(-0.15, 1.2)
         a1.set_title(f"{arm} arm: gripper-object contact", fontsize=10, loc="left")
-        a2.plot(f, opening[arm], color=LINE["est"], lw=2, label="measured opening")
+        a2.plot(f, opening[arm], color=LINE["est"], lw=2, label="measured")
         if cmd.get(arm) is not None:
-            a2.step(f, cmd[arm], where="post", color=LINE["gt"], lw=1.2, ls=":", label="commanded (1 open, 0 closed)")
+            a2.step(f, cmd[arm], where="post", color=LINE["gt"], lw=1.2, ls=":", label="commanded")
         a2.set_ylim(-0.05, 1.1)
         a2.set_ylabel("gripper (1 = open)", fontsize=8)
         a2.set_title(f"{arm} arm: gripper state", fontsize=10, loc="left")
@@ -106,9 +106,10 @@ def plot(est, gt, opening, cmd, libs, title, path):
             a.spines[["top", "right"]].set_visible(False)
         for a in (a1, a2):
             a.grid(alpha=0.25, lw=0.6)
-            a.legend(loc="center right", fontsize=7, frameon=False)
+            a.legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=6, frameon=False,
+                     handlelength=1.6, columnspacing=1.0, borderaxespad=0.1)
     axes[2, 1].legend(handles=[Patch(fc=EXECUTOR["motion_planner"], label="motion planner"),
-                               Patch(fc=EXECUTOR["vla"], hatch="///", label="VLA"),
+                               Patch(fc=EXECUTOR["vla"], label="VLA"),
                                Patch(fc=EXECUTOR["none"], label="none (waiting)")],
                       loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=7, frameon=False)
     axes[2, 0].set_xlim(0, n)
