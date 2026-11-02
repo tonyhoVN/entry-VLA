@@ -36,8 +36,14 @@ def test_plot_wrist_contact_writes_png(tmp_path):
     est = {"left": (t > 1).astype(int), "right": np.zeros(50, int)}
     opening = {"left": np.clip(2 - t, 0, 1), "right": np.ones(50)}
     cmd = {"left": (t < 0.9).astype(float), "right": None}
+    lib = {"arm_timelines": {"left": [{"skill": "S1", "phase": "travel", "executor": "motion_planner",
+                                       "start_frame": 0, "end_frame": 19},
+                                      {"skill": "S1", "phase": "grasp", "executor": "vla", "start_frame": 20,
+                                       "end_frame": 49}]},
+           "skills": [{"id": "S1", "skill": "pick_up", "claims": {"left": {"start_frame": 0, "end_frame": 40}}}]}
     out = tmp_path / "f.png"
-    pw.plot(t, est, est, opening, cmd, "synthetic", str(out))
+    pw.plot(est, est, opening, cmd, [("simulator contacts", lib), ("estimated contacts", None)], "synthetic", str(out))
+    assert pw.stage1_claims(lib, "left") == [("S1", "pick_up", 0, 40)] and pw.stage1_claims(lib, "right") == []
     assert out.stat().st_size > 1000
 
 

@@ -78,7 +78,8 @@ one() {
         >> "$L" 2>&1 || { echo "$t $E wrist signals failed ($L)"; return; }
     $PY scripts/phase_split/skill_refine.py --coarse "$C" --signals "$W" --out "$ROOT/skill_library_wrist/$t/$E/$TAG" \
         "${media[@]}" >> "$L" 2>&1 || { echo "$t $E estimate stage 2 failed ($L)"; return; }
-    $PY scripts/phase_split/plot_wrist_contact.py --signals "$W" --states "$ST" --out "$W/contact_gripper.png" \
+    $PY scripts/phase_split/plot_wrist_contact.py --signals "$W" --states "$ST" --gt-lib "$F" \
+        --est-lib "$ROOT/skill_library_wrist/$t/$E/$TAG" --out "$W/contact_gripper.png" \
         >> "$L" 2>&1 || echo "$t $E figure failed ($L)"
   fi
   echo "=== $t $E done $(date +%T)"
