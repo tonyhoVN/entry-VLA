@@ -849,6 +849,22 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Candidate fixes: run the pick until the gripper closes (not a fixed step count), or commit to the chunk once it
     predicts a close; plus the carry and place fixes above.
 
+## Deployment: place_empty_cup, 14 scenes (2026-11-03)
+- New option `robotwin.arm_allocation: scene_demo` (`run_robotwin_deploy.py`: `swap_free_arms`, `scene_entries`):
+  when the plan's arm has no demo skill in a scene, skills the plan left to either arm move to the other arm if that
+  arm has a demo skill for each. LABELLED ORACLE (same demo as the entry). Default `plan`. Test added; full suite 282
+  passed / 16 skipped.
+- Plan `runs/deploy/place_empty_cup_lib/` (Qwen3.8-27B, library skills): "Pick up the empty cup and place it on the
+  coaster" -> S1 pick_up, S2 place, both arm "any", allocated right.
+- Scenes: 14 of 20 have demo pick + place skills; 3, 6, 9, 10, 12, 14 are "slide the cup" demos, labelled as one slide
+  skill, so no entry. 8 scenes use the right arm, 6 the left (moved by scene_demo).
+- **Run** (server GPU 0, two runners; ready pose, 10 cm lift, 50 VLA steps open loop, LABELLED ORACLE entry, one
+  trial per scene): `runs/deploy/place_empty_cup_ready_lift_vla50_{A,B}/`. **Task success (simulator predicate):
+  14/14**, including val scenes 18 and 19 (12 are policy training scenes). Every pick closed at VLA step 19-21 and
+  lifted the cup 10-15 cm; final cup-coaster distance 2-28 mm. About 1 min per episode.
+- Contrast with place_dual_shoes (0/10): same pipeline, so the shoe failures are task-specific (grasp closure on the
+  shoe, carry over the box rim), not the ready / lift / transit machinery.
+
 ## Skill training-set videos (2026-10-31)
 - `scripts/visualization/pi05_skill_dataset_video.py`: renders the segments of `robotwin_skill_wristhead_{train,val}` as stored
   (head | skill-arm wrist, prompt, label, gripper state/command); one mp4 per segment + one per demo episode. Read-only.

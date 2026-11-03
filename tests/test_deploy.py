@@ -561,3 +561,33 @@ def test_robotwin_tcp_end_pose_and_resampling():
     assert np.allclose(np.asarray(e[:3]) + 0.12 * T[:3, 0], T[:3, 3]) and np.allclose(pose7_to_T(e)[:3, :3], T[:3, :3])
     pos, vel = resample_path(np.linspace([0.0, 0.0], [1.0, 2.0], 50), 15, 0.004)
     assert pos.shape == (15, 2) and np.allclose(pos[-1], [1.0, 2.0]) and np.allclose(vel[1:], vel[1])
+
+
+def test_scene_demo_arm_allocation_moves_free_arm_skills(tmp_path):
+    """The plan put the cup on the right arm; this scene's demo used the left arm (cup on the left)."""
+    import importlib.util
+    import os
+    spec = importlib.util.spec_from_file_location(
+        "run_robotwin_deploy", os.path.join(os.path.dirname(__file__), "..", "scripts", "deploy", "run_robotwin_deploy.py"))
+    rd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rd)
+    lib = {"skills": [
+        {"id": "S1", "skill": "pick_up", "arm": "left", "phases": [{"executor": "vla", "start_frame": 40, "end_frame": 80}]},
+        {"id": "S2", "skill": "place", "arm": "left", "phases": [{"executor": "vla", "start_frame": 120, "end_frame": 160}]}]}
+    d = tmp_path / "libs" / "cup" / "episode_0000000" / "t"
+    d.mkdir(parents=True)
+    (d / "skill_library.json").write_text(json.dumps(lib))
+    s = tmp_path / "states" / "cup" / "episode_0000000"
+    s.mkdir(parents=True)
+    np.savez(s / "states.npz", **{f"tcp_pose/{a}": np.tile([0, 0, 0, 1.0, 0, 0, 0], (200, 1)) for a in ARMS})
+    rt = {"task": "cup", "entry": {"libraries": str(tmp_path / "libs"), "states": str(tmp_path / "states"), "tag": "t"}}
+    g, _ = _graph({"skills": [{"skill": "pick_up", "arm": "any", "object": "cup"},
+                              {"skill": "place", "arm": "any", "object": "cup", "target": "coaster"}]},
+                  side_of=lambda n: "right")
+    assert [n["arms"] for n in g.nodes] == [["right"], ["right"]]
+    _, _, missing = rd.scene_entries(g, rt, 0)
+    assert missing == [("S1", "right"), ("S2", "right")]
+    g2 = rd.swap_free_arms(g)
+    _, m, missing = rd.scene_entries(g2, rt, 0)
+    assert not missing and m == {"S1": {"left": "S1 pick_up f40"}, "S2": {"left": "S2 place f120"}}
+    assert [x["state"] for x in g2.fsm()["left"]] == ["S1", "S2"] and g.nodes[0]["arms"] == ["right"]

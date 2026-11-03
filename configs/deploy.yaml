@@ -79,6 +79,8 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     states: data/entry_process/robotwin_states
     frame_rule: pre_contact_stop   # pre_contact_stop: where the demo arm stops before it picks up or places;
                                    # first_vla_frame: first frame of the demo skill's VLA phase (pi0.5 export entry)
+  arm_allocation: plan        # plan: the graph's arms; scene_demo: skills the plan left to either arm (arm "any") use
+                              # the arm of this scene's demo when the plan's arm has no demo skill (LABELLED ORACLE)
   vla_instruction: scene_library   # scene_library: per arm, the command of the demo skill that gives the entry (it
                                    # names this scene's objects; same LABELLED ORACLE demo); plan: the graph's command
   backend:                    # sim/robotwin/deploy_backend.py

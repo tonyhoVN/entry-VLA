@@ -13,6 +13,8 @@ skill ends the episode. Task success = RoboTwin's check_success() at the end (la
 Open loop (execution.vla_open_loop_steps=N > 0): no monitor and no model server; every VLA phase runs N control steps
 and ends unjudged; with execution.continue_on_failure=true the plan always runs to its end.
 execution.wait_for_retract_same_object: the second arm on the same object starts only after the first has parked.
+robotwin.arm_allocation=scene_demo: in a scene whose demo did the plan's free-arm skills (arm "any") with the other arm
+(e.g. the cup starts on the left), those skills move to that arm (same LABELLED ORACLE demo); plan: the graph's arms.
 The scene of episode k is RoboTwin's setup with seed.txt[k] of the demo config (same objects and poses as demo k).
 
 Needs, on the server: the pi0.5 skill server (policy.port) and the model server (monitor) running; run in the
@@ -68,6 +70,8 @@ def labels(cfg):
     if cfg["robotwin"].get("vla_instruction", "plan") == "scene_library":
         out.append("VLA instruction: per arm, the command of the demo skill that gives the entry (same LABELLED ORACLE "
                    "demo of this scene)")
+    if cfg["robotwin"].get("arm_allocation", "plan") == "scene_demo":
+        out.append("arms: skills the plan left to either arm use the arm of the same LABELLED ORACLE demo")
     out.append("motion phase keeps the gripper command of the arm's previous VLA phase")
     if cfg["robotwin"]["backend"].get("ready_joints") is not None:
         out.append("start and retreat: joint-space move to the fr3 ready configuration (no collision check)")
@@ -106,12 +110,33 @@ def check(cfg, eps):
         errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
     if rt["entry"].get("frame_rule", "first_vla_frame") not in FRAME_RULES:
         errs.append(f"robotwin.entry.frame_rule in {FRAME_RULES}")
+    if rt.get("arm_allocation", "plan") not in ("plan", "scene_demo"):
+        errs.append("robotwin.arm_allocation: plan or scene_demo")
     if rt.get("vla_instruction", "plan") not in ("plan", "scene_library"):
         errs.append("robotwin.vla_instruction: plan or scene_library")
     if not 0 <= ex.get("vla_open_loop_steps", 0) <= 1000:
         errs.append("execution.vla_open_loop_steps in [0, 1000] (0 = monitor)")
     if errs:
         raise SystemExit("config errors:\n- " + "\n- ".join(errs))
+
+
+def swap_free_arms(graph):
+    """Copy of ``graph`` with every node the plan left to either arm (arm "any") moved to the other arm."""
+    other = {"left": "right", "right": "left"}
+    g = tg.TaskGraph.from_dict(copy.deepcopy(graph.to_dict()))
+    for n in g.nodes:
+        if n.get("arm") == "any":
+            n["arms"] = [other[a] for a in n["arms"]]
+    return g
+
+
+def scene_entries(graph, rt, ep):
+    """(DatasetEntryPredictor, {node: {arm: matched demo skill or None}}, [(node, arm) without an entry])."""
+    lib, states = entry_paths(rt, ep)
+    entry = DatasetEntryPredictor(graph, lib, states, rt["entry"].get("frame_rule", "first_vla_frame"))
+    m = {n["id"]: {arm: (lambda e: e and f"{e['id']} {e['skill']} f{e['frame']}")(
+        match_node(graph, n, arm, entry.entries)) for arm in n["arms"]} for n in graph.nodes}
+    return entry, m, [(nid, arm) for nid, v in m.items() for arm, e in v.items() if e is None]
 
 
 def scene_graph(graph, entry, mode):
@@ -254,15 +279,18 @@ def main():
     graph = tg.TaskGraph.from_dict(json.load(open(a.graph)))
     entries, graphs = {}, {}
     for ep in eps:
-        lib, states = entry_paths(rt, ep)
-        entries[ep] = DatasetEntryPredictor(graph, lib, states, rt["entry"].get("frame_rule", "first_vla_frame"))
-        m = {n["id"]: {arm: (lambda e: e and f"{e['id']} {e['skill']} f{e['frame']}")(
-            match_node(graph, n, arm, entries[ep].entries)) for arm in n["arms"]} for n in graph.nodes}
+        g = graph
+        entries[ep], m, missing = scene_entries(g, rt, ep)
+        if missing and rt.get("arm_allocation", "plan") == "scene_demo":
+            g2 = swap_free_arms(graph)
+            e2, m2, missing2 = scene_entries(g2, rt, ep)
+            if not missing2:
+                g, entries[ep], m, missing = g2, e2, m2, missing2
+                print(f"episode {ep}: free-arm skills moved to the demo's arm")
         print(f"episode {ep}: {m}")
-        missing = [(nid, arm) for nid, v in m.items() for arm, e in v.items() if e is None]
         if missing:
             raise SystemExit(f"episode {ep}: no dataset entry for {missing}")
-        graphs[ep] = scene_graph(graph, entries[ep], rt.get("vla_instruction", "plan"))
+        graphs[ep] = scene_graph(g, entries[ep], rt.get("vla_instruction", "plan"))
         print(f"episode {ep} VLA instructions:",
               {n["id"]: n.get("vla_instruction_by_arm") or n["vla_instruction"] for n in graphs[ep].nodes})
     print("vla timeouts (s):", {n["id"]: (n.get("library") or {}).get("vla_timeout_s") for n in graph.nodes})

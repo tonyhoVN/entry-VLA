@@ -257,6 +257,12 @@ the k-th skill of that kind in the demo. Kinds are used rather than names becaus
 event differently (in two hanging_mug demos the hang is called "place" or "insert"). Demo skills of a kind the plan
 does not use, such as a "rotate", are skipped.
 
+**Which arm, per scene.** The plan is made once, so it fixes one arm for skills that either arm could do (arm "any").
+In single-arm tasks the demo uses the arm on the object's side (place_empty_cup: right when the cup starts on the right,
+left otherwise). With `robotwin.arm_allocation: scene_demo`, if the plan's arm has no matching demo skill in a scene,
+all "any" skills move to the other arm, provided that arm then has a demo skill for every one of them. This comes from
+the same demo as the oracle entry and carries the same label. The default, `plan`, keeps the plan's arms.
+
 **Timing.** One control step is 15 physics steps (0.06 s), the spacing of the training frames. A VLA waypoint (a move
 under 5 cm and 0.35 rad) is planned by cuRobo and executed in exactly one control step. A transit runs at cuRobo's own
 timing.
