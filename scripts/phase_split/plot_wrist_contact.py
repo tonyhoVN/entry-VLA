@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Per-episode figure of the observation-only contact estimate (scripts/phase_split/wrist_contact_signals.py): four
-panels sharing the frame axis (sim time in seconds on top), both arms in each panel (left blue, right green):
+rows sharing the frame axis (sim time in seconds on top), one column per arm:
   1. camera signal: fingertip gap (m) from the wrist-depth ROI, the depth evidence before any thresholding; breaks in
      the line = too few ROI points (unobserved). Grey lines: d_near / d_far, where the gap maps to contact
      probability 1 / 0
   2. gripper state: measured finger opening (m), commanded open/closed (dotted, drawn at full / zero opening) and the
      grasp cue (x: commanded closed + fingers stalled wider than an empty closure)
   3. contact: the estimate Stage 2 derives from 1 + 2 (event_segment.label_arm_multi, the mask
-     compare_contact_estimate.py scores), one lane per arm, with the simulator contact dashed (--states); red
+     compare_contact_estimate.py scores), with the simulator contact dashed (--states); red
      shading = the two disagree
-  4. skill timeline: Stage 2 phases (skill_library.json arm_timelines) per arm from --gt-lib (simulator contacts)
+  4. skill timeline: Stage 2 phases (skill_library.json arm_timelines) of that arm from --gt-lib (simulator contacts)
      and --est-lib (estimate), coloured by executor, labelled "<skill id> <skill>: <object>"; triangle = entry
      frame (planner -> VLA hand-off)
 
@@ -31,7 +31,7 @@ HERE = os.path.dirname(__file__)
 sys.path[:0] = [os.path.join(HERE, "..", "..", "src"), HERE]
 
 ARMS = ("left", "right")
-ARM_COLOR = {"left": "#2a6fdb", "right": "#1b9e77"}
+LINE = {"est": "#2a6fdb", "gt": "#e0780f"}          # estimate / measured vs simulator / commanded
 EXECUTOR = {"motion_planner": "#9cc3e6", "vla": "#f08a4b", "none": "#dcdcd8"}
 DISAGREE = "#e5484d"
 
@@ -78,14 +78,11 @@ def entries(lib, arm):
     return out
 
 
-def timeline(ax, libs, n):
-    """libs: [(row label, library or None)]; one bar row per (arm, library)."""
+def timeline(ax, libs, arm, n):
+    """libs: [(row label, library or None)]; one bar row per library for this arm."""
     from matplotlib.patches import Rectangle
-    rows = [(arm, name, lib) for arm in ARMS for name, lib in libs]
-    ticks = []
-    for k, (arm, name, lib) in enumerate(rows):
-        y = len(rows) - 1 - k
-        ticks.append((y, f"{arm} · {name}"))
+    for k, (name, lib) in enumerate(libs):
+        y = len(libs) - 1 - k
         if lib is None:
             ax.text(n / 2, y, "not available", ha="center", va="center", fontsize=7, color="#777")
             continue
@@ -94,14 +91,12 @@ def timeline(ax, libs, n):
             ax.add_patch(Rectangle((s, y - 0.36), e - s, 0.72, fc=EXECUTOR.get(p["executor"], "#ccc"), ec="white",
                                    lw=1))
         for _, label, s, e in skill_spans(lib, arm):
-            ax.plot([s, e + 1], [y + 0.40, y + 0.40], color=ARM_COLOR[arm], lw=1.2, solid_capstyle="butt")
+            ax.plot([s, e + 1], [y + 0.40, y + 0.40], color="#555", lw=1.2, solid_capstyle="butt")
             ax.text(s + 1, y, label, ha="left", va="center", fontsize=6, clip_on=True)
         for f in entries(lib, arm):
             ax.plot(f, y - 0.36, marker="^", ms=7, color="#222", mec="white", mew=0.6, clip_on=False, zorder=5)
-    ax.set_yticks([y for y, _ in ticks], [t for _, t in ticks], fontsize=7)
-    for (y, _), (arm, _, _) in zip(ticks, rows):
-        ax.get_yticklabels()[len(rows) - 1 - y].set_color(ARM_COLOR[arm])
-    ax.set_ylim(-0.6, len(rows) - 0.4)
+    ax.set_yticks(list(range(len(libs) - 1, -1, -1)), [name for name, _ in libs], fontsize=7)
+    ax.set_ylim(-0.6, len(libs) - 0.4)
 
 
 def plot(sig, est, gt, libs, thr, title, path, t=None):
@@ -112,65 +107,65 @@ def plot(sig, est, gt, libs, thr, title, path, t=None):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    fig, axes = plt.subplots(4, 1, sharex=True, figsize=(13, 10.5),
-                             gridspec_kw={"hspace": 0.38, "height_ratios": [1, 1, 0.9, 1.5]})
-    a1, a2, a3, a4 = axes
+    fig, axes = plt.subplots(4, 2, sharex=True, figsize=(16, 10.5),
+                             gridspec_kw={"hspace": 0.42, "wspace": 0.16, "height_ratios": [1, 1, 0.8, 0.9]})
     n = len(next(iter(sig.values()))["opening"])
     f = np.arange(n)
-    for arm in ARMS:
-        s, c = sig[arm], ARM_COLOR[arm]
-        a1.plot(f, s["gap"], color=c, lw=1.6, label=f"{arm} gap")
-        a2.plot(f, s["opening"], color=c, lw=1.8, label=f"{arm} measured")
-        if s["cmd"] is not None:
-            a2.step(f, np.asarray(s["cmd"], float) * s["max_opening"], where="post", color=c, lw=1.1, ls=":",
-                    label=f"{arm} commanded")
-        g = np.asarray(s["grasp"], bool)
-        a2.plot(f[g], s["opening"][g], ls="none", marker="x", ms=4, mew=1, color=c, label=f"{arm} grasp cue")
-    for k, name in (("d_near", "d_near (p = 1)"), ("d_far", "d_far (p = 0)")):
-        a1.axhline(thr[k], color="#666", lw=0.9, ls="--" if k == "d_near" else "-.")
-        a1.text(n, thr[k], f" {name} {thr[k] * 1000:.0f} mm", va="center", fontsize=6.5, color="#555", clip_on=False)
-    a1.set_yscale("symlog", linthresh=0.01, linscale=1.5)
-    a1.set_ylim(0, 0.4)
-    a1.set_ylabel("gap (m)", fontsize=8)
-    a1.set_title("1. camera signal: fingertip gap (breaks = unobserved)", fontsize=10, loc="left")
-    a2.set_ylim(-0.005, max(sig[a]["max_opening"] for a in ARMS) * 1.12)
-    a2.set_ylabel("opening (m)", fontsize=8)
-    a2.set_title("2. gripper state", fontsize=10, loc="left")
-    lane = {"left": 1.3, "right": 0.0}
-    for arm in ARMS:
-        y0, c = lane[arm], ARM_COLOR[arm]
-        if gt is not None:
-            bad = est[arm] != gt[arm]
-            a3.fill_between(f, y0 - 0.1, y0 + 1.1, where=bad, step="post", color=DISAGREE, alpha=0.18, lw=0)
-            a3.step(f, y0 + gt[arm], where="post", color=c, lw=1.1, ls="--")
-        a3.step(f, y0 + est[arm], where="post", color=c, lw=2)
-    a3.set_yticks([0, 1, 1.3, 2.3], ["right: no", "right: contact", "left: no", "left: contact"], fontsize=7)
-    a3.set_ylim(-0.2, 2.45)
-    a3.set_title("3. contact: estimate (1 + 2) vs simulator", fontsize=10, loc="left")
-    timeline(a4, libs, n)
-    a4.set_title("4. skill timeline (Stage 2 libraries)", fontsize=10, loc="left")
-    a4.set_xlabel("frame")
-    a4.set_xlim(0, n)
-    for a in axes:
-        a.spines[["top", "right"]].set_visible(False)
-    for a in (a1, a2, a3):
-        a.grid(alpha=0.25, lw=0.6)
+    max_open = max(sig[a]["max_opening"] for a in ARMS)
     legend = dict(loc="lower right", bbox_to_anchor=(1.0, 1.0), fontsize=6.5, frameon=False, handlelength=1.8,
                   columnspacing=1.0, borderaxespad=0.1)
-    a1.legend(ncol=2, **{**legend, "loc": "center right", "bbox_to_anchor": (1.0, 0.6)})
-    a2.legend(ncol=3, **legend)
-    a3.legend(handles=[Line2D([], [], color="#444", lw=2, label="estimated"),
-                       Line2D([], [], color="#444", lw=1.1, ls="--", label="simulator"),
-                       Patch(fc=DISAGREE, alpha=0.3, label="disagree")]
-              + [Line2D([], [], color=ARM_COLOR[a], lw=2, label=f"{a} arm") for a in ARMS], ncol=5, **legend)
-    a4.legend(handles=[Patch(fc=EXECUTOR["motion_planner"], label="motion planner"),
-                       Patch(fc=EXECUTOR["vla"], label="VLA"), Patch(fc=EXECUTOR["none"], label="none (waiting)"),
-                       Line2D([], [], ls="none", marker="^", color="#222", label="entry frame")], ncol=4, **legend)
-    if t is not None and len(t) == n and np.all(np.diff(t) >= 0) and t[-1] > t[0]:
+    seconds = t is not None and len(t) == n and np.all(np.diff(t) >= 0) and t[-1] > t[0]
+    if seconds:
         tu, iu = np.unique(t, return_index=True)   # replays can repeat a sim time
-        top = a1.secondary_xaxis("top", functions=(lambda x: np.interp(x, f, t), lambda s: np.interp(s, tu, f[iu])))
-        top.set_xlabel("sim time (s)", fontsize=8)
-        top.tick_params(labelsize=7)
+    for j, arm in enumerate(ARMS):
+        a1, a2, a3, a4 = axes[:, j]
+        s = sig[arm]
+        a1.plot(f, s["gap"], color=LINE["est"], lw=1.6, label="gap")
+        for k, ls in (("d_near", "--"), ("d_far", "-.")):
+            a1.axhline(thr[k], color="#666", lw=0.9, ls=ls, label=f"{k} {thr[k] * 1000:.0f} mm")
+        a1.set_yscale("symlog", linthresh=0.01, linscale=1.5)
+        a1.set_ylim(0, 0.4)
+        a1.set_ylabel("gap (m)", fontsize=8)
+        a1.set_title(f"{arm} arm: 1. camera signal, fingertip gap (breaks = unobserved)", fontsize=9.5, loc="left",
+                     pad=16 if seconds else 6)
+        a2.plot(f, s["opening"], color=LINE["est"], lw=1.8, label="measured")
+        if s["cmd"] is not None:
+            a2.step(f, np.asarray(s["cmd"], float) * s["max_opening"], where="post", color=LINE["gt"], lw=1.1,
+                    ls=":", label="commanded")
+        g = np.asarray(s["grasp"], bool)
+        a2.plot(f[g], s["opening"][g], ls="none", marker="x", ms=4, mew=1, color="#c0392b",
+                label="grasp cue")
+        a2.set_ylim(-0.005, max_open * 1.12)
+        a2.set_ylabel("opening (m)", fontsize=8)
+        a2.set_title(f"{arm} arm: 2. gripper state", fontsize=9.5, loc="left")
+        if gt is not None:
+            a3.fill_between(f, -0.1, 1.1, where=est[arm] != gt[arm], step="post", color=DISAGREE, alpha=0.18, lw=0,
+                            label="disagree")
+            a3.step(f, gt[arm], where="post", color=LINE["gt"], lw=1.2, ls="--", label="simulator")
+        a3.step(f, est[arm], where="post", color=LINE["est"], lw=2, label="estimated (1 + 2)")
+        a3.set_yticks([0, 1], ["no contact", "contact"], fontsize=7)
+        a3.set_ylim(-0.15, 1.2)
+        a3.set_title(f"{arm} arm: 3. gripper-object contact", fontsize=9.5, loc="left")
+        timeline(a4, libs, arm, n)
+        a4.set_title(f"{arm} arm: 4. skill timeline (Stage 2)", fontsize=9.5, loc="left")
+        a4.set_xlabel("frame")
+        for a in (a1, a2, a3, a4):
+            a.spines[["top", "right"]].set_visible(False)
+        for a in (a1, a2, a3):
+            a.grid(alpha=0.25, lw=0.6)
+            a.legend(ncol=3, **(legend if a is not a1 else {**legend, "loc": "center right",
+                                                              "bbox_to_anchor": (1.0, 0.45)}))
+        if seconds:
+            top = a1.secondary_xaxis("top", functions=(lambda x: np.interp(x, f, t),
+                                                       lambda v: np.interp(v, tu, f[iu])))
+            top.set_xlabel("sim time (s)", fontsize=7, labelpad=1)
+            top.tick_params(labelsize=7)
+    axes[3, 1].legend(handles=[Patch(fc=EXECUTOR["motion_planner"], label="motion planner"),
+                               Patch(fc=EXECUTOR["vla"], label="VLA"),
+                               Patch(fc=EXECUTOR["none"], label="none (waiting)"),
+                               Line2D([], [], ls="none", marker="^", color="#222", label="entry frame")],
+                      ncol=4, **legend)
+    axes[3, 0].set_xlim(0, n)
     fig.suptitle(title, fontsize=11, x=0.06, y=0.985, ha="left")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fig.savefig(path, dpi=130, bbox_inches="tight")
