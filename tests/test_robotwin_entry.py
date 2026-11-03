@@ -225,3 +225,24 @@ def test_unknown_config_key_raises(tmp_path):
                         "--config", str(cfg), "--dry-run"], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "PYTHONPATH": os.path.join(REPO, "src")})
     assert r.returncode != 0 and "stepz" in (r.stderr + r.stdout)
+
+
+def test_library_entry_rule_insert_as_place_and_tcp_check(tmp_path):
+    e = make_episode(str(tmp_path), 0, n_extra=False)
+    p = tmp_path / "lib" / "place_mug_cardbox" / e / "tagv1" / "skill_library.json"
+    lib = json.load(open(p))
+    lib["skills"][1].update(skill="insert", label="grounded")            # Stage 1 named the place "insert"
+    lib["skills"][0]["label"] = "grounded"
+    lib["skills"][0]["entry"] = {"frame": 12, "tcp": {"pos": [0.12, 0, 0], "quat_wxyz": [1, 0, 0, 0]}}
+    lib["skills"][1]["entry"] = {"frame": 27, "tcp": {"pos": [0.27, 0, 0], "quat_wxyz": [1, 0, 0, 0]}}
+    json.dump(lib, open(p, "w"))
+    rows, skipped = rte.list_skill_entries(str(tmp_path / "lib"), str(tmp_path / "states"), str(tmp_path / "f0"),
+                                           "place_mug_cardbox", "tagv1")
+    assert [(r["skill"], r["kind"], r["entry_frame"], r["frame_rule"]) for r in rows] == \
+        [("pick_up", "grasp", 12, "library_entry"), ("insert", "place", 27, "library_entry")]
+    assert rows[1]["object"] == "cardboard box" and not skipped
+    lib["skills"][1]["entry"]["tcp"]["pos"] = [0.30, 0, 0]               # 3 cm off the simulator TCP: rejected
+    json.dump(lib, open(p, "w"))
+    rows, skipped = rte.list_skill_entries(str(tmp_path / "lib"), str(tmp_path / "states"), str(tmp_path / "f0"),
+                                           "place_mug_cardbox", "tagv1")
+    assert len(rows) == 1 and "mm from states.npz" in skipped[0]["reason"]

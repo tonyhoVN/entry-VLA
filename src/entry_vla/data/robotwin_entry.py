@@ -8,9 +8,11 @@ Sources per RoboTwin episode (all produced elsewhere; this module only reads the
   <frame0>/<task>/<episode>/frame0_rgbd.npz               frame-0 RGB-D of every camera
                                                           (scripts/entry_model/render_robotwin_frame0_rgbd.py)
 
-Label (target): the measured TCP of the skill's arm at the skill's entry frame, chosen by
-``entry_vla.deploy.dataset_entry.library_entries`` (frame rule ``pre_contact_stop`` = what deployment uses, or
-``first_vla_frame``). Annotation only: the library and the simulator state never feed the model inputs.
+Label (target): the measured TCP of the skill's arm (states.npz) at the skill's entry frame. Frame rules:
+``library_entry`` (the frame Stage 2 wrote into ``skills[i].entry``; its stored TCP must agree with states.npz within
+``ENTRY_TOL_M``), or ``pre_contact_stop`` / ``first_vla_frame`` via ``entry_vla.deploy.dataset_entry.library_entries``.
+Skills are grouped by kind, so a place skill that Stage 1 named "insert" (kind place) is treated as a place.
+Annotation only: the library and the simulator state never feed the model inputs.
 
 Inputs (frame 0 only, deployable): the skill's entry object (``object`` for grasp/contact skills, ``target`` for
 place-kind skills: the place entry is relative to the container) is boxed by the VLM grounder and segmented by SAM in
@@ -44,6 +46,33 @@ ROBOTWIN_CAMERAS = {"head_camera": "head", "left_camera": "left_wrist", "right_c
 CAMERA_ROLES = {"head": "ego", "left_wrist": "wrist", "right_wrist": "wrist"}
 UNAVAILABLE = {"exo": "the fr3-duo-soft RoboTwin scene has no exo camera (head = ego, plus two wrist cameras)"}
 ARMS = ("left", "right")
+FRAME_RULES = ("library_entry", "pre_contact_stop", "first_vla_frame")
+ENTRY_TOL_M = 0.002
+
+
+def library_entry_frames(lib: Dict[str, Any], tcp_wxyz: Dict[str, np.ndarray]) -> tuple:
+    """({arm: [entry dicts as library_entries]}, problems) from the skills' own ``entry`` field."""
+    from ..geometry.rotations import quat_to_matrix
+    from ..perception.skill_decompose import SKILLS
+    out, bad = {a: [] for a in tcp_wxyz}, []
+    for s in lib["skills"]:
+        e, arm = s.get("entry"), s.get("arm")
+        if not e or arm not in tcp_wxyz or s.get("skill") not in SKILLS:
+            continue
+        f = int(e["frame"])
+        x = np.asarray(tcp_wxyz[arm][f], np.float64)
+        d = float(np.linalg.norm(x[:3] - np.asarray(e["tcp"]["pos"], np.float64)))
+        if d > ENTRY_TOL_M:
+            bad.append({"skill_id": s["id"], "reason": f"library entry TCP is {d * 1000:.1f} mm from states.npz at frame {f}"})
+            continue
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = quat_to_matrix(x[3:7], "wxyz"), x[:3]
+        out[arm].append({"id": s["id"], "skill": s["skill"], "kind": SKILLS[s["skill"]]["kind"], "label": s.get("label"),
+                         "frame": f, "frame_rule": "library_entry", "T_WE": T,
+                         "vla_instruction": s.get("vla_instruction") or ""})
+    for v in out.values():
+        v.sort(key=lambda e: e["frame"])
+    return out, bad
 
 
 @dataclass
@@ -101,10 +130,13 @@ def episode_split(index: int, val: Iterable[int], test: Iterable[int]) -> str:
 
 
 def list_skill_entries(libraries: str, states: str, frame0: str, task: str, tag: str,
-                       frame_rule: str = "pre_contact_stop", labels: Sequence[str] = ("accepted", "needs_review"),
+                       frame_rule: str = "library_entry",
+                       labels: Sequence[str] = ("grounded", "accepted", "needs_review"),
                        kinds: Optional[Sequence[str]] = None) -> tuple:
     """(rows, skipped): one row per single-arm library skill with an entry frame, in episode order."""
     from ..deploy.dataset_entry import library_entries
+    if frame_rule not in FRAME_RULES:
+        raise ValueError(f"frame_rule {frame_rule!r} not in {FRAME_RULES}")
     rows, skipped = [], []
     for path in sorted(glob.glob(os.path.join(libraries, task, "episode_*", tag, "skill_library.json"))):
         ep = path.split(os.sep)[-3]
@@ -115,8 +147,12 @@ def list_skill_entries(libraries: str, states: str, frame0: str, task: str, tag:
         lib = json.load(open(path))
         S = np.load(st)
         arms = [a for a in ARMS if f"tcp_pose/{a}" in S]
-        ents = library_entries(lib, {a: S[f"tcp_pose/{a}"] for a in arms},
-                               {a: S[f"gripper_cmd/{a}"] for a in arms if f"gripper_cmd/{a}" in S}, frame_rule)
+        if frame_rule == "library_entry":
+            ents, bad = library_entry_frames(lib, {a: S[f"tcp_pose/{a}"] for a in arms})
+            skipped += [{"episode": ep, **b} for b in bad]
+        else:
+            ents = library_entries(lib, {a: S[f"tcp_pose/{a}"] for a in arms},
+                                   {a: S[f"gripper_cmd/{a}"] for a in arms if f"gripper_cmd/{a}" in S}, frame_rule)
         by_id = {s["id"]: s for s in lib["skills"]}
         for s in lib["skills"]:
             if s.get("arm") not in ARMS:

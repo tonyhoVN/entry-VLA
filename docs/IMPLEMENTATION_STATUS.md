@@ -977,3 +977,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Library check (20 episodes):** all replays reproduce success. In both libraries every episode has pick up -> place on the scene_info arm (right 14, left 6), grounded, entry inside the skill and at the VLA-phase start, pick entry 34-52 before place entry 113-141; entry TCP 3-7 cm (xy) from the mug centre for pick and 6-11 cm from the box centre for place. Exceptions:
   - Episode 8, wrist library: both skills `no_physical_event`. The estimated contact is correct (right arm, frames 73-152), but Stage 1 gave arm "any" for both skills and anonymous estimated objects cannot be matched to the named mug, so the event stays unexplained. The simulator library resolves it by object identity (right arm). Fix to try: when only one arm has a physical event in the skill window, assign it.
   - Episodes 15 and 17, both libraries: Stage 1 named the second skill `insert` instead of `place` (arm and entry fine). Downstream stages should map insert -> place for this task or drop these skills.
+- Labels (2026-11-03, after Stage 2 commit 3c1af67): frame rule `library_entry` (Stage 2 `skills[i].entry` = first VLA
+  frame; TCP re-read from states.npz, must match the stored TCP within 2 mm); labels include `grounded` (s2gt has no
+  Stage 3). Server dry run on the real s2gt library: 40 samples (20 eps x pick_up + place), 0 skipped; train 28 / val 6
+  / test 6; episodes 15 and 17 name the place "insert" (kind place) and are grouped as place. Frame-0 renders not run yet.

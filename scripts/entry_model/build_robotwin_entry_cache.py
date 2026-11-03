@@ -35,8 +35,9 @@ def build_parser():
     ap.add_argument("--states", default="data/entry_process/fr3duo_soft/robotwin_states")
     ap.add_argument("--frame0", default="data/entry_process/fr3duo_soft/robotwin_frame0_rgbd")
     ap.add_argument("--cache", default="data/entry_train/robotwin_place_mug_cardbox_s2gt")
-    ap.add_argument("--frame-rule", default="pre_contact_stop", choices=["pre_contact_stop", "first_vla_frame"])
-    ap.add_argument("--labels", nargs="+", default=["accepted", "needs_review"])
+    ap.add_argument("--frame-rule", default="library_entry",
+                    choices=["library_entry", "pre_contact_stop", "first_vla_frame"])
+    ap.add_argument("--labels", nargs="+", default=["grounded", "accepted", "needs_review"])
     ap.add_argument("--kinds", nargs="*", default=None, help="skill kinds to keep (default all single-arm kinds)")
     ap.add_argument("--val-episodes", type=int, nargs="*", default=[14, 16, 18])
     ap.add_argument("--test-episodes", type=int, nargs="*", default=[11, 13, 17])
@@ -82,7 +83,7 @@ def build(a, grounder=None, segmenter=None):
                "unavailable": UNAVAILABLE}
     if a.dry_run:
         for r in rows:
-            print(f"{r['split']:5s} {r['episode']} {r['skill_id']:>4s} {r['arm']:5s} {r['skill']:8s} "
+            print(f"{r['split']:5s} {r['episode']} {r['skill_id']:>4s} {r['arm']:5s} {r['skill']:8s} {r['kind']:6s} "
                   f"frame {r['entry_frame']:4d} ({r['frame_rule']}) {r['object_role']}={r['object']!r}")
         for s in skipped:
             print("skip", json.dumps(s))
