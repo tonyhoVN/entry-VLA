@@ -963,3 +963,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Blocked on: 20 demos (entryvla-bd), Stage 2 s2gt library + `states.npz` for place_mug_cardbox. Server commands in
   `docs/ENTRY_POSE_DIFFUSION.md` §9. The deployment backend has no live depth yet (`live_depth=False`), needed to run the predictor
   in the loop.
+- Server (2026-11-03): the entry-model files above were rsynced into `~/ws_tony/entry-VLA` (new `scripts/entry_model/`;
+  the old flat `scripts/*entry_diffusion*.py` copies are untouched; the `src` modules they import match local). Server
+  dry runs of render (episode 19 -> seed 22), cache and train pass; 0 samples until the Stage 2 mug library exists.
+  The `entrytrain` env has no pytest, so the unit tests were run locally only. GPU 1 at check: 76.8 / 97.9 GB used.
