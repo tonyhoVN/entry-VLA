@@ -7,6 +7,7 @@
 #   EMB=fr3_duo_soft bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh embodiment   # soft-gripper variant
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh oidn     # OIDN 2.3.3 into SAPIEN (Blackwell denoiser)
 #   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh robodojo # RoboDojo source (read-only reference, no install)
+#   bash entry-VLA/scripts/robotwin/setup_robotwin_server.sh tasks    # link custom tasks (src/entry_vla/sim/robotwin/tasks)
 # Deviation from RoboTwin's scripts/requirements.txt: torch 2.7.1+cu128 instead of 2.4.1 (no sm_120 kernels in 2.4.1).
 # XPolicyLab and pytorch3d are skipped (policy lab not needed; pytorch3d has a fallback in envs/camera/camera.py).
 set -euo pipefail
@@ -24,7 +25,7 @@ CONDA=${CONDA:-$HOME/miniconda3}
 PY=$CONDA/envs/$ENV_NAME/bin/python
 source "$CONDA/etc/profile.d/conda.sh"
 
-phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment|oidn|robodojo}
+phase=${1:?usage: setup_robotwin_server.sh env|curobo|assets|embodiment|oidn|robodojo|tasks}
 case "$phase" in
 env)
   if [ ! -d "$RT/.git" ]; then
@@ -89,6 +90,14 @@ oidn)
     tar xzf "$EV/ext/oidn/oidn-$OIDN_VER.tgz" -C "$EV/ext/oidn" && rm -f "$EV/ext/oidn/oidn-$OIDN_VER.tgz"
   fi
   PY=$PY bash "$EV/scripts/robotwin/swap_sapien_oidn.sh" install "$EV/ext/oidn/oidn-$OIDN_VER.x86_64.linux"
+  ;;
+tasks)   # our own RoboTwin tasks: envs/<task>.py + description/task_instruction/<task>.json, symlinked from entry-VLA
+  for f in "$EV"/src/entry_vla/sim/robotwin/tasks/*.py; do
+    t=$(basename "$f" .py)
+    ln -sfn "$f" "$RT/envs/$t.py"
+    ln -sfn "$EV/configs/robotwin/task_instruction/$t.json" "$RT/description/task_instruction/$t.json"
+    echo "linked task $t"
+  done
   ;;
 *) echo "unknown phase $phase"; exit 2 ;;
 esac

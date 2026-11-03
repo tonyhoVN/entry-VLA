@@ -931,3 +931,12 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 
 
 - 2026-11-03: Added `docs/figures/pi05_defm_integration/`: editable DeFM–Pi0.5 integration diagram with PNG/SVG previews and provenance. Shows frozen depth features, trainable zero-gated residual fusion into wrist RGB tokens, prefix caching and action flow. XML validation passed (0 errors/warnings); offline preview visually checked. Native draw.io unavailable; no runtime/model changes or inference.
+
+## Custom RoboTwin task place_cup_plasticbox, fr3-duo-soft (2026-11-03)
+- **Task:** one arm picks up a cup and puts it inside an open plastic box. Source `src/entry_vla/sim/robotwin/tasks/place_cup_plasticbox.py` (RoboTwin task class, not an entry_vla module), templates `configs/robotwin/task_instruction/place_cup_plasticbox.json` (16 seen / 5 unseen, hand-written). `setup_robotwin_server.sh tasks` symlinks both into `ext/RoboTwin`.
+- **Objects (RoboTwin assets):** `021_cup` model 0 (rim grasps, as `place_empty_cup`), `062_plasticbox` models 3/5 (as `place_cans_plasticbox`, mass set to 0.5 kg). Box near the table centre, cup on a random side; that side's arm acts.
+- **Expert:** pre-shape gripper, rim grasp, lift 0.12 m, place the cup bottom 2 cm above the box floor centre, open, lift. Success = cup bottom within 5 cm (xy) and 3 cm (z) of the floor centre, cup upright, both grippers open.
+- **Fix found:** RoboTwin's `get_place_pose` aligns the cup's functional-point z axis to the target's. With the box frame as target this tipped the cup and every seed failed planning (0 of ~940 seeds in the first 30 min run). Target is now box floor xyz + the cup's current orientation.
+- **Checked (server, GPU 1):** `diagnose_seed.py` seed 0: plan and `check_success` pass, cup centred 1 mm from the box centre; the box was pushed ~1 cm. Expert replay only.
+- **Collection:** `CONFIG=demo_single_fr3duo_soft DATASET=demo_custom_fr3duo_soft TASK_TIMEOUT=1800 bash scripts/robotwin/collect_robodojo_fr3duo.sh place_cup_plasticbox`, output `data/raw/robotwin/demo_custom_fr3duo_soft/place_cup_plasticbox/fr3_duo_soft/`.
+- **Recorded (server, 2026-11-03):** 1 demo, seed 0 (first seed tried), 40 s. Left arm, 176 frames, head + 2 wrist cameras, joint + EE state/action, 30 MB. Last video frame checked: cup upright inside the box. Instructions filled from the templates.

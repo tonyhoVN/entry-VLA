@@ -1,0 +1,30 @@
+{
+  "full_description": "use one arm to pick up the cup from the table and put it inside the plastic box",
+  "schema": "{A} notifies the cup, {B} notifies the plastic box, {a} notifies the arm that moves the cup",
+  "preference": "num of words should not exceed 12",
+  "seen": [
+    "Pick up {A} and put it inside {B}.",
+    "Use {a} to place {A} into {B}.",
+    "Grab {A} and drop it in {B}.",
+    "Lift {A} from the table and set it in {B}.",
+    "With {a}, move {A} into {B}.",
+    "Put {A} in {B}.",
+    "Take {A} and place it inside {B}.",
+    "Use {a} to pick {A} and put it in {B}.",
+    "Grasp {A}, carry it over {B}, and release it inside.",
+    "Move {A} from the table into {B}.",
+    "Pick {A} up with {a} and set it inside {B}.",
+    "Place {A} inside {B}.",
+    "Lift {A} and lower it into {B}.",
+    "Using {a}, grab {A} and put it into {B}.",
+    "Transfer {A} into {B}.",
+    "Pick up {A}, then place it in {B}."
+  ],
+  "unseen": [
+    "Get {A} into {B}.",
+    "Use {a} to store {A} in {B}.",
+    "Drop {A} into {B}.",
+    "Hold {A} and put it inside {B}.",
+    "Set {A} down inside {B} using {a}."
+  ]
+}
