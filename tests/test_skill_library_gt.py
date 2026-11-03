@@ -34,16 +34,22 @@ def test_plot_wrist_contact_writes_png(tmp_path):
     import plot_wrist_contact as pw
     t = np.linspace(0, 2, 50)
     est = {"left": (t > 1).astype(int), "right": np.zeros(50, int)}
-    opening = {"left": np.clip(2 - t, 0, 1), "right": np.ones(50)}
-    cmd = {"left": (t < 0.9).astype(float), "right": None}
+    gt = {"left": (t > 1.1).astype(int), "right": np.zeros(50, int)}
+    gap = np.where(t < 1.5, np.clip(0.2 - 0.2 * t, 0, None), np.nan)
+    sig = {"left": {"gap": gap, "opening": np.clip(2 - t, 0, 1) * 0.08, "max_opening": 0.08,
+                    "cmd": (t < 0.9).astype(float), "grasp": t > 1.2},
+           "right": {"gap": np.full(50, np.nan), "opening": np.full(50, 0.08), "max_opening": 0.08, "cmd": None,
+                     "grasp": np.zeros(50, bool)}}
     lib = {"arm_timelines": {"left": [{"skill": "S1", "phase": "travel", "executor": "motion_planner",
                                        "start_frame": 0, "end_frame": 19},
                                       {"skill": "S1", "phase": "grasp", "executor": "vla", "start_frame": 20,
                                        "end_frame": 49}]},
-           "skills": [{"id": "S1", "skill": "pick_up", "claims": {"left": {"start_frame": 0, "end_frame": 40}}}]}
+           "skills": [{"id": "S1", "skill": "pick_up", "arm": "left", "object": "cup", "entry": {"frame": 20}}]}
     out = tmp_path / "f.png"
-    pw.plot(est, est, opening, cmd, [("simulator contacts", lib), ("estimated contacts", None)], "synthetic", str(out))
-    assert pw.stage1_claims(lib, "left") == [("S1", "pick_up", 0, 40)] and pw.stage1_claims(lib, "right") == []
+    pw.plot(sig, est, gt, [("simulator", lib), ("estimate", None)], {"d_near": 0.003, "d_far": 0.015},
+            "synthetic", str(out), t=t)
+    assert pw.skill_spans(lib, "left") == [("S1", "S1 pick_up: cup", 0, 49)] and pw.skill_spans(lib, "right") == []
+    assert pw.entries(lib, "left") == [20] and pw.entries(lib, "right") == []
     assert out.stat().st_size > 1000
 
 
