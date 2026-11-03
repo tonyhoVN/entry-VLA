@@ -114,6 +114,14 @@ def table(rows):
     return "\n".join(lines)
 
 
+def select_libs(est_lib, tag, tasks=None):
+    """Estimate-library files <est_lib>/<task>/episode_*/<tag>/skill_library.json, optionally only for `tasks`."""
+    libs = sorted(glob.glob(os.path.join(est_lib, "*", "episode_*", tag, "skill_library.json")))
+    if tasks:
+        libs = [p for p in libs if p.split(os.sep)[-4] in set(tasks)]
+    return libs
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tag", default="qwen38_skill_v1")
@@ -125,13 +133,14 @@ def main():
     ap.add_argument("--min-run", type=int, default=3, help="contact runs shorter than this are not interactions")
     ap.add_argument("--tol", type=int, default=5, help="frames of slack when matching interactions by overlap")
     ap.add_argument("--config", default=eps.DEFAULT_CONFIG)
+    ap.add_argument("--tasks", nargs="*", default=None, help="only these task folders (default: all)")
     ap.add_argument("--out", required=True, help="output prefix (.txt table, .json per-episode rows)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     cfg = load_config(a.config, [])
     P = es.EventParams(**{**cfg["params"], "cap": es.EventParams().cap})
     evalset = eps_range(a.eval_eps)
-    libs = sorted(glob.glob(os.path.join(a.est_lib, "*", "episode_*", a.tag, "skill_library.json")))
+    libs = select_libs(a.est_lib, a.tag, a.tasks)
     if a.dry_run:
         print(json.dumps({"episodes": len(libs), "eval_eps": sorted(evalset)}))
         return

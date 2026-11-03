@@ -58,3 +58,55 @@ def test_gt_runner_wrist_branch_dry_run():
     r = subprocess.run(["bash", "-n", os.path.join(os.path.dirname(__file__), "..", "scripts", "phase_split",
                                                    "run_skill_library_gt.sh")], capture_output=True)
     assert r.returncode == 0, r.stderr
+
+
+def _fake_dataset(root, dataset, task, eps):
+    raw = root / "data" / "raw" / "robotwin" / dataset / task / "fr3_duo_soft"
+    for sub in ("data", "instruction"):
+        (raw / sub).mkdir(parents=True, exist_ok=True)
+    for i in eps:
+        for p in (raw / "data" / f"episode_{i:07d}.hdf5", raw / "instruction" / f"episode_{i:07d}.json"):
+            p.write_text("{}")
+            os.utime(p, (0, 0))  # old file: not "still being written"
+    return raw
+
+
+def test_gt_runner_dataset_and_task_filter_dry_run(tmp_path):
+    import subprocess
+    script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "phase_split",
+                                          "run_skill_library_gt.sh"))
+    _fake_dataset(tmp_path, "demo_custom_fr3duo_soft", "place_mug_cardbox", [0, 1])
+    _fake_dataset(tmp_path, "demo_custom_fr3duo_soft", "place_cup_cardbox", [0])
+    env = {**os.environ, "DRY": "1", "WRIST": "1", "DATASET": "demo_custom_fr3duo_soft", "TASKS": "place_mug_cardbox",
+           "EPS": "0 1 2", "PY": "/bin/true"}
+    r = subprocess.run(["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "2 episodes to do: data/raw/robotwin/demo_custom_fr3duo_soft (config demo_robodojo_fr3duo_soft)" in r.stdout
+    assert "place_cup_cardbox" not in r.stdout
+    assert "compare -> logs/phase_split/wrist_contact_compare_fr3duo_soft_place_mug_cardbox" in r.stdout
+    env.pop("TASKS")  # all tasks of the dataset, comparison name unchanged
+    r = subprocess.run(["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert "3 episodes to do" in r.stdout and "compare -> logs/phase_split/wrist_contact_compare_fr3duo_soft\n" in r.stdout
+
+
+def test_compare_select_libs_task_filter(tmp_path):
+    import compare_contact_estimate as cce
+    for t in ("place_mug_cardbox", "hanging_mug"):
+        d = tmp_path / t / "episode_0000000" / "tagx"
+        d.mkdir(parents=True)
+        (d / "skill_library.json").write_text("{}")
+    assert len(cce.select_libs(str(tmp_path), "tagx")) == 2
+    got = cce.select_libs(str(tmp_path), "tagx", ["place_mug_cardbox"])
+    assert len(got) == 1 and "place_mug_cardbox" in got[0]
+
+
+def test_replay_save_path_dry_run(tmp_path):
+    import subprocess
+    (tmp_path / "rt" / "scripts").mkdir(parents=True)
+    (tmp_path / "rt" / "scripts" / "collect_data.py").write_text("")
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts", "robotwin", "replay_object_states.py")
+    r = subprocess.run([sys.executable, script, "--robotwin-root", str(tmp_path / "rt"), "--task", "t", "--config", "c",
+                        "--episode", "0", "--out", str(tmp_path / "o"), "--save-path", str(tmp_path / "raw"),
+                        "--dry-run"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert str(tmp_path / "raw") in r.stdout

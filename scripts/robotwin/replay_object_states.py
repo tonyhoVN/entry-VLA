@@ -254,6 +254,8 @@ class Recorder:
 
 
 def replay(env, args, a):
+    if a.save_path:  # dataset moved after collection (e.g. collect_robodojo_fr3duo.sh DATASET=...)
+        args["save_path"] = a.save_path
     with open(os.path.join(args["save_path"], "seed.txt")) as fh:
         seeds = [int(s) for s in fh.read().split()]
     seed = seeds[a.episode]
@@ -294,15 +296,20 @@ def main():
     ap.add_argument("--skip-geometry", default=r"^(ground|wall)$", help="regex of actors whose geometry is not sampled")
     ap.add_argument("--wrist-depth", type=int, default=0, metavar="STRIDE",
                     help="also save wrist-camera depth every STRIDE pixels (wrist_depth.npz); 0 = off")
+    ap.add_argument("--save-path", default=None,
+                    help="episode folder (seed.txt, _traj_data, instruction) if not <config save_path>/<config>/<task>/"
+                         "<embodiment>, e.g. data/raw/robotwin/demo_custom_fr3duo_soft/<task>/fr3_duo_soft")
     ap.add_argument("--dry-run", action="store_true", help="check paths only; no simulator")
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)
+    a.save_path = os.path.abspath(a.save_path) if a.save_path else None
     root = os.path.abspath(a.robotwin_root)
     cd_path = os.path.join(root, "scripts", "collect_data.py")
     if not os.path.isfile(cd_path):
         raise SystemExit(f"not found: {cd_path}")
     if a.dry_run:
-        print(json.dumps({"collect_data": cd_path, "out": a.out, "task": a.task, "episode": a.episode}))
+        print(json.dumps({"collect_data": cd_path, "out": a.out, "task": a.task, "episode": a.episode,
+                          "save_path": a.save_path}))
         return
     os.chdir(root)
     sys.path[:0] = [root, os.path.join(root, "scripts")]

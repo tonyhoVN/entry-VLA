@@ -16,7 +16,11 @@
 #
 #   bash scripts/phase_split/run_skill_library_gt.sh                       # all soft tasks, episodes 0-19, Qwen3.8
 #   TASKS=hanging_mug EPS=0 BACKEND=deepseek bash scripts/phase_split/run_skill_library_gt.sh
-# Env: CONFIG (demo_robodojo_fr3duo_soft), NS (fr3duo_soft), TASKS (default: every task folder of CONFIG),
+#   DATASET=demo_custom_fr3duo_soft TASKS=place_mug_cardbox WRIST=1 bash scripts/phase_split/run_skill_library_gt.sh
+# Env: CONFIG (demo_robodojo_fr3duo_soft), DATASET (data/raw/robotwin folder holding the demos, default CONFIG; e.g.
+#      demo_custom_fr3duo_soft after collect_robodojo_fr3duo.sh DATASET=...), NS (fr3duo_soft),
+#      TASKS (default: every task folder of DATASET; if set, the comparison covers only these tasks and its output
+#      name ends in _<tasks>),
 #      EPS ("0 1 ... 19"), BACKEND (qwen38: needs serve_vlm.sh serve qwen38_27b; deepseek: needs $DEEPSEEK_API_KEY),
 #      TAG (<BACKEND>_skill_v1), BASE_URL (qwen38 server, http://localhost:8000/v1), GPU (replay, 1), JOBS (2),
 #      MEDIA (1: timeline, contact sheet, skill clips), REDO=1 (redo every step), DRY=1 (list episodes and exit),
@@ -28,8 +32,10 @@ TAG=${TAG:-${BACKEND}_skill_v1}; BASE_URL=${BASE_URL:-http://localhost:8000/v1};
 MEDIA=${MEDIA:-1}; EPS=${EPS:-$(seq 0 19)}; WRIST=${WRIST:-0}; STRIDE=${STRIDE:-2}; WRIST_OVERRIDES=${WRIST_OVERRIDES:-}
 PY=${PY:-$HOME/miniconda3/envs/robotwin/bin/python}
 export PATH=$(dirname "$PY"):$PATH
-ROOT=data/entry_process/$NS; RAWC=data/raw/robotwin/$CONFIG
+DATASET=${DATASET:-$CONFIG}; ROOT=data/entry_process/$NS; RAWC=data/raw/robotwin/$DATASET
 [ -d "$RAWC" ] || { echo "no $RAWC"; exit 1; }
+CMP_OUT=logs/phase_split/wrist_contact_compare_$NS; CMP_TASKS=()
+if [ -n "${TASKS:-}" ]; then read -ra CMP_TASKS <<< "$TASKS"; CMP_OUT=${CMP_OUT}_$(IFS=+; echo "${CMP_TASKS[*]}"); fi
 TASKS=${TASKS:-$(ls "$RAWC")}
 mkdir -p logs/phase_split/gt_$NS
 JOBLIST=()
@@ -45,8 +51,8 @@ for t in $TASKS; do
     JOBLIST+=("$t $i $RAW")
   done
 done
-echo "${#JOBLIST[@]} episodes to do: $CONFIG -> $ROOT, Stage 1 $BACKEND ($TAG), $(date)"
-[ "${DRY:-0}" = 1 ] && { printf '  %s\n' "${JOBLIST[@]}" | head -40; exit 0; }
+echo "${#JOBLIST[@]} episodes to do: $RAWC (config $CONFIG) -> $ROOT, Stage 1 $BACKEND ($TAG), $(date)"
+[ "${DRY:-0}" = 1 ] && { printf '  %s\n' "${JOBLIST[@]}" | head -40; [ "$WRIST" = 1 ] && echo "compare -> $CMP_OUT"; exit 0; }
 [ "$BACKEND" = deepseek ] && [ -z "${DEEPSEEK_API_KEY:-}" ] && { echo "set DEEPSEEK_API_KEY"; exit 1; }
 one() {
   local t=$1 i=$2 RAW=$3 E; E=$(printf episode_%07d "$i")
@@ -56,7 +62,7 @@ one() {
   local wd=(); [ "$WRIST" = 1 ] && wd=(--wrist-depth "$STRIDE")
   if [ ! -f "$ST/states.npz" ] || { [ "$WRIST" = 1 ] && [ ! -f "$ST/wrist_depth.npz" ]; } || [ "$new" = 1 ]; then
     CUDA_VISIBLE_DEVICES=$GPU $PY scripts/robotwin/replay_object_states.py --robotwin-root ext/RoboTwin --task "$t" \
-        --config "$CONFIG" --episode "$i" --out "$ST" "${wd[@]}" > "$L" 2>&1 || { echo "$t $E replay failed ($L)"; return; }
+        --config "$CONFIG" --save-path "$RAW" --episode "$i" --out "$ST" "${wd[@]}" > "$L" 2>&1 || { echo "$t $E replay failed ($L)"; return; }
   fi
   for arm in left right; do
     if [ ! -f "$V/arm_$arm.mp4" ] || [ "$new" = 1 ]; then
@@ -90,5 +96,5 @@ export -f one; export PY TAG GPU CONFIG NS ROOT BACKEND BS_URL MEDIA REDO WRIST 
 printf '%s\n' "${JOBLIST[@]}" | xargs -P "$JOBS" -I{} bash -c 'one $@' _ {}
 [ "$WRIST" = 1 ] && $PY scripts/phase_split/compare_contact_estimate.py --tag "$TAG" --gt-lib $ROOT/skill_library_s2gt \
     --est-lib $ROOT/skill_library_wrist --states $ROOT/robotwin_states --signals $ROOT/wrist_signals \
-    --out logs/phase_split/wrist_contact_compare_$NS
+    ${CMP_TASKS[@]:+--tasks "${CMP_TASKS[@]}"} --out "$CMP_OUT"
 echo GT_DONE "$(date)"
