@@ -6,7 +6,7 @@
 render:          # scripts/entry_model/render_robotwin_frame0_rgbd.py (robotwin env): frame-0 RGB-D of all cameras
   robotwin_root: ext/RoboTwin
   task: place_mug_cardbox
-  task_config: demo_single_fr3duo_soft          # the RoboTwin config the demos were collected with
+  task_config: demo_robodojo_fr3duo_soft        # config the 20 demos were collected with (entryvla-bd 27ae081)
   data_dir: data/raw/robotwin/demo_custom_fr3duo_soft/place_mug_cardbox/fr3_duo_soft   # seed.txt + _traj_data
   out_root: data/entry_process/fr3duo_soft/robotwin_frame0_rgbd
 
@@ -19,9 +19,10 @@ cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain
   cache: data/entry_train/robotwin_place_mug_cardbox_s2gt
   frame_rule: pre_contact_stop                  # same entry frame as deployment (deploy/dataset_entry.py)
   labels: [accepted, needs_review]
-  # episode-level split (scene seeds); never tune on test
-  val_episodes: [14, 15, 16]
-  test_episodes: [17, 18, 19]
+  # episode-level split (scene seeds); never tune on test. Arm per episode (scene_info.json): left 1 5 14 15 17 19,
+  # right the other 14. One left episode per held-out set: train 4 L / 10 R, val 1 L / 2 R, test 1 L / 2 R.
+  val_episodes: [14, 16, 18]
+  test_episodes: [11, 13, 17]
   cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered
   crop_cams: [head, skill_wrist]                # head = ego; the scene has no exo camera (declared, not substituted)
   text_template: "{arm} arm: {instruction}"

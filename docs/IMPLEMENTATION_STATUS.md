@@ -953,7 +953,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `evaluation/entry_pose_eval.py` (medoid, min-over-K, spread, nearest-demo and group-mean baselines),
   `utils/cli_config.py` (YAML section -> argparse defaults, unknown keys raise), scripts
   `render_robotwin_frame0_rgbd.py` / `build_robotwin_entry_cache.py` / `predict_robotwin_entry.py`, config
-  `configs/entry_model/robotwin_place_mug_cardbox.yaml` (val eps 14-16, test 17-19, cuda:1, bf16, batch 32).
+  `configs/entry_model/robotwin_place_mug_cardbox.yaml` (val eps 14/16/18, test 11/13/17 = one left-arm episode each, train 4 L / 10 R; task config demo_robodojo_fr3duo_soft; cuda:1, bf16, batch 32).
 - Changed: `train_entry_diffusion.py` (`--config`, groups, shared metrics; **bug fix: `best.pt` used to be saved on
   non-improving evaluations**, so earlier RLBench `report.json` numbers came from the wrong checkpoint),
   `embed_vlm_features.py` (`--config`, `--dry-run`). Metric keys: `best_of_S_*` -> `min_over_K_*`, `per_task` -> `per_group`.

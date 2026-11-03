@@ -38,8 +38,8 @@ def build_parser():
     ap.add_argument("--frame-rule", default="pre_contact_stop", choices=["pre_contact_stop", "first_vla_frame"])
     ap.add_argument("--labels", nargs="+", default=["accepted", "needs_review"])
     ap.add_argument("--kinds", nargs="*", default=None, help="skill kinds to keep (default all single-arm kinds)")
-    ap.add_argument("--val-episodes", type=int, nargs="*", default=[14, 15, 16])
-    ap.add_argument("--test-episodes", type=int, nargs="*", default=[17, 18, 19])
+    ap.add_argument("--val-episodes", type=int, nargs="*", default=[14, 16, 18])
+    ap.add_argument("--test-episodes", type=int, nargs="*", default=[11, 13, 17])
     ap.add_argument("--cloud-cams", nargs="+", default=["head", "left_wrist", "right_wrist"])
     ap.add_argument("--crop-cams", nargs="+", default=["head", "skill_wrist"])
     ap.add_argument("--text-template", default="{arm} arm: {instruction}")
@@ -59,6 +59,12 @@ def build_parser():
     return ap
 
 
+def arm_counts(rows):
+    """{split: {arm: number of episodes}} (an episode's arm = the arms of its samples)."""
+    eps = {(r["split"], r["episode"], r["arm"]) for r in rows}
+    return {s: dict(collections.Counter(a for s2, _, a in eps if s2 == s)) for s in ("train", "val", "test")}
+
+
 def build(a, grounder=None, segmenter=None):
     rows, skipped = list_skill_entries(a.libraries, a.states, a.frame0, a.task, a.tag, a.frame_rule, a.labels, a.kinds)
     if a.max_samples:
@@ -70,6 +76,7 @@ def build(a, grounder=None, segmenter=None):
                "split": dict(collections.Counter(r["split"] for r in rows)),
                "group": dict(collections.Counter(r["group"] for r in rows)),
                "episodes": dict(collections.Counter(r["split"] for r in {(r["episode"], r["split"]): r for r in rows}.values())),
+               "arms_by_split": arm_counts(rows),
                "missing_frame0": sorted({r["episode"] for r in rows if not os.path.exists(r["frame0"])}),
                "frame_rule": dict(collections.Counter(r["frame_rule"] for r in rows)),
                "unavailable": UNAVAILABLE}
@@ -123,9 +130,10 @@ def build(a, grounder=None, segmenter=None):
     E = index["episodes"]
     index["sample_counts"] = {s: sum(e["split"] == s for e in E) for s in ("train", "val", "test")}
     index["episode_counts"] = {s: len({e["episode"] for e in E if e["split"] == s}) for s in ("train", "val", "test")}
+    index["arms_by_split"] = arm_counts([e for e in E])
     os.makedirs(a.cache, exist_ok=True)
     json.dump(index, open(os.path.join(a.cache, "index.json"), "w"), indent=1)
-    print(f"samples {index['sample_counts']}, episodes {index['episode_counts']}, {len(index['skipped'])} skipped, "
+    print(f"samples {index['sample_counts']}, episodes {index['episode_counts']}, arms {index['arms_by_split']}, {len(index['skipped'])} skipped, "
           f"{time.time() - t0:.0f}s")
     return index
 

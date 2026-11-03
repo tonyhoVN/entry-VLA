@@ -207,6 +207,7 @@ train:
     index = b.build(a, FakeGrounder([20, 20, 30, 30]), FakeSegmenter())
     assert index["sample_counts"] == {"train": 4, "val": 2, "test": 2}
     assert index["episode_counts"] == {"train": 2, "val": 1, "test": 1}
+    assert index["arms_by_split"] == {"train": {"right": 1, "left": 1}, "val": {"right": 1}, "test": {"left": 1}}
     assert {e["group"] for e in index["episodes"]} == {f"place_mug_cardbox/{k}/{a_}" for k in ("grasp", "place")
                                                        for a_ in ("left", "right")}
     assert index["split_rule"]["by"] == "episode" and "exo" in index["unavailable"]

@@ -291,7 +291,7 @@ Prepared 2026-11-03; not trained yet.
 | Cloud | wrist + front, voxel grid | head + both wrists, **merged and not filtered** (voxel grid only) |
 | Crops | front | head (ego) + the skill arm's wrist; the scene has **no exo camera**, so asking for one raises an error |
 | Depth | RLBench depth | the demo HDF5 has none: frame 0 is re-rendered as RGB-D in the simulator (`render_robotwin_frame0_rgbd.py`) |
-| Split | by seed | by RoboTwin episode (scene seed): val 14-16, test 17-19 |
+| Split | by seed | by RoboTwin episode (scene seed): val 14, 16, 18; test 11, 13, 17 (one left-arm episode each; train 4 left / 10 right) |
 
 Two-arm skills (paired entries) are not handled by this reader and are listed as skipped in `index.json`.
 
