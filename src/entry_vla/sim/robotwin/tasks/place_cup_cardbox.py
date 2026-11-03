@@ -26,7 +26,11 @@ FLAPS_OPEN = [1.4, 1.4]                             # hanging down the outer wal
 
 class place_cup_cardbox(Base_Task):
     BOX_SCALE = 0.18
-    OBJ_XLIM = [[0.2, 0.3], [-0.3, -0.2]]   # right / left side of the box
+    BOX_SCALE_RANGE = None                  # (lo, hi): box scale drawn uniformly per seed instead of BOX_SCALE
+    BOX_XLIM = [-0.03, 0.03]
+    OBJ_XLIM = [[0.2, 0.3], [-0.3, -0.2]]   # right / left side of the box; None = from the box edge (OBJ_CLEARANCE)
+    OBJ_CLEARANCE = 0.1                     # m, box body edge -> object centre, when OBJ_XLIM is None
+    OBJ_XMAX = 0.32                         # m, |x| limit of the object centre, when OBJ_XLIM is None
     BOTTOM_FP = 0
     LIFT = 0.12                             # m, world z, before moving over the box
 
@@ -34,16 +38,16 @@ class place_cup_cardbox(Base_Task):
         super()._init_task_env_(**kwags)
 
     def load_cardbox(self, xlim, ylim):
-        pose = rand_pose(xlim=xlim, ylim=ylim, zlim=[0.741 - BOX_BODY_MIN[2] * self.BOX_SCALE], rotate_rand=False,
+        pose = rand_pose(xlim=xlim, ylim=ylim, zlim=[0.741 - BOX_BODY_MIN[2] * self.box_scale], rotate_rand=False,
                          qpos=[1, 0, 0, 0])
         loader = self.scene.create_urdf_loader()
-        loader.scale = self.BOX_SCALE
+        loader.scale = self.box_scale
         loader.fix_root_link = True
         loader.load_multiple_collisions_from_file = True
         art = loader.load_multiple("assets/objects/037_box/426/mobility.urdf")[0][0]
         art.set_pose(pose)
         art.set_name("037_box")
-        box = ArticulationActor(art, {"scale": self.BOX_SCALE, "extents": (BOX_BODY_MAX - BOX_BODY_MIN).tolist()})
+        box = ArticulationActor(art, {"scale": self.box_scale, "extents": (BOX_BODY_MAX - BOX_BODY_MIN).tolist()})
         box.set_qpos(np.array(FLAPS_OPEN))
         return box
 
@@ -66,9 +70,15 @@ class place_cup_cardbox(Base_Task):
 
     def load_actors(self):
         # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
-        self.cardbox = self.load_cardbox(xlim=[-0.03, 0.03], ylim=[-0.12, -0.06])
+        self.box_scale = (float(np.random.uniform(*self.BOX_SCALE_RANGE)) if self.BOX_SCALE_RANGE else self.BOX_SCALE)
+        self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=[-0.12, -0.06])
         tag = np.random.randint(0, 2)
-        self.cup, self.obj_name = self.load_object(self.OBJ_XLIM[tag])
+        if self.OBJ_XLIM is None:
+            lo, hi = self.box_body_world()
+            xlim = [[hi[0] + self.OBJ_CLEARANCE, self.OBJ_XMAX], [-self.OBJ_XMAX, lo[0] - self.OBJ_CLEARANCE]][tag]
+        else:
+            xlim = self.OBJ_XLIM[tag]
+        self.cup, self.obj_name = self.load_object(xlim)
 
         self.add_prohibit_area(self.cup, padding=0.05)
         lo, hi = self.box_body_world()
@@ -78,7 +88,7 @@ class place_cup_cardbox(Base_Task):
     def box_body_world(self):
         """World AABB corners (min, max) of the box body (root is fixed and z-up, so translation only)."""
         p = self.cardbox.get_pose().p
-        return p + BOX_BODY_MIN * self.BOX_SCALE, p + BOX_BODY_MAX * self.BOX_SCALE
+        return p + BOX_BODY_MIN * self.box_scale, p + BOX_BODY_MAX * self.box_scale
 
     def box_floor_center(self):
         """World [x, y, z] of the box's inner floor centre (bottom + 1 cm floor allowance)."""
@@ -114,6 +124,7 @@ class place_cup_cardbox(Base_Task):
             "{B}": "037_box/base0",
             "{a}": str(arm_tag),
         }
+        self.info["box_scale"] = self.box_scale   # saved per episode in scene_info.json
         return self.info
 
     def check_success(self):

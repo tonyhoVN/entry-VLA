@@ -2,18 +2,20 @@
 
 place_cup_cardbox (linked next to this file into <RoboTwin>/envs/) with the cup replaced by RoboTwin's 039_mug,
 models 0-9 and the same random handle yaw as hanging_mug. Mugs are 11-13 cm tall with up to ~18 cm footprint incl.
-the handle (model_data extents x scale), so the carton is larger (scale 0.22: 21.7 x 30.6 x 9.9 cm) and the mug starts
-further out. Grasp: RoboTwin picks among the mug's 6 annotated side grasps. Functional point 1 = mug bottom.
+the handle (model_data extents x scale), so the carton is larger: scale drawn per seed from [0.20, 0.25]
+(19.7-24.7 x 27.8-34.8 x 9.0-11.2 cm; until 2026-11-03 fixed 0.22), box centre x in [-0.04, 0.04], mug centre >= 0.10 m
+beyond the box edge (|x| <= 0.32). Grasp: RoboTwin picks among the mug's 6 annotated side grasps. Functional point 1 = mug bottom.
 """
 
 from .place_cup_cardbox import *
 
 
 class place_mug_cardbox(place_cup_cardbox):
-    BOX_SCALE = 0.22
-    OBJ_XLIM = [[0.24, 0.3], [-0.3, -0.24]]   # box half-width 0.109 + mug half-footprint <= 0.09 + margin
+    BOX_SCALE_RANGE = (0.20, 0.25)
+    BOX_XLIM = [-0.04, 0.04]
+    OBJ_XLIM = None                           # box edge + 0.10 (mug half-footprint <= 0.09) .. 0.32
     BOTTOM_FP = 1
-    LIFT = 0.15                               # walls 0.099 m
+    LIFT = 0.15                               # walls 0.090-0.112 m
 
     def load_object(self, xlim):
         mug_id = np.random.choice(range(10))
