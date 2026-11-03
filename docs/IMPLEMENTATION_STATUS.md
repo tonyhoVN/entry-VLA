@@ -913,3 +913,5 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Likely cause: the 8.5 cm longer TCP puts the wrist further from the waypoints than the stock Panda tip. This is not verified per task.
   - Open decision (user): move the robot base closer for these tasks, accept the 10 tasks, or keep the stock tip for them.
 
+
+- 2026-11-03: Added `docs/figures/pi05_defm_integration/`: editable DeFM–Pi0.5 integration diagram with PNG/SVG previews and provenance. Shows frozen depth features, trainable zero-gated residual fusion into wrist RGB tokens, prefix caching and action flow. XML validation passed (0 errors/warnings); offline preview visually checked. Native draw.io unavailable; no runtime/model changes or inference.
