@@ -182,7 +182,7 @@ candidates are fallbacks for reachability, usually nearby samples from the same 
 estimate.
 
 **Training evaluation uses the same rule** (S = 16). `medoid_*` measures exactly what deployment uses,
-and `best_of_S_*` shows how much better a perfect choice among the samples could be (§6).
+and `min_over_K_*` shows how much better a perfect choice among the samples could be (§6).
 
 ## 6. Metrics and model selection
 
@@ -192,11 +192,16 @@ Evaluated every `--eval-every` steps on the val split (S = 16 samples per episod
 |---|---|
 | `medoid_pos_m`, `medoid_rot_rad` | Error of the medoid sample, i.e. what deployment uses |
 | `sample1_*` | Error of one random sample |
-| `best_of_S_*` | Oracle minimum over samples: shows whether the right mode is in the distribution |
+| `min_over_K_*` | Oracle minimum over the K samples (was `best_of_S_*`): shows whether the right mode is in the distribution |
 | `sample_spread_m` | Mean distance of samples to their mean |
-| `task_mean_*` | Baseline: mean train entry pose of the same task, relative to the object centroid |
+| `task_mean_*` | Baseline: mean train entry pose of the same group (task; RoboTwin: task/kind/arm), relative to the object centroid |
+| `nearest_demo_*` | Baseline "nearest demo entry": the entry of the train demo of the same group whose object centroid is nearest, re-applied relative to the query object |
 
 - **Checkpoint selection:** `best.pt` minimises `medoid_pos_m + 0.1 * medoid_rot_rad` on val.
+  - Fixed 2026-11-03: until then `best.pt` was written at evaluations that did NOT improve, so the final
+    `report.json` (and §8) were computed on the last non-improving checkpoint, not the best one. Runs made before
+    this fix should be re-evaluated before their numbers are cited.
+- Metrics live in `src/entry_vla/evaluation/entry_pose_eval.py`; `report.json` has `per_group` and `per_query`.
 - **Early stopping:** `--patience K` stops after K evaluations without improvement.
 - **Test split:** evaluated once at the end with `best.pt`.
 - **Report:** `report.json` (per task as well).
@@ -270,3 +275,58 @@ $PY scripts/entry_model/predict_entry_diffusion.py --ckpt runs/entry_diffusion_a
 - **Poor tasks:** open_drawer, wipe_desk, insert_onto_square_peg, close_fridge.
 - **Downstream:** over the 75-seed multi-task rollouts, predicted entries within 5 cm of the demo entry
   were reached in 36 of 73 runs.
+
+## 9. RoboTwin skill-library variant (place_mug_cardbox, fr3-duo-soft)
+
+Prepared 2026-11-03; not trained yet.
+
+**What changes from the RLBench pipeline.**
+
+| | RLBench (§1-§7) | RoboTwin |
+|---|---|---|
+| Label | TCP 10 frames before the first contact | TCP at the skill's entry frame in the Stage 2 skill library (`pre_contact_stop`, the deployment rule, `deploy/dataset_entry.py`) |
+| Samples | one per episode | one per single-arm skill (pick-up and place of the mug) |
+| Entry object | contact object | grasp: the manipulated object; place: the target (cardboard box) |
+| Text | instruction | `"<arm> arm: <skill VLA instruction>"`, so the arm is in the condition |
+| Cloud | wrist + front, voxel grid | head + both wrists, **merged and not filtered** (voxel grid only) |
+| Crops | front | head (ego) + the skill arm's wrist; the scene has **no exo camera**, so asking for one raises an error |
+| Depth | RLBench depth | the demo HDF5 has none: frame 0 is re-rendered as RGB-D in the simulator (`render_robotwin_frame0_rgbd.py`) |
+| Split | by seed | by RoboTwin episode (scene seed): val 14-16, test 17-19 |
+
+Two-arm skills (paired entries) are not handled by this reader and are listed as skipped in `index.json`.
+
+**Files.** Reader `src/entry_vla/data/robotwin_entry.py`; scripts `scripts/entry_model/{render_robotwin_frame0_rgbd,
+build_robotwin_entry_cache,predict_robotwin_entry}.py`; config `configs/entry_model/robotwin_place_mug_cardbox.yaml`
+(sections `render`, `cache`, `embed`, `train`, `predict`; flags override); tests `tests/test_robotwin_entry.py`.
+
+**Evaluation.** On the held-out episodes: medoid position / rotation error (what deployment uses), min-over-K
+(K = 16), sample spread (to detect collapse), against the nearest-demo-entry and group-mean baselines, per
+group (task/kind/arm). This is offline agreement with demo entries. Task success comes from the deployment runs.
+
+**Server commands** (entry-VLA root, tmux `train_VLA_tony`; after the 20 demos, the s2gt library and `states.npz`
+exist for place_mug_cardbox). The training env uses `cuda:1` from the config; the render pins GPU 1 itself.
+
+```bash
+cd ~/ws_tony/entry-VLA && mkdir -p logs/entry_model
+C=configs/entry_model/robotwin_place_mug_cardbox.yaml
+PY=~/miniconda3/envs/entrytrain/bin/python
+# 0) check render.task_config / render.data_dir in $C match the collection (config and output folder of the 20 demos)
+# 1) frame-0 RGB-D of every episode (robotwin env, one process per episode)
+for i in $(seq 0 19); do CUDA_VISIBLE_DEVICES=1 timeout 600 ~/miniconda3/envs/robotwin/bin/python \
+    scripts/entry_model/render_robotwin_frame0_rgbd.py --config $C --episode $i 2>&1 | tail -1; done \
+    | tee logs/entry_model/render_frame0_place_mug_cardbox.log      # hdf5_frame0_rgb_mad should be a few levels
+# 2) cache: list skills / entry frames / split first, then detect + build
+$PY scripts/entry_model/build_robotwin_entry_cache.py --config $C --dry-run
+$PY scripts/entry_model/build_robotwin_entry_cache.py --config $C 2>&1 | tee logs/entry_model/cache_place_mug_cardbox.log
+# 3) frozen Qwen3-VL features, 4) training (val selection, test once at the end -> report.json)
+$PY scripts/entry_model/embed_vlm_features.py --config $C
+$PY scripts/entry_model/train_entry_diffusion.py --config $C --dry-run
+$PY scripts/entry_model/train_entry_diffusion.py --config $C 2>&1 | tee logs/entry_model/train_place_mug_cardbox.log
+# 5) one held-out prediction (skill fields from that episode's library)
+$PY scripts/entry_model/predict_robotwin_entry.py --config $C \
+    --frame0 data/entry_process/fr3duo_soft/robotwin_frame0_rgbd/place_mug_cardbox/episode_0000017/frame0_rgbd.npz \
+    --arm right --skill pick_up --instruction "<S1 vla_instruction>" --object "<S1 object>" --out runs/entry_pred/mug_ep17_S1.json
+# Labels from the observation-only library instead: add to steps 2-4
+#   --libraries data/entry_process/fr3duo_soft/skill_library_wrist --cache data/entry_train/robotwin_place_mug_cardbox_wrist
+#   (and --out runs/entry_diffusion/robotwin_place_mug_cardbox_wrist for training)
+```

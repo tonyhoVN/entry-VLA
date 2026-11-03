@@ -945,3 +945,21 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **place_mug_cardbox, 20 demos (2026-11-03, user-approved Stage 1 of TASK.md only):** box scale now drawn per seed from [0.20, 0.25] (19.7-24.7 x 27.8-34.8 x 9.0-11.2 cm; recorded as `box_scale` in scene_info.json), box centre x [-0.04, 0.04], y [-0.12, -0.06]; mug centre 0.10 m beyond the box edge on a random side (|x| <= 0.32), y [-0.2, 0.05]; mug model 0-9 and handle yaw random. Config `demo_robodojo_fr3duo_soft` (20 demos, domain randomization off), GPU 1, 8 min.
   - Result: 20 successes in 23 seeds (failed 10, 18, 20). Drawn: mug models 0, 2-8 (1 and 9 not drawn), box scale 0.201-0.249, right arm 14 / left 6. 158-189 frames per episode (median 175.5), equal across state, action and the 3 cameras; 100 instructions each; 598 MB. Success = RoboTwin `check_success` (simulator predicate); expert replay only.
   - Path `data/raw/robotwin/demo_custom_fr3duo_soft/place_mug_cardbox/fr3_duo_soft/`. The earlier fixed-scale (0.22) 1-demo set was renamed `place_mug_cardbox_fixedscale022_v0` (contents untouched).
+
+## Entry-pose diffusion for RoboTwin place_mug_cardbox, prep (2026-11-03)
+- Method and file list: `docs/ENTRY_POSE_DIFFUSION.md` §9. New: `data/robotwin_entry.py` (skill-library reader: entry =
+  `library_entries` frame, `pre_contact_stop`; frame-0 Qwen3-VL + SAM cloud, head + both wrists merged unfiltered;
+  crops head + skill wrist; text "<arm> arm: <instruction>"; exo declared unavailable; two-arm skills skipped),
+  `evaluation/entry_pose_eval.py` (medoid, min-over-K, spread, nearest-demo and group-mean baselines),
+  `utils/cli_config.py` (YAML section -> argparse defaults, unknown keys raise), scripts
+  `render_robotwin_frame0_rgbd.py` / `build_robotwin_entry_cache.py` / `predict_robotwin_entry.py`, config
+  `configs/entry_model/robotwin_place_mug_cardbox.yaml` (val eps 14-16, test 17-19, cuda:1, bf16, batch 32).
+- Changed: `train_entry_diffusion.py` (`--config`, groups, shared metrics; **bug fix: `best.pt` used to be saved on
+  non-improving evaluations**, so earlier RLBench `report.json` numbers came from the wrong checkpoint),
+  `embed_vlm_features.py` (`--config`, `--dry-run`). Metric keys: `best_of_S_*` -> `min_over_K_*`, `per_task` -> `per_group`.
+- Verified locally: `tests/test_robotwin_entry.py` 9 passed (synthetic library/states/RGB-D, fake detector); full suite
+  291 passed / 16 skipped (entryvla); `--dry-run` and `--help` of all five scripts. Not run: the frame-0 render (needs
+  the RoboTwin env), detection, VLM features, training, prediction.
+- Blocked on: 20 demos (entryvla-bd), Stage 2 s2gt library + `states.npz` for place_mug_cardbox. Server commands in
+  `docs/ENTRY_POSE_DIFFUSION.md` §9. The deployment backend has no live depth yet (`live_depth=False`), needed to run the predictor
+  in the loop.

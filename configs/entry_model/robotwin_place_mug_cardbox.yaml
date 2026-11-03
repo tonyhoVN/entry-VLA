@@ -1,0 +1,65 @@
+# Entry-pose diffusion for the RoboTwin task place_mug_cardbox on fr3-duo-soft (TASK.md stage 4).
+# One section per script; command-line flags override. Paths are relative to the entry-VLA root on the server.
+# Labels come from the simulator-contact skill library (s2gt); swap libraries for skill_library_wrist to train on the
+# observation-only estimate instead (keep the same split).
+
+render:          # scripts/entry_model/render_robotwin_frame0_rgbd.py (robotwin env): frame-0 RGB-D of all cameras
+  robotwin_root: ext/RoboTwin
+  task: place_mug_cardbox
+  task_config: demo_single_fr3duo_soft          # the RoboTwin config the demos were collected with
+  data_dir: data/raw/robotwin/demo_custom_fr3duo_soft/place_mug_cardbox/fr3_duo_soft   # seed.txt + _traj_data
+  out_root: data/entry_process/fr3duo_soft/robotwin_frame0_rgbd
+
+cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain env)
+  task: place_mug_cardbox
+  libraries: data/entry_process/fr3duo_soft/skill_library_s2gt
+  tag: qwen38_skill_v1
+  states: data/entry_process/fr3duo_soft/robotwin_states
+  frame0: data/entry_process/fr3duo_soft/robotwin_frame0_rgbd
+  cache: data/entry_train/robotwin_place_mug_cardbox_s2gt
+  frame_rule: pre_contact_stop                  # same entry frame as deployment (deploy/dataset_entry.py)
+  labels: [accepted, needs_review]
+  # episode-level split (scene seeds); never tune on test
+  val_episodes: [14, 15, 16]
+  test_episodes: [17, 18, 19]
+  cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered
+  crop_cams: [head, skill_wrist]                # head = ego; the scene has no exo camera (declared, not substituted)
+  text_template: "{arm} arm: {instruction}"
+  grounding_template: "move the gripper to the {object}"
+  n_points: 2048
+  crop_size: 224
+  voxel_m: 0.005
+  detector: qwen_sam
+  vlm: Qwen/Qwen3-VL-4B-Instruct
+  segmenter: sam2.1
+  device: cuda:1
+  seed: 0
+
+embed:           # scripts/entry_model/embed_vlm_features.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_s2gt
+  model_id: Qwen/Qwen3-VL-4B-Instruct
+  device: cuda:1
+  batch: 8
+
+train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
+  cache: data/entry_train/robotwin_place_mug_cardbox_s2gt
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt
+  device: cuda:1
+  precision: bf16
+  steps: 6000                                   # ~28 train samples (14 eps x 2 skills): keep short, early stop
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16                                   # K for medoid / min-over-K at evaluation
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0

@@ -1,0 +1,226 @@
+"""RoboTwin skill-library reader for the entry-pose diffusion cache, metrics and baselines (synthetic fixtures only)."""
+
+import json
+import os
+import subprocess
+import sys
+import types
+
+import numpy as np
+import pytest
+
+from entry_vla.data import robotwin_entry as rte
+from entry_vla.evaluation.entry_pose_eval import nearest_demo, pose_metrics, ranked_candidates
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+T_LEN = 40
+
+
+def _skill(sid, skill, arm, obj, target, vla_start, label="accepted", coordination="single"):
+    return {"id": sid, "skill": skill, "arm": arm, "object": obj, "target": target, "label": label,
+            "coordination": coordination, "vla_instruction": f"{skill} the {obj}",
+            "phases": [{"executor": "motion_planner", "start_frame": vla_start - 5, "end_frame": vla_start - 1},
+                       {"executor": "vla", "start_frame": vla_start, "end_frame": vla_start + 5}]}
+
+
+def make_episode(root, ep, arm="right", n_extra=True):
+    """Library + states for one episode: pick_up (frame 10) and place (frame 25) by ``arm``."""
+    e = f"episode_{ep:07d}"
+    skills = [_skill("S1", "pick_up", arm, "blue mug", None, 10), _skill("S2", "place", arm, "blue mug", "cardboard box", 25)]
+    if n_extra:
+        skills += [_skill("S3", "pick_up", "both", "tray", None, 30), _skill("S4", "pick_up", arm, "cup", None, 32, label="rejected")]
+    lib_dir = os.path.join(root, "lib", "place_mug_cardbox", e, "tagv1")
+    os.makedirs(lib_dir)
+    json.dump({"skills": skills}, open(os.path.join(lib_dir, "skill_library.json"), "w"))
+    st = os.path.join(root, "states", "place_mug_cardbox", e)
+    os.makedirs(st)
+    tcp = {}
+    for a in ("left", "right"):
+        x = np.zeros((T_LEN, 7))
+        x[:, 0] = np.arange(T_LEN) * 0.01 + ep * 0.1          # x position encodes the frame (and episode)
+        x[:, 3] = 1.0                                          # quaternion wxyz identity
+        tcp[f"tcp_pose/{a}"] = x
+        tcp[f"gripper_cmd/{a}"] = np.r_[np.ones(20), np.zeros(T_LEN - 20)]
+    np.savez(os.path.join(st, "states.npz"), **tcp)
+    return e
+
+
+def test_list_skill_entries(tmp_path):
+    make_episode(str(tmp_path), 0)
+    rows, skipped = rte.list_skill_entries(str(tmp_path / "lib"), str(tmp_path / "states"), str(tmp_path / "f0"),
+                                           "place_mug_cardbox", "tagv1", frame_rule="first_vla_frame")
+    assert [(r["skill_id"], r["arm"], r["entry_frame"]) for r in rows] == [("S1", "right", 10), ("S2", "right", 25)]
+    assert rows[0]["object"] == "blue mug" and rows[0]["object_role"] == "object"
+    assert rows[1]["object"] == "cardboard box" and rows[1]["object_role"] == "target"   # place: relative to the box
+    assert np.isclose(rows[1]["T_WE"][0, 3], 0.25) and rows[0]["grip_open"] == 1.0 and rows[1]["grip_open"] == 0.0
+    reasons = {s.get("skill_id"): s["reason"] for s in skipped}
+    assert "two-arm" in reasons["S3"] and "label" in reasons["S4"]
+
+
+def test_episode_split():
+    assert [rte.episode_split(i, [1], [2]) for i in (0, 1, 2)] == ["train", "val", "test"]
+    with pytest.raises(ValueError):
+        rte.episode_split(0, [1], [1])
+
+
+# ----------------------------------------------------------------- synthetic RGB-D views
+H = W = 64
+K = np.array([[60.0, 0, 32], [0, 60.0, 32], [0, 0, 1]])
+
+
+def view(cam_xy, obj_rows, obj_cols):
+    """Camera 1 m above the table looking straight down (OpenCV axes), object top 0.1 m above the table."""
+    T = np.eye(4)
+    T[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T[:3, 3] = [cam_xy[0], cam_xy[1], 1.0]
+    d = np.full((H, W), 1.0, np.float32)
+    d[obj_rows, obj_cols] = 0.9
+    rgb = np.zeros((H, W, 3), np.uint8)
+    rgb[obj_rows, obj_cols] = [0, 0, 255]
+    return rte.View(rgb=rgb, depth_m=d, valid=d > 0, K=K, T_WC=T)
+
+
+class FakeGrounder:
+    def __init__(self, box):
+        self.box, self.calls = box, []
+
+    def locate(self, rgb, text):
+        self.calls.append(text)
+        return types.SimpleNamespace(bbox_xyxy=self.box, label="obj")
+
+
+class FakeSegmenter:
+    def segment(self, rgb, box):
+        x0, y0, x1, y1 = [int(v) for v in box]
+        m = np.zeros(rgb.shape[:2], bool)
+        m[y0:y1, x0:x1] = True
+        return m
+
+
+def views3():
+    return {"head": view((0.0, 0.0), slice(20, 30), slice(20, 30)),
+            "left_wrist": view((0.0, 0.0), slice(20, 30), slice(20, 30)),
+            "right_wrist": view((0.05, 0.0), slice(20, 30), slice(17, 27))}
+
+
+def test_skill_sample_canonical_frame_and_cameras():
+    row = {"arm": "right", "skill": "pick_up", "vla_instruction": "pick up the blue mug", "object": "blue mug",
+           "kind": "grasp", "entry_frame": 10, "frame_rule": "first_vla_frame", "grip_open": 1.0, "skill_id": "S1",
+           "object_role": "object", "T_WE": np.eye(4)}
+    row["T_WE"][:3, 3] = [0.1, 0.2, 0.3]
+    g = FakeGrounder([20, 20, 30, 30])
+    s = rte.skill_sample(row, views3(), g, FakeSegmenter(), ["head"], ["head", "skill_wrist"], n_points=64,
+                         crop_size=32, voxel_m=0.0)
+    assert s["crop_cams"].tolist() == ["head", "right_wrist"] and s["crops"].shape == (2, 32, 32, 3)
+    assert str(s["instruction"]) == "right arm: pick up the blue mug" and "blue mug" in g.calls[0]
+    assert np.allclose(s["obj_points"][:, :3].mean(0), 0, atol=5e-3)              # canonical: centred
+    assert np.isclose(s["centroid"][2], 0.1, atol=1e-5)                          # object top at z = 0.1
+    assert np.allclose(s["tgt_pos_C"], np.array([0.1, 0.2, 0.3]) - s["centroid"], atol=1e-6)
+    assert np.allclose(s["tgt_rot"], np.eye(3)) and str(s["arm"]) == "right"
+    assert "exo" in json.loads(str(s["unavailable"]))
+
+
+def test_views_are_merged_not_filtered():
+    """A mask leak in one view (table pixels) must stay in the merged cloud: no cross-view filtering."""
+    v = views3()
+    one = rte.object_inputs({"head": v["head"]}, "x", FakeGrounder([20, 20, 30, 30]), FakeSegmenter(), ["head"],
+                            ["head"], n_points=32, voxel_m=0.0)
+    leak = rte.object_inputs({"head": v["head"], "left_wrist": v["left_wrist"]}, "x", FakeGrounder([15, 15, 35, 35]),
+                             FakeSegmenter(), ["head", "left_wrist"], ["head"], n_points=32, voxel_m=0.0)
+    assert int(leak["n_obj_points_raw"]) == 2 * 20 * 20 and int(one["n_obj_points_raw"]) == 10 * 10
+
+
+def test_unavailable_and_unknown_cameras_raise():
+    with pytest.raises(ValueError, match="exo"):
+        rte.resolve_cameras(["exo"], "left", ["head"])
+    with pytest.raises(ValueError, match="left_wrist"):
+        rte.resolve_cameras(["skill_wrist"], "left", ["head"])
+
+
+def test_load_frame0_roundtrip(tmp_path):
+    v = views3()["head"]
+    p = tmp_path / "frame0_rgbd.npz"
+    np.savez(p, format=np.array(rte.FRAME0_FORMAT), depth_units=np.array("m"), cameras=np.array(["head"]),
+             **{"rgb/head": v.rgb, "depth/head": v.depth_m, "K/head": v.K, "T_WC/head": v.T_WC})
+    out = rte.load_frame0(str(p))
+    assert out["head"].valid.all() and np.allclose(out["head"].T_WC, v.T_WC)
+
+
+# ----------------------------------------------------------------- metrics and baselines
+def test_pose_metrics_and_nearest_demo():
+    rng = np.random.default_rng(0)
+    train = {"group": np.array(["a", "a", "b"]), "centroid": np.array([[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]),
+             "tgt_pos_C": np.array([[0.1, 0, 0], [0.2, 0, 0], [0.3, 0, 0.0]]), "tgt_rot": np.stack([np.eye(3)] * 3)}
+    P, R, j = nearest_demo(train, np.array([[0.9, 0, 0], [0.9, 0, 0]]), np.array(["a", "b"]))
+    assert j.tolist() == [1, 2]                                         # same group only
+    tp = np.array([[0.2, 0, 0], [0.0, 0, 0]])
+    tR = np.stack([np.eye(3)] * 2)
+    S = np.repeat(tp[:, None], 5, 1) + rng.normal(0, 0.01, (2, 5, 3))
+    S[:, 0] = tp + 0.3                                                  # one outlier sample
+    Rs = np.broadcast_to(np.eye(3), (2, 5, 3, 3)).copy()
+    Rs[0, 1] = np.diag([-1.0, -1.0, 1.0])                               # gripper pi flip: zero symmetric error
+    res = pose_metrics(S, Rs, tp, tR, np.array(["a", "b"]), np.array([[0.9, 0, 0], [0.9, 0, 0]]), train)
+    assert res["K"] == 5 and res["min_over_K_pos_m"] <= res["medoid_pos_m"] < 0.05
+    assert res["medoid_rot_rad"] < 1e-6 and res["sample1_pos_m"] > 0.4
+    assert np.isclose(res["per_group"]["a"]["nearest_demo_pos_m"], 0.0)
+    cands = ranked_candidates(S[0], Rs[0], np.array([1.0, 2.0, 3.0]), 3)
+    assert len(cands) == 3 and cands[0]["rank"] == 0
+    assert not np.allclose(cands[0]["pos_canonical"], S[0, 0])          # the outlier is never the medoid
+    assert np.allclose(np.array(cands[0]["pos_world"]) - cands[0]["pos_canonical"], [1, 2, 3])
+
+
+# ----------------------------------------------------------------- cache builder end to end, dry runs
+def test_build_cache_and_train_dry_run(tmp_path, monkeypatch):
+    sys.path.insert(0, os.path.join(REPO, "scripts", "entry_model"))
+    import build_robotwin_entry_cache as b
+    root = str(tmp_path)
+    for ep in range(4):
+        e = make_episode(root, ep, arm="left" if ep % 2 else "right", n_extra=False)
+        d = os.path.join(root, "f0", "place_mug_cardbox", e)
+        os.makedirs(d)
+        v = views3()
+        np.savez(os.path.join(d, "frame0_rgbd.npz"), format=np.array(rte.FRAME0_FORMAT), depth_units=np.array("m"),
+                 cameras=np.array(list(v)), **{f"{k}/{c}": getattr(v[c], a) for c in v
+                                                for k, a in (("rgb", "rgb"), ("depth", "depth_m"), ("K", "K"), ("T_WC", "T_WC"))})
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(f"""cache:
+  libraries: {root}/lib
+  tag: tagv1
+  states: {root}/states
+  frame0: {root}/f0
+  cache: {root}/cache
+  frame_rule: first_vla_frame
+  val_episodes: [2]
+  test_episodes: [3]
+  n_points: 64
+  crop_size: 32
+  voxel_m: 0.0
+train:
+  cache: {root}/cache
+  out: {root}/run
+  device: cpu
+  steps: 10
+""")
+    monkeypatch.setattr(sys, "argv", ["x", "--config", str(cfg)])
+    a = b.build_parser().parse_args()
+    assert a.val_episodes == [2] and a.frame_rule == "first_vla_frame"
+    index = b.build(a, FakeGrounder([20, 20, 30, 30]), FakeSegmenter())
+    assert index["sample_counts"] == {"train": 4, "val": 2, "test": 2}
+    assert index["episode_counts"] == {"train": 2, "val": 1, "test": 1}
+    assert {e["group"] for e in index["episodes"]} == {f"place_mug_cardbox/{k}/{a_}" for k in ("grasp", "place")
+                                                       for a_ in ("left", "right")}
+    assert index["split_rule"]["by"] == "episode" and "exo" in index["unavailable"]
+    env = {**os.environ, "PYTHONPATH": os.path.join(REPO, "src")}
+    r = subprocess.run([sys.executable, os.path.join(REPO, "scripts/entry_model/train_entry_diffusion.py"),
+                        "--config", str(cfg), "--dry-run"], capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert '"dry_run": true' in r.stdout and '"device": "cpu"' in r.stdout
+
+
+def test_unknown_config_key_raises(tmp_path):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("train:\n  stepz: 3\n")
+    r = subprocess.run([sys.executable, os.path.join(REPO, "scripts/entry_model/train_entry_diffusion.py"),
+                        "--config", str(cfg), "--dry-run"], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "PYTHONPATH": os.path.join(REPO, "src")})
+    assert r.returncode != 0 and "stepz" in (r.stderr + r.stdout)

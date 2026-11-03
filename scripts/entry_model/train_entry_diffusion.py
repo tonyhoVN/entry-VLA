@@ -7,13 +7,17 @@ each target rotation is replaced by whichever of {R, R Rz(pi)} is closer to the 
 errors are symmetric geodesic angles. VLM features are standardised with train statistics.
 Augmentation: point subsampling + jitter, random camera-crop dropout.
 
-Evaluation (val for model selection, test once at the end with the best-val checkpoint), S samples each:
-  sample1  error of one random sample          best_of_S  oracle minimum over samples
-  medoid   sample with minimum summed distance to the other samples (no oracle)
-  baseline task_mean (mean train entry pose of the task, relative to the object centroid)
+Evaluation (val for model selection, test once at the end with the best-val checkpoint), K = --samples each
+(entry_vla.evaluation.entry_pose_eval):
+  medoid      sample with minimum summed distance to the other samples (no oracle; what deployment uses)
+  sample1     error of one random sample          min_over_K  oracle minimum over the K samples
+  baselines   task_mean (mean train entry of the group) and nearest_demo (entry of the train demo of the same group
+              with the nearest object centroid), both relative to the query object centroid
+Groups: the cache index's "group" per sample (RoboTwin: task/kind/arm), else the task.
+--config FILE: YAML whose "train:" section sets the defaults of these options (command-line flags still win).
 
   python scripts/entry_model/train_entry_diffusion.py --cache data/entry_train/diffusion_select_single --out runs/entry_diffusion
-  python scripts/entry_model/train_entry_diffusion.py --dry-run
+  python scripts/entry_model/train_entry_diffusion.py --config configs/entry_model/robotwin_place_mug_cardbox.yaml --dry-run
 """
 
 import argparse
@@ -25,23 +29,8 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
-
-RZ_PI = np.diag([-1.0, -1.0, 1.0])
-
-
-def so3_project(M):
-    U, _, Vt = np.linalg.svd(M)
-    D = np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))])
-    return U @ D @ Vt
-
-
-def geodesic(Ra, Rb):
-    c = (np.trace(np.swapaxes(Ra, -1, -2) @ Rb, axis1=-2, axis2=-1) - 1) / 2
-    return np.arccos(np.clip(c, -1, 1))
-
-
-def sym_geodesic(Ra, Rb):
-    return np.minimum(geodesic(Ra, Rb), geodesic(Ra, Rb @ RZ_PI))
+from entry_vla.evaluation.entry_pose_eval import RZ_PI, geodesic, pose_metrics, so3_project, summary_line  # noqa: E402
+from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 
 def canonicalize(R, ref):
@@ -70,7 +59,7 @@ def load(cache, index, max_views):
             rows["crop_mask"].append(np.arange(max_views) < len(cf))
             rows["tgt_pos_C"].append(z["tgt_pos_C"])
             rows["tgt_rot"].append(z["tgt_rot"])
-            rows["task"].append(e["task"])
+            rows["task"].append(e.get("group", e["task"]))
         out[split] = {k: np.stack(v) if k != "task" else np.array(v) for k, v in rows.items()} if eps else None
     return out
 
@@ -101,14 +90,26 @@ def main():
     ap.add_argument("--patience", type=int, default=0,
                     help="early stop after this many evaluations without val improvement (0 = off)")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--config", default=None, help="YAML; its train: section sets defaults")
+    ap.add_argument("--dry-run", action="store_true", help="validate config and cache index only (no data, model)")
+    apply_yaml_defaults(ap, "train")
     a = ap.parse_args()
     if not 1 <= a.steps <= 200_000:
         raise SystemExit("--steps must be in [1, 200000]")
-    index = json.load(open(os.path.join(a.cache, "index.json")))
-    print(json.dumps({"cache": a.cache, "episodes": index["episode_counts"], "vlm": index.get("vlm"),
-                      "detector": index.get("detector")}))
+    if not 1 <= a.samples <= 256 or not 1 <= a.batch_size <= 1024:
+        raise SystemExit("--samples must be in [1, 256] and --batch-size in [1, 1024]")
+    idx_path = os.path.join(a.cache, "index.json")
+    if a.dry_run and not os.path.exists(idx_path):
+        print(json.dumps({"dry_run": True, "args": vars(a), "cache_index": f"missing: {idx_path} (build the cache first)"}))
+        return
+    index = json.load(open(idx_path))
+    counts = index.get("sample_counts") or index["episode_counts"]     # RLBench: one sample per episode
+    print(json.dumps({"cache": a.cache, "episodes": counts, "samples": index.get("sample_counts"), "vlm": index.get("vlm"),
+                      "detector": index.get("detector"), "split_rule": index.get("split_rule")}))
+    if not counts.get("train") or not counts.get("val"):
+        raise SystemExit("the cache needs train and val samples")
     if a.dry_run:
+        print(json.dumps({"dry_run": True, "args": vars(a)}))
         return
     import torch
     from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
@@ -165,33 +166,10 @@ def main():
             P.append(p.float().cpu().numpy())
             R.append(r.float().cpu().numpy())
         model.train()
-        P, R = np.concatenate(P), np.concatenate(R)                        # (B,S,3), (B,S,3,3)
-        tp, tR = d["tgt_pos_C"], d["tgt_rot"]
-        pe = np.linalg.norm(P - tp[:, None], axis=-1)                     # (B,S)
-        re = sym_geodesic(R, tR[:, None])
-        cost = pe + 0.1 * re
-        dpp = np.linalg.norm(P[:, :, None] - P[:, None], axis=-1) + 0.1 * sym_geodesic(R[:, :, None], R[:, None])
-        med = dpp.sum(-1).argmin(1)
-        b = np.arange(len(pe))
-        best = cost.argmin(1)
-        per = {"sample1_pos_m": pe[:, 0], "sample1_rot_rad": re[:, 0], "medoid_pos_m": pe[b, med],
-               "medoid_rot_rad": re[b, med], "best_of_S_pos_m": pe[b, best], "best_of_S_rot_rad": re[b, best],
-               "sample_spread_m": np.linalg.norm(P - P.mean(1, keepdims=True), axis=-1).mean(1)}
-        res = {k: float(v.mean()) for k, v in per.items()}
-        means = {t: (tr["tgt_pos_C"][tr["task"] == t].mean(0), so3_project(tr["tgt_rot_c"][tr["task"] == t].sum(0)))
-                 for t in np.unique(tr["task"])}
-        gp, gR = tr["tgt_pos_C"].mean(0), R_ref
-        bp = np.stack([means.get(t, (gp, gR))[0] for t in d["task"]])
-        bR = np.stack([means.get(t, (gp, gR))[1] for t in d["task"]])
-        bpe, bre = np.linalg.norm(bp - tp, axis=-1), sym_geodesic(bR, tR)
-        res["task_mean_pos_m"], res["task_mean_rot_rad"] = float(bpe.mean()), float(bre.mean())
-        res["per_task"] = {t: {"medoid_pos_m": float(per["medoid_pos_m"][d["task"] == t].mean()),
-                               "medoid_rot_rad": float(per["medoid_rot_rad"][d["task"] == t].mean()),
-                               "best_of_S_pos_m": float(per["best_of_S_pos_m"][d["task"] == t].mean()),
-                               "task_mean_pos_m": float(bpe[d["task"] == t].mean()),
-                               "task_mean_rot_rad": float(bre[d["task"] == t].mean()), "n": int((d["task"] == t).sum())}
-                           for t in np.unique(d["task"])}
-        return res
+        P, R = np.concatenate(P), np.concatenate(R)                        # (B,K,3), (B,K,3,3)
+        return pose_metrics(P, R, d["tgt_pos_C"], d["tgt_rot"], d["task"], d["centroid"],
+                            {"group": tr["task"], "centroid": tr["centroid"], "tgt_pos_C": tr["tgt_pos_C"],
+                             "tgt_rot": tr["tgt_rot_c"]})
 
     log = open(os.path.join(a.out, "train_log.jsonl"), "w")
     best, stale, t0, n = None, 0, time.time(), len(tr["task"])
@@ -206,25 +184,27 @@ def main():
         sched.step()
         if step % a.eval_every == 0 or step == a.steps:
             v = evaluate(data["val"])
-            rec = {"step": step, "loss": float(loss), **{f"val_{k}": round(x, 4) for k, x in v.items() if k != "per_task"},
+            rec = {"step": step, "loss": float(loss),
+                   **{f"val_{k}": round(x, 4) for k, x in v.items() if isinstance(x, float)},
                    "elapsed_s": round(time.time() - t0, 1)}
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)
             score = v["medoid_pos_m"] + 0.1 * v["medoid_rot_rad"]
-            if best is None or score < best[0]:
+            if best is None or score < best[0]:     # save on improvement (was saved on non-improvement before)
                 best, stale = (score, step), 0
-            else:
-                stale += 1
                 torch.save({"model": model.state_dict(), "config": vars(cfg), "args": vars(a), "step": step,
                             "R_ref": R_ref, "feat_norm": {"mu_t": mu_t, "sd_t": sd_t, "mu_v": mu_v, "sd_v": sd_v}},
                            os.path.join(a.out, "best.pt"))
+            else:
+                stale += 1
             if a.patience and stale >= a.patience:
                 print(f"early stop at step {step}: no val improvement for {stale} evaluations (best {best[1]})", flush=True)
                 break
     ck = torch.load(os.path.join(a.out, "best.pt"), map_location=dev, weights_only=False)
     model.load_state_dict(ck["model"])
-    report = {"best_step": best[1], "selection": "val medoid_pos_m + 0.1 * medoid_rot_rad",
+    report = {"best_step": best[1], "selection": "val medoid_pos_m + 0.1 * medoid_rot_rad", "K": a.samples,
+              "split_rule": index.get("split_rule"), "sample_counts": index.get("sample_counts"),
               "episodes": index["episode_counts"], "detector": index.get("detector"), "vlm": index.get("vlm"),
               "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid},
               "val": evaluate(data["val"]), "test": evaluate(data["test"]) if data["test"] is not None else None,
@@ -234,8 +214,7 @@ def main():
     for s in ("val", "test"):
         r = report[s]
         if r:
-            print(s, {k: round(r[k], 4) for k in ("medoid_pos_m", "medoid_rot_rad", "best_of_S_pos_m",
-                                                  "sample1_pos_m", "task_mean_pos_m", "task_mean_rot_rad")})
+            print(s, summary_line(r))
     print(f"done in {time.time() - t0:.0f}s -> {a.out}/report.json")
 
 

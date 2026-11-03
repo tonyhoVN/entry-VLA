@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Predict the entry pose of one skill in a RoboTwin scene from frame 0 only, with a model trained on
+scripts/entry_model/build_robotwin_entry_cache.py data.
+
+Inputs: frame-0 RGB-D (frame0_rgbd.npz from render_robotwin_frame0_rgbd.py at training time; the live simulator
+observation at deployment), the arm, the skill's VLA instruction and its entry object name (grasp: the object; place:
+the target). The detector settings, text template and camera lists are read from the training cache index, so they
+match training. Pipeline: Qwen3-VL box + SAM 2.1 mask per camera -> merged object cloud (not filtered) + crops ->
+frozen Qwen3-VL features (standardised with the checkpoint's training statistics) -> K DDIM samples -> ranked by
+medoid score; world-frame candidates (quaternion xyzw) for the planner, medoid first.
+
+  python scripts/entry_model/predict_robotwin_entry.py --config configs/entry_model/robotwin_place_mug_cardbox.yaml \\
+      --frame0 data/entry_process/fr3duo_soft/robotwin_frame0_rgbd/place_mug_cardbox/episode_0000017/frame0_rgbd.npz \\
+      --arm right --skill pick_up --instruction "pick up the blue mug" --object "blue mug" --out runs/entry_pred/ep17_S1.json
+  ... --dry-run    # check the checkpoint / cache paths and the camera lists; no model
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None, help="YAML; its predict: section sets defaults")
+    ap.add_argument("--ckpt", default="runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt")
+    ap.add_argument("--frame0", required=True)
+    ap.add_argument("--arm", required=True, choices=["left", "right"])
+    ap.add_argument("--skill", required=True, help="library skill name, e.g. pick_up, place")
+    ap.add_argument("--instruction", required=True, help="the skill's VLA instruction")
+    ap.add_argument("--object", required=True, help="entry object: the grasped object, or the place target")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--top", type=int, default=8)
+    ap.add_argument("--ddim-steps", type=int, default=None)
+    ap.add_argument("--device", default="cuda:1")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--dry-run", action="store_true")
+    apply_yaml_defaults(ap, "predict")
+    a = ap.parse_args()
+    if not 1 <= a.samples <= 256 or not 1 <= a.top <= a.samples:
+        raise SystemExit("need 1 <= --top <= --samples <= 256")
+    from entry_vla.data.robotwin_entry import load_frame0, model_text, resolve_cameras, skill_sample
+    from entry_vla.evaluation.entry_pose_eval import ranked_candidates
+    import torch
+
+    ck = torch.load(a.ckpt, map_location="cpu", weights_only=False) if os.path.exists(a.ckpt) else None
+    if ck is None:
+        if a.dry_run:
+            print(json.dumps({"dry_run": True, "ckpt": f"missing: {a.ckpt}", "frame0_exists": os.path.exists(a.frame0)}))
+            return
+        raise SystemExit(f"missing checkpoint {a.ckpt}")
+    targs, fn = ck["args"], ck["feat_norm"]
+    index = json.load(open(os.path.join(targs["cache"], "index.json")))
+    if index.get("source") != "robotwin_skill_library":
+        raise SystemExit(f"{a.ckpt} was not trained on a RoboTwin skill-library cache")
+    det = index["detector"]
+    row = {"arm": a.arm, "skill": a.skill, "vla_instruction": a.instruction, "object": a.object, "kind": None,
+           "entry_frame": -1, "frame_rule": "prediction", "grip_open": np.nan, "skill_id": "query",
+           "object_role": None, "T_WE": np.eye(4)}
+    views = load_frame0(a.frame0) if os.path.exists(a.frame0) else None
+    if a.dry_run:
+        cams = {k: resolve_cameras(det[k], a.arm, views) for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
+        print(json.dumps({"dry_run": True, "ckpt_step": ck["step"], "cache": targs["cache"], "cameras": cams,
+                          "text": model_text(row, index["text_template"])}))
+        return
+    from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
+    from entry_vla.models.vlm_features import VLMFeatures
+    from entry_vla.perception.grounding import Qwen3VLGrounder
+    from entry_vla.perception.segmentation import make_segmenter
+
+    t0 = time.time()
+    grounder = Qwen3VLGrounder(det["vlm"], device=a.device)
+    segmenter = make_segmenter(det["segmenter"], a.device)
+    s = skill_sample(row, views, grounder, segmenter, det["cloud_cams"], det["crop_cams"],
+                     text_template=index["text_template"], grounding_template=det["grounding_template"],
+                     n_points=index["params"]["n_points"], crop_size=index["params"]["crop_size"],
+                     voxel_m=det["voxel_m"], seed=a.seed)
+    if s is None:
+        raise SystemExit(f"{a.object!r} not detected (or no depth in its masks) at frame 0")
+    vlm = VLMFeatures(grounder.model, grounder.processor, a.device)     # same frozen Qwen3-VL weights
+    text = (vlm.text(str(s["instruction"])) - fn["mu_t"]) / fn["sd_t"]
+    cf = vlm.crops(list(s["crops"]))[:targs["max_views"]]
+    crop_feat = np.zeros((targs["max_views"], cf.shape[1]), np.float32)
+    crop_feat[:len(cf)] = (cf - fn["mu_v"]) / fn["sd_v"]
+    mask = np.arange(targs["max_views"]) < len(cf)
+    n_store = s["obj_points"].shape[0]
+    pts = s["obj_points"][np.linspace(0, n_store - 1, targs["n_points"]).astype(int)]
+    dev = torch.device(a.device)
+    model = EntryDiffusion(EntryDiffusionConfig(**ck["config"])).to(dev).eval()
+    model.load_state_dict(ck["model"])
+    T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x)[None], dtype=dt, device=dev)  # noqa: E731
+    batch = {"obj_points": T(pts), "centroid": T(s["centroid"]), "text_feat": T(text), "crop_feat": T(crop_feat),
+             "crop_mask": T(mask, torch.bool)}
+    g = torch.Generator(device=dev).manual_seed(a.seed)
+    with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=targs.get("precision") == "bf16"):
+        P, R = model.sample(batch, a.samples, a.ddim_steps or targs["ddim_steps"], targs["guidance"], g)
+    P, R = P[0].float().cpu().numpy(), R[0].float().cpu().numpy()
+    out = {"format": "entry_vla.entry_prediction/1", "backend": "robotwin", "frame0": os.path.abspath(a.frame0),
+           "arm": a.arm, "skill": a.skill, "instruction": a.instruction, "object": a.object,
+           "model_text": str(s["instruction"]), "ckpt": os.path.abspath(a.ckpt), "frame": 0,
+           "centroid_world": s["centroid"].astype(float).tolist(), "detections": json.loads(str(s["detections"])),
+           "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
+           "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
+           "candidates": ranked_candidates(P, R, s["centroid"], a.top), "quaternion_order": "xyzw",
+           "note": "frame-0 Qwen3-VL+SAM2.1 object cloud (views merged, RGB-D) + diffusion; no gripper head",
+           "elapsed_s": round(time.time() - t0, 1)}
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    json.dump(out, open(a.out, "w"), indent=1)
+    print(json.dumps({k: out[k] for k in ("centroid_world", "n_object_points", "sample_spread_m", "elapsed_s")}),
+          "\ntop candidate", out["candidates"][0])
+
+
+if __name__ == "__main__":
+    main()
