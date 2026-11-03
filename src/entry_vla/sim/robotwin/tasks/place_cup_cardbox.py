@@ -10,6 +10,8 @@ lying flat outward, ~1.4 = hanging down the outer walls, ~-1.57 = upright, ~-3.1
 RoboTwin's create_sapien_urdf_obj always takes the asset's scale 0.05 (a 7 cm box, smaller than the 8.8 cm cup), so the
 box is loaded here at BOX_SCALE (17.8 x 25.0 x 8.1 cm), root fixed (an articulated carton of 0.01 kg links would be
 shoved by the pads), flaps hanging down (open box).
+Subclasses (place_mug_cardbox) swap the object through BOX_SCALE, OBJ_XLIM, load_object(), grasp_kwargs() and
+BOTTOM_FP (the object's functional point at its bottom).
 """
 
 from ._base_task import Base_Task
@@ -17,47 +19,56 @@ from .utils import *
 from .utils.actor_utils import ArticulationActor
 import sapien
 
-BOX_SCALE = 0.18
 BOX_BODY_MIN = np.array([-0.513, -0.693, -0.189])   # URDF units, root frame
 BOX_BODY_MAX = np.array([0.474, 0.699, 0.260])
 FLAPS_OPEN = [1.4, 1.4]                             # hanging down the outer walls
 
 
 class place_cup_cardbox(Base_Task):
+    BOX_SCALE = 0.18
+    OBJ_XLIM = [[0.2, 0.3], [-0.3, -0.2]]   # right / left side of the box
+    BOTTOM_FP = 0
+    LIFT = 0.12                             # m, world z, before moving over the box
 
     def setup_demo(self, **kwags):
         super()._init_task_env_(**kwags)
 
     def load_cardbox(self, xlim, ylim):
-        pose = rand_pose(xlim=xlim, ylim=ylim, zlim=[0.741 - BOX_BODY_MIN[2] * BOX_SCALE], rotate_rand=False,
+        pose = rand_pose(xlim=xlim, ylim=ylim, zlim=[0.741 - BOX_BODY_MIN[2] * self.BOX_SCALE], rotate_rand=False,
                          qpos=[1, 0, 0, 0])
         loader = self.scene.create_urdf_loader()
-        loader.scale = BOX_SCALE
+        loader.scale = self.BOX_SCALE
         loader.fix_root_link = True
         loader.load_multiple_collisions_from_file = True
         art = loader.load_multiple("assets/objects/037_box/426/mobility.urdf")[0][0]
         art.set_pose(pose)
         art.set_name("037_box")
-        box = ArticulationActor(art, {"scale": BOX_SCALE, "extents": (BOX_BODY_MAX - BOX_BODY_MIN).tolist()})
+        box = ArticulationActor(art, {"scale": self.BOX_SCALE, "extents": (BOX_BODY_MAX - BOX_BODY_MIN).tolist()})
         box.set_qpos(np.array(FLAPS_OPEN))
         return box
 
-    def load_actors(self):
-        # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
-        self.cardbox = self.load_cardbox(xlim=[-0.03, 0.03], ylim=[-0.12, -0.06])
-        tag = np.random.randint(0, 2)
-        cup_xlim = [[0.2, 0.3], [-0.3, -0.2]]
-        self.cup_id = 0
-        self.cup = rand_create_actor(
+    def load_object(self, xlim):
+        """Create the object to put in the box; returns (actor, info string "<model>/base<id>")."""
+        obj = rand_create_actor(
             self,
-            xlim=cup_xlim[tag],
+            xlim=xlim,
             ylim=[-0.2, 0.05],
             modelname="021_cup",
             rotate_rand=False,
             qpos=[0.5, 0.5, 0.5, 0.5],
             convex=True,
-            model_id=self.cup_id,
+            model_id=0,
         )
+        return obj, "021_cup/base0"
+
+    def grasp_kwargs(self, arm_tag):
+        return {"pre_grasp_dis": 0.1, "contact_point_id": [0, 2][int(arm_tag == "left")]}   # rim, as place_empty_cup
+
+    def load_actors(self):
+        # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
+        self.cardbox = self.load_cardbox(xlim=[-0.03, 0.03], ylim=[-0.12, -0.06])
+        tag = np.random.randint(0, 2)
+        self.cup, self.obj_name = self.load_object(self.OBJ_XLIM[tag])
 
         self.add_prohibit_area(self.cup, padding=0.05)
         lo, hi = self.box_body_world()
@@ -67,7 +78,7 @@ class place_cup_cardbox(Base_Task):
     def box_body_world(self):
         """World AABB corners (min, max) of the box body (root is fixed and z-up, so translation only)."""
         p = self.cardbox.get_pose().p
-        return p + BOX_BODY_MIN * BOX_SCALE, p + BOX_BODY_MAX * BOX_SCALE
+        return p + BOX_BODY_MIN * self.BOX_SCALE, p + BOX_BODY_MAX * self.BOX_SCALE
 
     def box_floor_center(self):
         """World [x, y, z] of the box's inner floor centre (bottom + 1 cm floor allowance)."""
@@ -79,25 +90,19 @@ class place_cup_cardbox(Base_Task):
         arm_tag = ArmTag("right" if cup_pose[0] > 0 else "left")
 
         self.move(self.close_gripper(arm_tag, pos=0.6))
-        self.move(
-            self.grasp_actor(
-                self.cup,
-                arm_tag,
-                pre_grasp_dis=0.1,
-                contact_point_id=[0, 2][int(arm_tag == "left")],
-            ))
-        # Lift well above the box walls (~0.081 m) before moving over the box
-        self.move(self.move_by_displacement(arm_tag, z=0.12, move_axis="world"))
+        self.move(self.grasp_actor(self.cup, arm_tag, **self.grasp_kwargs(arm_tag)))
+        # Lift well above the box walls (0.081 m at scale 0.18) before moving over the box
+        self.move(self.move_by_displacement(arm_tag, z=self.LIFT, move_axis="world"))
 
         # Target orientation = the cup's current one, so get_place_pose only translates the cup
         # (see place_cup_plasticbox: a box-frame target tips the cup and no plan is found)
-        target_pose = self.box_floor_center() + list(self.cup.get_functional_point(0)[3:])
+        target_pose = self.box_floor_center() + list(self.cup.get_functional_point(self.BOTTOM_FP)[3:])
         self.move(
             self.place_actor(
                 self.cup,
                 arm_tag,
                 target_pose=target_pose,
-                functional_point_id=0,
+                functional_point_id=self.BOTTOM_FP,
                 constrain="free",
                 pre_dis=0.1,
                 dis=0.02,
@@ -105,14 +110,14 @@ class place_cup_cardbox(Base_Task):
         self.move(self.move_by_displacement(arm_tag, z=0.08, move_axis="world"))
 
         self.info["info"] = {
-            "{A}": f"021_cup/base{self.cup_id}",
+            "{A}": self.obj_name,
             "{B}": "037_box/base0",
             "{a}": str(arm_tag),
         }
         return self.info
 
     def check_success(self):
-        cup_bottom = np.array(self.cup.get_functional_point(0, "pose").p)
+        cup_bottom = np.array(self.cup.get_functional_point(self.BOTTOM_FP, "pose").p)
         lo, hi = self.box_body_world()
         inside_xy = bool(np.all(cup_bottom[:2] > lo[:2] + 0.03) and np.all(cup_bottom[:2] < hi[:2] - 0.03))
         on_floor = abs(cup_bottom[2] - lo[2]) < 0.03
