@@ -1045,6 +1045,25 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Deploy:** to use the new checkpoint, set `robotwin.policy.checkpoint: runs/smolvla/place_mug_cardbox_wristhead_world_pre10_h16_s1000_seed0/checkpoint_001000` and `robotwin.policy.frame: world`, and start the server with the same `SMOLVLA_CKPT`. The deploy-side files (client, server, `run_robotwin_deploy.py`, deploy config) were not synced to the server, because stage 5 runs were in progress there; sync them first. Not run in the simulator.
 - **Tests:** local suite 328 passed / 16 skipped (synthetic fixtures: pre-entry clamping, entry reference with pre-entry rows, world-frame client contract, frame resolution and mismatch errors).
 
+## place_mug_cardbox SmolVLA ablation: entry frame + pre-entry frames (2026-11-04, user-approved)
+- **Question:** does the drop of the world+pre10 run come from the world frame or from the pre-entry rows?
+  - Same exporter with `--frame entry --pre-entry-frames 10`; config `configs/train/smolvla_place_mug_cardbox_entry_pre10.yaml` (identical hyperparameters).
+  - Data `data/smolvla/local/place_mug_cardbox_skill_wristhead_entry_pre10_{train,val,test}`: 28 / 6 / 6 segments, 1530 / 322 / 317 frames, 10 pre-entry frames per segment.
+  - Run `runs/smolvla/place_mug_cardbox_wristhead_entry_pre10_h16_s1000_seed0/checkpoint_001000`: 5.5 min, peak 2.72 / 2.83 GB, mean loss over steps 901-1000 0.086. Pipeline `logs/smolvla/entry_pre10_pipeline.sh`.
+- **Offline eval** (model; pos mm / rot deg / gripper accuracy; hold-pose from entry 14.5 / 0.56 / 0.68 val, 14.6 / 0.61 / 0.68 test):
+
+  | rows | old entry | world + pre10 | entry + pre10 |
+  |---|---|---|---|
+  | val, from entry | 8.9 / 1.15 / 0.93 | 20.5 / 10.9 / 0.82 | 10.7 / 1.46 / 0.92 |
+  | test, from entry | 10.1 / 2.43 / 0.91 | 24.8 / 10.3 / 0.88 | 11.1 / 2.84 / 0.87 |
+  | val, all incl. pre-entry | 14.5 / 1.53 / 0.93 | 24.9 / 11.8 / 0.86 | 12.0 / 1.46 / 0.94 |
+  | test, all incl. pre-entry | 16.4 / 2.72 / 0.92 | 28.6 / 11.6 / 0.90 | 12.5 / 2.76 / 0.90 |
+
+  - The "all" rows of the old checkpoint come from evaluating it on the entry+pre10 splits (`logs/smolvla/offline_eval_old_on_entry_pre10.json`); its from-entry rows reproduce the stored numbers.
+  - **Conclusion:** most of the drop comes from the world frame. Pre-entry rows cost a little on the from-entry protocol (+1.8 mm, +0.3 deg on val) and help on states before the entry (val all 12.0 vs 14.5 mm).
+  - Round 2 choice by val from-entry: the old entry-frame checkpoint. Test agrees. Offline chunk error is not task success.
+- **Deploy side synced to the server** (client, policy server, `run_robotwin_deploy.py`, deploy config). `smolvla_policy_server.py --dry-run` resolves the frame of all three checkpoints: old = entry (from its train export index), world_pre10 = world, entry_pre10 = entry (from `entry_vla_contract.json`). No deploy run.
+
 ## place_mug_cardbox deployment with predicted entries, Stage 5 of TASK.md (2026-11-03): prepared; round 1 run 2026-11-04 (below)
 - Method, labels and caveats: `docs/deployment_skill_composition.md`, last section. Config `configs/deploy_place_mug_cardbox.yaml`.
 - **Changed:** `sim/robotwin/deploy_backend.py` (`live_rgbd_at_reset`, default off: frame-0 RGB-D of head + both wrists before the ready move, depth mm -> float32 m + valid mask, K, T_WC; entry-model frame-0 format; `capture_rgbd`, `save_frame0`), `deploy/components.py` + `runtime.py` (ranked `EntryProposal.candidates`; the first the planner accepts is used; `candidates_tried`, `planning:<arm>:all_N_candidates_rejected`), `deploy/monitor.py` (`GripperEventMonitor`, no VLM), `deploy/dataset_entry.py` (`frame_rule: library_entry`), `deploy/task_graph.py` (catalog with `catalog_min_accepted: 0` no longer crashes), `scripts/deploy/run_robotwin_deploy.py` (`entry.source` dataset|predicted|nearest_demo, `arm_allocation: perceived_side`, `policy.kind: smolvla`, `termination: gripper_event`, `--seeds` fresh scenes, `trials_per_scene`, `--smoke-steps`, `metrics.md`), `summarize_deploy.py` (trial files, metrics), `run_robotwin_deploy.sh smolvla`.
