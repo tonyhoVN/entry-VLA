@@ -82,7 +82,8 @@ def main():
     s = skill_sample(row, views, grounder, segmenter, det["cloud_cams"], det["crop_cams"],
                      text_template=index["text_template"], grounding_template=det["grounding_template"],
                      n_points=index["params"]["n_points"], crop_size=index["params"]["crop_size"],
-                     voxel_m=det["voxel_m"], seed=a.seed)
+                     voxel_m=det["voxel_m"], seed=a.seed, anchor_cam=det.get("anchor_cam"),
+                     max_anchor_dist_m=det.get("max_anchor_dist_m", 0.05))
     if s is None:
         raise SystemExit(f"{a.object!r} not detected (or no depth in its masks) at frame 0")
     vlm = VLMFeatures(grounder.model, grounder.processor, a.device)     # same frozen Qwen3-VL weights

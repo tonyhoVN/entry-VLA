@@ -130,6 +130,38 @@ def test_views_are_merged_not_filtered():
     assert int(leak["n_obj_points_raw"]) == 2 * 20 * 20 and int(one["n_obj_points_raw"]) == 10 * 10
 
 
+class PerViewGrounder:
+    """Returns a different box per view (keyed by the view's rgb array)."""
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+    def locate(self, rgb, text):
+        for arr, box in self.boxes:
+            if arr is rgb:
+                return types.SimpleNamespace(bbox_xyxy=box, label="obj")
+        return None
+
+
+def test_cross_view_check_rejects_wrong_object_detection():
+    """A wrist camera returning another object (3D centroid ~0.3 m from the head detection) is dropped entirely;
+    a consistent wrist view is merged; without an anchor nothing is rejected."""
+    v = views3()
+    v["left_wrist"].depth_m[40:50, 40:50] = 0.9                                  # a second object
+    g = PerViewGrounder([(v["head"].rgb, [20, 20, 30, 30]), (v["left_wrist"].rgb, [40, 40, 50, 50]),
+                         (v["right_wrist"].rgb, [17, 20, 27, 30])])
+    cams = ["head", "left_wrist", "right_wrist"]
+    s = rte.object_inputs(v, "x", g, FakeSegmenter(), cams, cams, n_points=32, voxel_m=0.0, anchor_cam="head")
+    d = json.loads(str(s["detections"]))
+    assert "rejected" in d["left_wrist"] and d["left_wrist"]["anchor_dist_m"] > 0.2
+    assert "rejected" not in d["right_wrist"] and d["right_wrist"]["anchor_dist_m"] < 0.01
+    assert s["crop_cams"].tolist() == ["head", "right_wrist"] and int(s["n_obj_points_raw"]) == 2 * 100
+    off = rte.object_inputs(v, "x", g, FakeSegmenter(), cams, cams, n_points=32, voxel_m=0.0)
+    assert int(off["n_obj_points_raw"]) == 3 * 100 and len(off["crop_cams"]) == 3
+    g_nohead = PerViewGrounder([(v["left_wrist"].rgb, [40, 40, 50, 50])])
+    s2 = rte.object_inputs(v, "x", g_nohead, FakeSegmenter(), cams, cams, n_points=32, voxel_m=0.0, anchor_cam="head")
+    assert json.loads(str(s2["detections"]))["anchor_missing"] == "head" and int(s2["n_obj_points_raw"]) == 100
+
+
 def test_unavailable_and_unknown_cameras_raise():
     with pytest.raises(ValueError, match="exo"):
         rte.resolve_cameras(["exo"], "left", ["head"])

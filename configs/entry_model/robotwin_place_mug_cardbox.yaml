@@ -25,6 +25,11 @@ cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain
   test_episodes: [11, 13, 17]
   cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered
   crop_cams: [head, skill_wrist]                # head = ego; the scene has no exo camera (declared, not substituted)
+  # cross-view check: at frame 0 the wrist cameras often return the box for "mug"; a camera whose 3D mask
+  # centroid lies > 5 cm outside the head cloud's axis-aligned box is rejected (logged as a detection failure).
+  # Size-aware, so partial wrist views of the box are kept. No point filtering.
+  anchor_cam: head
+  max_anchor_dist_m: 0.05
   text_template: "{arm} arm: {instruction}"
   grounding_template: "move the gripper to the {object}"
   n_points: 2048

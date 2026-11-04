@@ -193,10 +193,16 @@ def crop_from_box(rgb: np.ndarray, box, crop_size: int, pad_frac: float = 0.15) 
 
 def object_inputs(views: Dict[str, View], grounding_text: str, grounder, segmenter, cloud_cams: Sequence[str],
                   crop_cams: Sequence[str], n_points: int = 2048, crop_size: int = 224, voxel_m: float = 0.005,
-                  min_points: int = 20, seed: int = 0) -> Optional[Dict[str, np.ndarray]]:
-    """Frame-0 object cloud (views merged, not filtered) + crops, or None if nothing was detected / no depth."""
-    pts, cols, crops, crop_names, dets = [], [], [], [], {}
-    for cam in dict.fromkeys(tuple(crop_cams) + tuple(cloud_cams)):
+                  min_points: int = 20, seed: int = 0, anchor_cam: Optional[str] = None,
+                  max_anchor_dist_m: float = 0.05) -> Optional[Dict[str, np.ndarray]]:
+    """Frame-0 object cloud (views merged, not filtered) + crops, or None if nothing was detected / no depth.
+
+    Cross-view check (anchor_cam set): a camera's detection is rejected as a wrong object, and contributes neither
+    points nor a crop, when the centroid of its back-projected mask lies more than max_anchor_dist_m outside the
+    axis-aligned box of the anchor camera's points (size-aware: a partial view of a large object stays inside it). The points of the kept views are merged unfiltered. If the anchor has no detection or no depth, no
+    view is rejected (recorded as "anchor_missing")."""
+    dets, per_cam = {}, {}
+    for cam in dict.fromkeys(tuple(crop_cams) + tuple(cloud_cams) + ((anchor_cam,) if anchor_cam else ())):
         v = views[cam]
         det = grounder.locate(v.rgb, grounding_text)
         if det is None:
@@ -205,11 +211,27 @@ def object_inputs(views: Dict[str, View], grounding_text: str, grounder, segment
         box = [float(x) for x in det.bbox_xyxy]
         mask = np.asarray(segmenter.segment(v.rgb, np.asarray(box)), bool)
         dets[cam] = {"label": det.label, "bbox_xyxy": box, "mask_px": int(mask.sum()), "role": CAMERA_ROLES.get(cam)}
-        if cam in cloud_cams:
-            m = mask & v.valid
-            if m.any():
-                pts.append(backproject_to_world(v.depth_m, v.K, v.T_WC, m))
-                cols.append(v.rgb[m].astype(np.float32) / 255.0)
+        m = mask & v.valid
+        P_cam = backproject_to_world(v.depth_m, v.K, v.T_WC, m) if m.any() else np.zeros((0, 3))
+        per_cam[cam] = (box, m, P_cam)
+        dets[cam]["centroid_world"] = P_cam.mean(0).round(4).tolist() if len(P_cam) else None
+    anchor = per_cam.get(anchor_cam) if anchor_cam else None
+    a_box = (anchor[2].min(0), anchor[2].max(0)) if anchor is not None and len(anchor[2]) else None
+    if anchor_cam and a_box is None:
+        dets["anchor_missing"] = anchor_cam
+    pts, cols, crops, crop_names = [], [], [], []
+    for cam, (box, m, P_cam) in per_cam.items():
+        if a_box is not None and cam != anchor_cam:
+            c = P_cam.mean(0) if len(P_cam) else None
+            d = float(np.linalg.norm(np.maximum(0, np.maximum(a_box[0] - c, c - a_box[1])))) if c is not None else np.inf
+            dets[cam]["anchor_dist_m"] = round(d, 4)
+            if d > max_anchor_dist_m:
+                dets[cam]["rejected"] = f"3D centroid {d:.3f} m outside the {anchor_cam} cloud box > {max_anchor_dist_m} m"
+                continue
+        v = views[cam]
+        if cam in cloud_cams and len(P_cam):
+            pts.append(P_cam)
+            cols.append(v.rgb[m].astype(np.float32) / 255.0)
         if cam in crop_cams:
             crops.append(crop_from_box(v.rgb, box, crop_size))
             crop_names.append(cam)

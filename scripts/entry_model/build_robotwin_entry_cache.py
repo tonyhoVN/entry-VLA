@@ -45,6 +45,9 @@ def build_parser():
     ap.add_argument("--crop-cams", nargs="+", default=["head", "skill_wrist"])
     ap.add_argument("--text-template", default="{arm} arm: {instruction}")
     ap.add_argument("--grounding-template", default="move the gripper to the {object}")
+    ap.add_argument("--anchor-cam", default="head", help="cross-view check anchor ('' = off)")
+    ap.add_argument("--max-anchor-dist-m", type=float, default=0.05,
+                    help="reject a camera's detection whose 3D mask centroid lies farther than this outside the anchor cloud's box")
     ap.add_argument("--n-points", type=int, default=2048)
     ap.add_argument("--crop-size", type=int, default=224)
     ap.add_argument("--voxel-m", type=float, default=0.005)
@@ -95,7 +98,8 @@ def build(a, grounder=None, segmenter=None):
                        "quaternion_order_in_states": "wxyz"},
              "detector": {"name": "qwen3vl_sam2.1_frame0", "vlm": a.vlm, "segmenter": a.segmenter,
                           "cloud_cams": a.cloud_cams, "crop_cams": a.crop_cams, "cloud_filter": "voxel",
-                          "voxel_m": a.voxel_m, "views": "merged, not filtered", "grounding_template": a.grounding_template},
+                          "voxel_m": a.voxel_m, "views": "merged, not filtered", "grounding_template": a.grounding_template,
+                          "anchor_cam": a.anchor_cam or None, "max_anchor_dist_m": a.max_anchor_dist_m},
              "text_template": a.text_template, "unavailable": UNAVAILABLE, "depth": "simulator render (RGB-D)",
              "split_rule": {"by": "episode", "val": a.val_episodes, "test": a.test_episodes},
              "params": {"n_points": a.n_points, "crop_size": a.crop_size}, "episodes": [], "skipped": list(skipped)}
@@ -112,7 +116,8 @@ def build(a, grounder=None, segmenter=None):
             sd = zlib.crc32(f"{r['task']}/{r['episode']}/{r['skill_id']}/{a.seed}".encode())
             s = skill_sample(r, cached_views[r["frame0"]], grounder, segmenter, a.cloud_cams, a.crop_cams,
                              text_template=a.text_template, grounding_template=a.grounding_template,
-                             n_points=a.n_points, crop_size=a.crop_size, voxel_m=a.voxel_m, seed=sd)
+                             n_points=a.n_points, crop_size=a.crop_size, voxel_m=a.voxel_m, seed=sd,
+                             anchor_cam=a.anchor_cam or None, max_anchor_dist_m=a.max_anchor_dist_m)
             if s is None:
                 index["skipped"].append({"episode": r["episode"], "skill_id": r["skill_id"],
                                          "reason": f"{r['object']!r} not detected, or no depth in its masks, at frame 0"})
@@ -122,6 +127,13 @@ def build(a, grounder=None, segmenter=None):
             np.savez_compressed(path + ".tmp.npz", **s)
             os.replace(path + ".tmp.npz", path)
         z = np.load(path)
+        dz = json.loads(str(z["detections"]))
+        rejected = {c: d["rejected"] for c, d in dz.items() if isinstance(d, dict) and d.get("rejected")}
+        missed = [c for c, d in dz.items() if d is None]
+        if rejected or missed or "anchor_missing" in dz:
+            index.setdefault("detection_failures", []).append(
+                {"episode": r["episode"], "skill_id": r["skill_id"], "object": r["object"], "not_detected": missed,
+                 "rejected": rejected, "anchor_missing": dz.get("anchor_missing")})
         index["episodes"].append({k: r[k] for k in ("task", "episode", "episode_index", "skill_id", "skill", "kind",
                                                     "arm", "object", "object_role", "entry_frame", "frame_rule",
                                                     "label", "split", "group")}
@@ -135,6 +147,7 @@ def build(a, grounder=None, segmenter=None):
     os.makedirs(a.cache, exist_ok=True)
     json.dump(index, open(os.path.join(a.cache, "index.json"), "w"), indent=1)
     print(f"samples {index['sample_counts']}, episodes {index['episode_counts']}, arms {index['arms_by_split']}, {len(index['skipped'])} skipped, "
+          f"{len(index.get('detection_failures', []))} samples with a missed/rejected camera, "
           f"{time.time() - t0:.0f}s")
     return index
 
