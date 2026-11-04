@@ -33,6 +33,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -204,12 +205,16 @@ def object_inputs(views: Dict[str, View], grounding_text: str, grounder, segment
     dets, per_cam = {}, {}
     for cam in dict.fromkeys(tuple(crop_cams) + tuple(cloud_cams) + ((anchor_cam,) if anchor_cam else ())):
         v = views[cam]
+        t0 = time.perf_counter()
         det = grounder.locate(v.rgb, grounding_text)
+        locate_s = round(time.perf_counter() - t0, 4)
         if det is None:
             dets[cam] = None
+            dets.setdefault("locate_s", {})[cam] = locate_s
             continue
         box = [float(x) for x in det.bbox_xyxy]
         mask = np.asarray(segmenter.segment(v.rgb, np.asarray(box)), bool)
+        dets.setdefault("locate_s", {})[cam] = locate_s
         dets[cam] = {"label": det.label, "bbox_xyxy": box, "mask_px": int(mask.sum()), "role": CAMERA_ROLES.get(cam)}
         m = mask & v.valid
         P_cam = backproject_to_world(v.depth_m, v.K, v.T_WC, m) if m.any() else np.zeros((0, 3))
@@ -271,3 +276,19 @@ def skill_sample(row: Dict[str, Any], views: Dict[str, View], grounder, segmente
              skill_id=np.array(row["skill_id"]), cloud_cams=np.array(cloud),
              unavailable=np.array(json.dumps(UNAVAILABLE)), depth_source=np.array("simulator render (RGB-D)"))
     return s
+
+
+DETECTORS = ("qwen_sam", "qwen38_sam")
+
+
+def make_grounder(detector: Dict[str, Any], device: str):
+    """Grounder from a cache index "detector" entry (or the cache CLI): ``qwen_sam`` = local Qwen3-VL
+    (detector["vlm"]); ``qwen38_sam`` = a vLLM server (detector["server"]: base_url, model, box_scale, ...)."""
+    kind = detector.get("kind", "qwen_sam")
+    if kind == "qwen_sam":
+        from ..perception.grounding import Qwen3VLGrounder
+        return Qwen3VLGrounder(detector["vlm"], device=device)
+    if kind == "qwen38_sam":
+        from ..perception.server_grounding import ServerGrounder
+        return ServerGrounder(**detector["server"])
+    raise ValueError(f"unknown detector {kind!r}; expected one of {DETECTORS}")

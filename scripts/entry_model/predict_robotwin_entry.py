@@ -47,7 +47,7 @@ def main():
     a = ap.parse_args()
     if not 1 <= a.samples <= 256 or not 1 <= a.top <= a.samples:
         raise SystemExit("need 1 <= --top <= --samples <= 256")
-    from entry_vla.data.robotwin_entry import load_frame0, model_text, resolve_cameras, skill_sample
+    from entry_vla.data.robotwin_entry import load_frame0, make_grounder, model_text, resolve_cameras, skill_sample
     from entry_vla.evaluation.entry_pose_eval import ranked_candidates
     import torch
 
@@ -69,15 +69,16 @@ def main():
     if a.dry_run:
         cams = {k: resolve_cameras(det[k], a.arm, views) for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
         print(json.dumps({"dry_run": True, "ckpt_step": ck["step"], "cache": targs["cache"], "cameras": cams,
-                          "text": model_text(row, index["text_template"])}))
+                          "detector": {k: det.get(k) for k in ("kind", "name", "vlm", "server")},
+                          "feature_model": index["vlm"]["model_id"], "text": model_text(row, index["text_template"])}))
         return
     from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
     from entry_vla.models.vlm_features import VLMFeatures
-    from entry_vla.perception.grounding import Qwen3VLGrounder
     from entry_vla.perception.segmentation import make_segmenter
 
     t0 = time.time()
-    grounder = Qwen3VLGrounder(det["vlm"], device=a.device)
+    feat_id = index["vlm"]["model_id"]                    # frozen crop/text feature model the checkpoint expects
+    grounder = make_grounder(det, a.device)
     segmenter = make_segmenter(det["segmenter"], a.device)
     s = skill_sample(row, views, grounder, segmenter, det["cloud_cams"], det["crop_cams"],
                      text_template=index["text_template"], grounding_template=det["grounding_template"],
@@ -86,7 +87,10 @@ def main():
                      max_anchor_dist_m=det.get("max_anchor_dist_m", 0.05))
     if s is None:
         raise SystemExit(f"{a.object!r} not detected (or no depth in its masks) at frame 0")
-    vlm = VLMFeatures(grounder.model, grounder.processor, a.device)     # same frozen Qwen3-VL weights
+    if det.get("kind", "qwen_sam") == "qwen_sam" and det["vlm"] == feat_id:
+        vlm = VLMFeatures(grounder.model, grounder.processor, a.device)     # same frozen Qwen3-VL weights
+    else:                                                                  # e.g. qwen38_sam: detector is a server
+        vlm = VLMFeatures.load(feat_id, a.device)
     text = (vlm.text(str(s["instruction"])) - fn["mu_t"]) / fn["sd_t"]
     cf = vlm.crops(list(s["crops"]))[:targs["max_views"]]
     crop_feat = np.zeros((targs["max_views"], cf.shape[1]), np.float32)
@@ -111,7 +115,9 @@ def main():
            "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
            "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
            "candidates": ranked_candidates(P, R, s["centroid"], a.top), "quaternion_order": "xyzw",
-           "note": "frame-0 Qwen3-VL+SAM2.1 object cloud (views merged, RGB-D) + diffusion; no gripper head",
+           "detector": det.get("name"), "feature_model": feat_id,
+           "note": "frame-0 detector+SAM2.1 object cloud (views merged, cross-view check, RGB-D) + diffusion; "
+                   "no gripper head",
            "elapsed_s": round(time.time() - t0, 1)}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(out, open(a.out, "w"), indent=1)

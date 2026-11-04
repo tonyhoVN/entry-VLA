@@ -21,8 +21,8 @@ import zlib
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
-from entry_vla.data.robotwin_entry import (UNAVAILABLE, episode_split, list_skill_entries, load_frame0,  # noqa: E402
-                                           skill_sample)
+from entry_vla.data.robotwin_entry import (DETECTORS, UNAVAILABLE, episode_split, list_skill_entries,  # noqa: E402
+                                           load_frame0, make_grounder, skill_sample)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 
@@ -51,8 +51,18 @@ def build_parser():
     ap.add_argument("--n-points", type=int, default=2048)
     ap.add_argument("--crop-size", type=int, default=224)
     ap.add_argument("--voxel-m", type=float, default=0.005)
-    ap.add_argument("--detector", default="qwen_sam", choices=["qwen_sam"])
-    ap.add_argument("--vlm", default="Qwen/Qwen3-VL-4B-Instruct")
+    ap.add_argument("--detector", default="qwen_sam", choices=list(DETECTORS),
+                    help="qwen_sam: local Qwen3-VL (--vlm) boxes; qwen38_sam: boxes from a vLLM server (--server-*); "
+                         "SAM 2.1 masks in both. Crop/text features stay on the embed model either way")
+    ap.add_argument("--vlm", default="Qwen/Qwen3-VL-4B-Instruct", help="qwen_sam detector model")
+    ap.add_argument("--server-url", default="http://localhost:8000/v1", help="qwen38_sam: vLLM OpenAI-compatible URL")
+    ap.add_argument("--server-model", default=None, help="qwen38_sam: served model id (default: ask the server)")
+    ap.add_argument("--box-scale", default="norm1000", choices=["norm1000", "pixel"],
+                    help="qwen38_sam: bbox_2d convention of the served model (checked on frame-0 images)")
+    ap.add_argument("--server-timeout", type=float, default=120.0)
+    ap.add_argument("--server-max-tokens", type=int, default=512)
+    ap.add_argument("--server-extra-body", default='{"chat_template_kwargs": {"enable_thinking": false}}',
+                    help="qwen38_sam: JSON merged into each request")
     ap.add_argument("--segmenter", default="sam2.1")
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--max-samples", type=int, default=0, help="0 = all (small values for a smoke test)")
@@ -61,6 +71,28 @@ def build_parser():
     ap.add_argument("--dry-run", action="store_true")
     apply_yaml_defaults(ap, "cache")
     return ap
+
+
+def detector_entry(a, grounder=None):
+    """index.json "detector" settings that make_grounder() and predict_robotwin_entry.py rebuild the detector from."""
+    if a.detector == "qwen_sam":
+        return {"kind": "qwen_sam", "name": "qwen3vl_sam2.1_frame0", "vlm": a.vlm}
+    server = {"base_url": a.server_url, "model": getattr(grounder, "model", None) or a.server_model,
+              "box_scale": a.box_scale, "timeout": a.server_timeout, "max_tokens": a.server_max_tokens,
+              "seed": a.seed, "extra_body": json.loads(a.server_extra_body)}
+    return {"kind": "qwen38_sam", "name": "qwen38_server_sam2.1_frame0", "vlm": None, "server": server}
+
+
+def latency_summary(entries):
+    """Per-camera detector call time (s) over the cached samples: median / p90 / max / n."""
+    by_cam = collections.defaultdict(list)
+    for e in entries:
+        for cam, t in (e.get("locate_s") or {}).items():
+            by_cam[cam].append(t)
+    allt = [t for v in by_cam.values() for t in v]
+    stat = lambda v: {"median": round(float(np.median(v)), 3), "p90": round(float(np.percentile(v, 90)), 3),  # noqa: E731
+                      "max": round(float(np.max(v)), 3), "n": len(v)}
+    return {"per_camera": {c: stat(v) for c, v in by_cam.items()}, "all": stat(allt)} if allt else {}
 
 
 def arm_counts(rows):
@@ -83,6 +115,7 @@ def build(a, grounder=None, segmenter=None):
                "arms_by_split": arm_counts(rows),
                "missing_frame0": sorted({r["episode"] for r in rows if not os.path.exists(r["frame0"])}),
                "frame_rule": dict(collections.Counter(r["frame_rule"] for r in rows)),
+               "detector": detector_entry(a),
                "unavailable": UNAVAILABLE}
     if a.dry_run:
         for r in rows:
@@ -96,7 +129,7 @@ def build(a, grounder=None, segmenter=None):
              "libraries": a.libraries, "tag": a.tag, "states": a.states, "frame0": a.frame0,
              "label": {"frame_rule": a.frame_rule, "labels": a.labels, "pose": "measured TCP at the skill entry frame",
                        "quaternion_order_in_states": "wxyz"},
-             "detector": {"name": "qwen3vl_sam2.1_frame0", "vlm": a.vlm, "segmenter": a.segmenter,
+             "detector": detector_entry(a, grounder) | {"segmenter": a.segmenter,
                           "cloud_cams": a.cloud_cams, "crop_cams": a.crop_cams, "cloud_filter": "voxel",
                           "voxel_m": a.voxel_m, "views": "merged, not filtered", "grounding_template": a.grounding_template,
                           "anchor_cam": a.anchor_cam or None, "max_anchor_dist_m": a.max_anchor_dist_m},
@@ -137,18 +170,20 @@ def build(a, grounder=None, segmenter=None):
         index["episodes"].append({k: r[k] for k in ("task", "episode", "episode_index", "skill_id", "skill", "kind",
                                                     "arm", "object", "object_role", "entry_frame", "frame_rule",
                                                     "label", "split", "group")}
-                                 | {"file": rel, "crop_cams": z["crop_cams"].tolist()})
+                                 | {"file": rel, "crop_cams": z["crop_cams"].tolist(),
+                                    "locate_s": dz.get("locate_s")})
         print(f"[{i + 1}/{len(rows)}] {r['split']:5s} {rel} crops {z['crop_cams'].tolist()} "
               f"pts {int(z['n_obj_points_raw'])} |p_C| {float(np.linalg.norm(z['tgt_pos_C'])):.3f} m", flush=True)
     E = index["episodes"]
     index["sample_counts"] = {s: sum(e["split"] == s for e in E) for s in ("train", "val", "test")}
     index["episode_counts"] = {s: len({e["episode"] for e in E if e["split"] == s}) for s in ("train", "val", "test")}
     index["arms_by_split"] = arm_counts([e for e in E])
+    index["detector_latency_s"] = latency_summary(E)   # samples cached by an earlier run carry their own timings
     os.makedirs(a.cache, exist_ok=True)
     json.dump(index, open(os.path.join(a.cache, "index.json"), "w"), indent=1)
     print(f"samples {index['sample_counts']}, episodes {index['episode_counts']}, arms {index['arms_by_split']}, {len(index['skipped'])} skipped, "
           f"{len(index.get('detection_failures', []))} samples with a missed/rejected camera, "
-          f"{time.time() - t0:.0f}s")
+          f"detector call {index['detector_latency_s'].get('all')}, {time.time() - t0:.0f}s")
     return index
 
 
@@ -156,9 +191,11 @@ def main():
     a = build_parser().parse_args()
     grounder = segmenter = None
     if not a.dry_run:
-        from entry_vla.perception.grounding import Qwen3VLGrounder
         from entry_vla.perception.segmentation import make_segmenter
-        grounder, segmenter = Qwen3VLGrounder(a.vlm, device=a.device), make_segmenter(a.segmenter, a.device)
+        det = detector_entry(a)
+        if det["kind"] == "qwen38_sam" and det["server"]["model"] is None:
+            det["server"].pop("model")
+        grounder, segmenter = make_grounder(det, a.device), make_segmenter(a.segmenter, a.device)
     build(a, grounder, segmenter)
 
 

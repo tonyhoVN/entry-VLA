@@ -248,6 +248,18 @@ train:
                         "--config", str(cfg), "--dry-run"], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     assert '"dry_run": true' in r.stdout and '"device": "cpu"' in r.stdout
+    assert index["detector"]["kind"] == "qwen_sam" and index["detector"]["anchor_cam"] == "head"
+    assert set(index["detector_latency_s"]["per_camera"]) == {"head", "left_wrist", "right_wrist"}
+    assert all("locate_s" in e for e in index["episodes"])
+    # qwen38_sam: server settings recorded for predict; a separate cache path, nothing contacted in a dry run
+    monkeypatch.setattr(sys, "argv", ["x", "--config", str(cfg), "--detector", "qwen38_sam", "--box-scale", "pixel",
+                                      "--server-model", "Qwen/Qwen3.8-27B", "--cache", f"{root}/cache_q38", "--dry-run"])
+    a2 = b.build_parser().parse_args()
+    summ = b.build(a2)
+    d = summ["detector"]
+    assert d["kind"] == "qwen38_sam" and d["server"]["box_scale"] == "pixel" and d["server"]["model"] == "Qwen/Qwen3.8-27B"
+    assert d["server"]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert not os.path.exists(f"{root}/cache_q38")
 
 
 def test_unknown_config_key_raises(tmp_path):
@@ -278,3 +290,40 @@ def test_library_entry_rule_insert_as_place_and_tcp_check(tmp_path):
     rows, skipped = rte.list_skill_entries(str(tmp_path / "lib"), str(tmp_path / "states"), str(tmp_path / "f0"),
                                            "place_mug_cardbox", "tagv1")
     assert len(rows) == 1 and "mm from states.npz" in skipped[0]["reason"]
+
+
+# ----------------------------------------------------------------- server detector (Qwen3.8 over vLLM), mocked
+def _fake_post(answer, seen):
+    def post(base_url, payload, timeout, api_key=None):
+        seen.append(payload)
+        return {"choices": [{"message": {"content": answer}}]}
+    return post
+
+
+def test_server_grounder_box_scales_and_payload():
+    from entry_vla.perception.server_grounding import ServerGrounder, parse_box_answer
+    img = np.zeros((480, 640, 3), np.uint8)
+    seen = []
+    g = ServerGrounder(model="m", box_scale="norm1000", post=_fake_post(
+        '```json\n[{"bbox_2d": [100, 500, 200, 1000], "label": "mug"}]\n```', seen),
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
+    d = g.locate(img, "move the gripper to the mug")
+    assert np.allclose(d.bbox_xyxy, [64, 240, 128, 479]) and d.label == "mug" and len(g.latencies_s) == 1
+    p = seen[0]
+    assert p["model"] == "m" and p["chat_template_kwargs"] == {"enable_thinking": False} and p["temperature"] == 0.0
+    assert p["messages"][0]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "move the gripper to the mug" in p["messages"][0]["content"][1]["text"]
+    gp = ServerGrounder(model="m", box_scale="pixel", post=_fake_post('[{"bbox_2d": [10, 20, 700, 30]}]', []))
+    assert np.allclose(gp.locate(img, "x").bbox_xyxy, [10, 20, 639, 30])
+    assert ServerGrounder(model="m", post=_fake_post("no box here", [])).locate(img, "x") is None
+    assert parse_box_answer('[{"bbox_2d": [0, 0, 500, 500]}]', 640, 480, "norm1000")[0].bbox_xyxy[2] == 320
+    with pytest.raises(ValueError, match="box_scale"):
+        ServerGrounder(model="m", box_scale="relative", post=_fake_post("", []))
+
+
+def test_make_grounder_dispatch():
+    g = rte.make_grounder({"kind": "qwen38_sam", "server": {"model": "m", "box_scale": "pixel",
+                                                            "post": _fake_post("[]", [])}}, "cpu")
+    assert type(g).__name__ == "ServerGrounder" and g.box_scale == "pixel"
+    with pytest.raises(ValueError, match="unknown detector"):
+        rte.make_grounder({"kind": "yolo"}, "cpu")
