@@ -49,7 +49,7 @@ def test_fit_stats_floors_std():
     np.testing.assert_allclose(s["std"], [1e-6, 1])
 
 
-def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0)):
+def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0), binary_actions=True):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")
     from PIL import Image
@@ -61,8 +61,11 @@ def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0)):
                 buf = io.BytesIO()
                 Image.fromarray(np.full((*hw, 3), v, np.uint8)).save(buf, format="PNG")
                 imgs[c] = {"bytes": buf.getvalue(), "path": None}
-            st = np.r_[[0.01 * f, 0, 0], _rot6d(0), [0.0]].astype(np.float32)
-            rows.append({**imgs, "state": st, "actions": st + np.float32(0.01), "timestamp": f * 0.06,
+            # export closedness 1 - opening / 0.08: 0, 0.05 (4 mm closed), 0.10 (8 mm), 0.15 (12 mm)
+            st = np.r_[[0.01 * f, 0, 0], _rot6d(0), [0.05 * f]].astype(np.float32)
+            act = st + np.float32(0.01)
+            act[9] = float(f >= 2) if binary_actions else 0.3
+            rows.append({**imgs, "state": st, "actions": act, "timestamp": f * 0.06,
                          "frame_index": f, "episode_index": e, "index": k, "task_index": e})
             k += 1
     os.makedirs(os.path.join(root, "data", "chunk-000"))
@@ -142,3 +145,64 @@ def test_train_dry_run_records_frame_and_refuses_unknown_frame(tmp_path, capsys)
     _write_fixture(nof, frame=None)
     with pytest.raises(SystemExit):
         tr.main(["--train-root", nof, "--run-dir", "r", "--dry-run", "--device", "cpu"])
+
+
+def test_binary_gripper_state_threshold_is_5mm_below_max_opening():
+    from entry_vla.deploy.smolvla_io import binarize_closedness, gripper_state_value
+    for opening, want in ((0.08, 0.0), (0.0751, 0.0), (0.0749, 1.0), (0.03, 1.0), (0.0, 1.0)):
+        assert gripper_state_value(opening, "binary") == want
+    assert gripper_state_value(0.04, "continuous") == pytest.approx(0.5)
+    np.testing.assert_array_equal(binarize_closedness([0.0, 0.05, 0.10, 1.0]), [0, 0, 1, 1])
+    with pytest.raises(ValueError):
+        gripper_state_value(0.04, "ternary")
+    with pytest.raises(ValueError):
+        binarize_closedness(0.5, 0.08, 0.1)                     # margin above the max opening
+
+
+def test_apply_gripper_state_binarizes_state_and_checks_actions(tmp_path):
+    root = str(tmp_path / "ds_train")
+    _write_fixture(root)
+    d = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "binary", 0.08, 0.005)
+    np.testing.assert_array_equal(d["state"][:, 9], [0, 0, 1, 1, 0, 0, 1])
+    c = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "continuous", 0.08, 0.005)
+    np.testing.assert_allclose(c["state"][:, 9], [0, 0.05, 0.1, 0.15, 0, 0.05, 0.1], atol=1e-6)
+    bad = str(tmp_path / "bad_train")
+    _write_fixture(bad, binary_actions=False)
+    with pytest.raises(ValueError):
+        sk.apply_gripper_state(sk.load_split(bad, decode_images=False), "binary", 0.08, 0.005)
+
+
+def test_train_dry_run_records_gripper_state(tmp_path, capsys):
+    import train_smolvla_skill as tr
+    root = str(tmp_path / "ds_train")
+    _write_fixture(root)
+    assert tr.main(["--train-root", root, "--run-dir", str(tmp_path / "run"), "--dry-run", "--device", "cpu"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["data_contract"]["gripper_state"] == "binary" and rep["data_contract"]["closed_margin_m"] == 0.005
+    assert rep["state_gripper_closed_fraction"] == pytest.approx(3 / 7, abs=1e-4)
+    assert rep["stats_preview"]["observation.state"]["mean"][9] == pytest.approx(3 / 7, abs=1e-4)
+    assert tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu",
+                    "--gripper-state", "continuous"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["data_contract"]["gripper_state"] == "continuous"
+    assert rep["stats_preview"]["observation.state"]["mean"][9] == pytest.approx(0.45 / 7, abs=1e-4)
+    bad = str(tmp_path / "bad_train")
+    _write_fixture(bad, binary_actions=False)
+    with pytest.raises(SystemExit):
+        tr.main(["--train-root", bad, "--run-dir", "r", "--dry-run", "--device", "cpu"])
+    with pytest.raises(SystemExit):
+        tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu", "--closed-margin-m", "0.1"])
+
+
+def test_resolve_checkpoint_gripper_state(tmp_path):
+    from entry_vla.deploy.smolvla_io import CONTRACT_FILE, check_gripper_state, resolve_checkpoint_gripper_state
+    ck = tmp_path / "run" / "checkpoint_000010"
+    ck.mkdir(parents=True)
+    assert resolve_checkpoint_gripper_state(str(ck))[0] == "continuous"            # legacy
+    (tmp_path / "run" / "train_config.json").write_text(json.dumps({"gripper_state": "binary", "closed_margin_m": 0.004}))
+    assert resolve_checkpoint_gripper_state(str(ck))[:2] == ("binary", 0.004)
+    (ck / CONTRACT_FILE).write_text(json.dumps({"gripper_state": "continuous"}))
+    assert resolve_checkpoint_gripper_state(str(ck))[0] == "continuous"           # contract first
+    assert check_gripper_state(None, "binary") == "binary" and check_gripper_state(None, None) == "continuous"
+    with pytest.raises(ValueError):
+        check_gripper_state("binary", "continuous")

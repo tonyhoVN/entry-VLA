@@ -2,9 +2,11 @@
 
 Data contract (one LeRobot episode = one VLA phase of one skill, one arm):
   wrist, head   RGB uint8 (H, W, 3): the skill arm's wrist camera and the egocentric head camera
-  state  (10,)  measured TCP [xyz (m), rot6d, gripper closedness 0..1] in the export's frame: the segment's
-                entry-TCP frame (--frame entry) or the world frame (--frame world); "frame" in <root>_segments.json
-  actions (10,) derived target: measured TCP at k+1 in the same frame + commanded gripper (1 = close)
+  state  (10,)  measured TCP [xyz (m), rot6d, gripper] in the export's frame: the segment's entry-TCP frame
+                (--frame entry) or the world frame (--frame world); "frame" in <root>_segments.json. The export's
+                gripper slot is continuous closedness 0..1; the trainer maps it to binary 0 / 1 by default
+                (apply_gripper_state: 1 = shut once the opening is > 5 mm below the max opening)
+  actions (10,) derived target: measured TCP at k+1 in the same frame + commanded gripper (binary, 1 = close)
   task          "<arm> arm: <vla_instruction>"
 rot6d = the first two columns of R, row-major: [R00, R01, R10, R11, R20, R21] (pi05_rlbench.rot6d_xvla).
 Optional pre-entry rows (export --pre-entry-frames): the first pre_entry_frames rows of a segment precede the
@@ -116,6 +118,25 @@ def split_frame(split: Dict[str, Any]) -> str:
     if f not in ("entry", "world"):
         raise ValueError(f"export index has no valid 'frame' (got {f!r}); re-export or pass it explicitly")
     return f
+
+
+def apply_gripper_state(split: Dict[str, Any], mode: str, max_opening_m: float, margin_m: float) -> Dict[str, Any]:
+    """Set the state's gripper slot (index 9) to ``mode`` in place and check the actions' gripper slot is binary.
+
+    The export stores continuous closedness 1 - opening / max_opening; "binary" maps it to 1 (shut) where the
+    opening is more than ``margin_m`` below the max opening, else 0 (smolvla_io.binarize_closedness). Raises when an
+    action gripper value is not 0 / 1 (the export writes the commanded gripper, 1 = close)."""
+    from ..deploy.smolvla_io import GRIPPER_STATES, binarize_closedness
+    if mode not in GRIPPER_STATES:
+        raise ValueError(f"gripper state must be one of {GRIPPER_STATES}, got {mode!r}")
+    g = np.asarray(split["actions"])[:, 9]
+    if not np.isin(g, (0.0, 1.0)).all():
+        raise ValueError(f"action gripper values not binary: {np.unique(g)[:10]}")
+    if mode == "binary":
+        split["state"] = np.asarray(split["state"], np.float32).copy()
+        split["state"][:, 9] = binarize_closedness(split["state"][:, 9], max_opening_m, margin_m)
+    split["gripper_state"] = mode
+    return split
 
 
 def pre_entry_mask(split: Dict[str, Any]) -> np.ndarray:

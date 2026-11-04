@@ -1115,3 +1115,31 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Pending:** round 2 (user-approved) with the world-frame, pre-entry-10-frame SmolVLA being retrained by the
   orchestrator's agent: same scenes, seeds, trials and selectors, new dirs `mug_v2_*`, after a dry run and one hand-off
   check trial.
+
+## SmolVLA binary gripper state (2026-11-04)
+
+- **Decision:** the gripper slot (index 9) of the SmolVLA state is now binary. 1 (shut) when the measured opening is
+  more than 5 mm below the max opening (opening < 0.075 m of 0.08 m), else 0 (open). Grasps on an object never close the
+  fingers fully, so "any closing beyond 5 mm" is the shut test. Action gripper targets were already binary (commanded
+  gripper, 1 = close); the trainer now checks this.
+- **No re-export needed:** the trainer maps the export's continuous closedness c = 1 - opening / 0.08 to c > 0.0625.
+  New exports also record `finger_max_opening` in the index; the trainer checks it against `--gripper-max-opening-m`.
+- **Contract:** `train_smolvla_skill.py --gripper-state binary|continuous` (default binary), `--closed-margin-m 0.005`,
+  `--gripper-max-opening-m 0.08`. These are written to `train_config.json` and `entry_vla_contract.json`.
+  `smolvla_io.resolve_checkpoint_gripper_state` reads them back; checkpoints without them are legacy continuous. The
+  policy server reports `gripper_state` in `info` (and `--gripper-state` must agree). The client takes
+  `robotwin.policy.gripper_state` and the server value (they must agree). The offline eval converts the split states
+  as the checkpoint was trained.
+- **Configs:** the three finished train configs pin `gripper_state: continuous`, and so does the deploy config
+  (its checkpoint is the first continuous run). New `configs/train/smolvla_place_mug_cardbox_world_pre10_bingrip.yaml`
+  uses the world_pre10 data, binary state and run dir `..._world_pre10_bingrip_h16_s1000_seed0`.
+- **Changed:** `deploy/smolvla_io.py`, `deploy/smolvla_skill_client.py`, `policies/smolvla_skill.py`
+  (`apply_gripper_state`), `scripts/smolvla/{train_smolvla_skill,eval_smolvla_skill_offline,smolvla_policy_server}.py`,
+  `scripts/pi05/export_pi05_skill_lerobot.py` (index field only), `scripts/deploy/run_robotwin_deploy.py`, tests.
+- **Verified (local, mocked / synthetic fixtures):** `pytest tests` 333 passed, 16 skipped (entryvla env). Not run:
+  training, server, offline eval and deploy with a binary checkpoint.
+- **Pending user commands (server, entry-VLA root, after syncing these files):**
+  `~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py --config configs/train/smolvla_place_mug_cardbox_world_pre10_bingrip.yaml --dry-run`,
+  then the same without `--dry-run`, then `eval_smolvla_skill_offline.py` with that config and
+  `--checkpoint runs/smolvla/place_mug_cardbox_wristhead_world_pre10_bingrip_h16_s1000_seed0/checkpoint_001000`. To deploy it,
+  set `robotwin.policy.checkpoint` to that checkpoint, `frame: world`, `gripper_state: binary`.

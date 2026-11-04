@@ -304,6 +304,7 @@ def main():
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,
             "step_s": 0.06, "state": "measured TCP [xyz, rot6d, gripper closedness]",
+            "finger_max_opening": a.finger_max_opening,
             "actions": "derived: measured TCP at k+1 + commanded gripper (1 = close)",
             "frame_note": "entry: poses in the segment's entry (handoff) TCP frame; world: absolute world-frame TCP",
             "pre_entry_note": "rows 0..pre_entry_frames-1 of each LeRobot episode precede the entry (transit)",

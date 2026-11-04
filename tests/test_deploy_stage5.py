@@ -464,3 +464,28 @@ def test_latency_is_split_into_local_and_server():
     lat = summarize([rec])["latency"]
     assert lat["local"]["vla_query_s"]["n"] == 1 and lat["local"]["entry_selection_wall_s"]["n"] == 2
     assert lat["server"]["entry_detector_http_s"] == {"mean": 3.5, "median": 3.5, "p95": 3.5, "n": 1}
+
+
+def test_smolvla_client_binary_gripper_state():
+    rng = np.random.default_rng(5)
+    Te = _T(rng)
+    sent = []
+
+    def transport(req, timeout=None):
+        sent.append(req)
+        if req["cmd"] == "reset":
+            return {"ok": True}
+        return {"actions": np.tile(entry_state10(np.eye(4), np.eye(4), 0.0), (16, 1)), "latency_s": 0.01}
+
+    pol = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry",
+                                server_info={"frame": "entry", "gripper_state": "binary", "closed_margin_m": 0.005})
+    assert pol.gripper_state == "binary" and pol.describe()["gripper_state"] == "binary"
+    pol.reset("left")
+    for width, want in ((0.08, 0.0), (0.076, 0.0), (0.074, 1.0), (0.02, 1.0)):
+        pol.act(_obs(Te, width=width), "left", "pick up the mug", Te)
+        assert sent[-1]["state"][9] == want
+    legacy = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry", server_info={"frame": "entry"})
+    assert legacy.gripper_state == "continuous" and legacy.closedness(_obs(Te, width=0.04), "left") == pytest.approx(0.5)
+    with pytest.raises(ValueError):                              # config and checkpoint disagree
+        SmolVLASkillArmPolicy(transport, "ckpt", frame="entry", gripper_state="continuous",
+                              server_info={"frame": "entry", "gripper_state": "binary"})

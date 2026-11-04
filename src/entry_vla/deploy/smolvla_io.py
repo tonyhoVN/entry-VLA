@@ -73,3 +73,58 @@ def check_frame(declared: Optional[str], resolved: Optional[str], what: str = "S
     if not (declared or resolved):
         raise ValueError(f"{what}: frame unknown; set it explicitly (entry | world)")
     return declared or resolved
+
+
+# Gripper slot (index 9) of the 10D state. "continuous": closedness = 1 - opening / max opening (the export, first
+# runs). "binary": 1 (shut) as soon as the opening is more than CLOSED_MARGIN_M below the max opening, else 0 (open);
+# a grasp on an object never closes the fingers fully, so any opening below max - margin counts as shut. Actions'
+# gripper slot is binary in every export (commanded gripper, 1 = close).
+GRIPPER_STATES = ("continuous", "binary")
+CLOSED_MARGIN_M = 0.005
+GRIPPER_MAX_OPENING_M = 0.08          # both fingers (2 x 0.04 m, export --finger-max-opening)
+
+
+def binarize_closedness(closedness, max_opening_m: float = GRIPPER_MAX_OPENING_M,
+                        margin_m: float = CLOSED_MARGIN_M) -> np.ndarray:
+    """Continuous closedness c = 1 - opening / max_opening -> 1.0 where opening < max_opening - margin, else 0.0
+    (equivalently c > margin / max_opening)."""
+    if not 0.0 < margin_m < max_opening_m:
+        raise ValueError(f"need 0 < margin ({margin_m}) < max opening ({max_opening_m})")
+    return (np.asarray(closedness, np.float64) > margin_m / max_opening_m).astype(np.float32)
+
+
+def gripper_state_value(opening_m: float, mode: str, max_opening_m: float = GRIPPER_MAX_OPENING_M,
+                        margin_m: float = CLOSED_MARGIN_M) -> float:
+    """Measured opening (m, both fingers) -> the state's gripper slot under ``mode``."""
+    c = float(np.clip(1.0 - opening_m / max_opening_m, 0.0, 1.0))
+    if mode == "continuous":
+        return c
+    if mode == "binary":
+        return float(binarize_closedness(c, max_opening_m, margin_m))
+    raise ValueError(f"gripper state must be one of {GRIPPER_STATES}, got {mode!r}")
+
+
+def resolve_checkpoint_gripper_state(ckpt: str) -> Tuple[str, float, str]:
+    """(mode, closed margin m, source) of a SmolVLA skill checkpoint, from <ckpt>/entry_vla_contract.json or
+    <ckpt>/../train_config.json. Checkpoints trained before the option existed were continuous: returned as such
+    and labelled legacy."""
+    for p, name in ((os.path.join(ckpt, CONTRACT_FILE), CONTRACT_FILE),
+                    (os.path.join(ckpt, "..", "train_config.json"), "train_config.json")):
+        try:
+            with open(p) as fh:
+                c = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if c.get("gripper_state") in GRIPPER_STATES:
+            return c["gripper_state"], float(c.get("closed_margin_m", CLOSED_MARGIN_M)), name
+    return "continuous", CLOSED_MARGIN_M, "legacy checkpoint without gripper_state (continuous closedness)"
+
+
+def check_gripper_state(declared: Optional[str], resolved: Optional[str], what: str = "SmolVLA checkpoint") -> str:
+    """Declared (config) and resolved (checkpoint / server) gripper-state modes must agree; resolved wins if alone."""
+    for g in (declared, resolved):
+        if g is not None and g not in GRIPPER_STATES:
+            raise ValueError(f"gripper state must be one of {GRIPPER_STATES}, got {g!r}")
+    if declared and resolved and declared != resolved:
+        raise ValueError(f"{what}: gripper state {declared!r} declared but the checkpoint metadata says {resolved!r}")
+    return declared or resolved or "continuous"

@@ -7,6 +7,7 @@ train:            # scripts/smolvla/train_smolvla_skill.py
   checkpoint: lerobot/smolvla_base
   cameras: [wrist, head]
   horizon: 16                   # 16 x 0.06 s = 0.96 s, as the pi0.5 skill runs
+  gripper_state: continuous    # state gripper slot as this run was trained (continuous closedness; new default: binary)
   steps: 1000
   batch_size: 8
   grad_accum: 4                 # effective batch 32

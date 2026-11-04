@@ -5,11 +5,12 @@ Runs in the ``smolvla`` env (lerobot 0.6.1); the simulator runs in the robotwin 
 
 Protocol (multiprocessing.connection, one request -> one reply):
   {"cmd": "act", "images": {"wrist": uint8 (H, W, 3), "head": uint8 (H, W, 3)}, "state": (10,) TCP
-   [xyz, rot6d, closedness] in the checkpoint's frame, "task": "<arm> arm: <instruction>"}
+   [xyz, rot6d, gripper (binary 0/1 or continuous closedness, per the checkpoint)] in the checkpoint's frame, "task": "<arm> arm: <instruction>"}
       -> {"actions": (16, 10) float32 next-TCP targets in that frame + gripper (> 0.5 = close), "latency_s"}
   {"cmd": "reset", "seed": int | None} -> policy.reset() and the noise generator reseeded (default --seed); the
                     runtime sends it at every planner -> VLA handoff, with the trial's seed   -> {"ok": true}
-  {"cmd": "info"}   -> checkpoint, device, chunk size, cameras, frame (entry | world) and where it came from
+  {"cmd": "info"}   -> checkpoint, device, chunk size, cameras, frame (entry | world), gripper_state (binary |
+                       continuous, + closed_margin_m) and where they came from
 Frame: from the checkpoint metadata (smolvla_io.resolve_checkpoint_frame: entry_vla_contract.json, train_config.json,
 or the train export index); --frame entry|world declares it and must agree; the server refuses to start when neither
 gives one. The client applies the matching transform.
@@ -33,12 +34,13 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.deploy.smolvla_io import IMAGE_HW, check_frame, prepare_image, resolve_checkpoint_frame  # noqa: E402
+from entry_vla.deploy.smolvla_io import (GRIPPER_STATES, IMAGE_HW, check_frame, check_gripper_state,  # noqa: E402
+                                         prepare_image, resolve_checkpoint_frame, resolve_checkpoint_gripper_state)
 
 REQUIRED = ("config.json", "model.safetensors", "policy_preprocessor.json", "policy_postprocessor.json")
 
 
-def check_checkpoint(ckpt, frame=None):
+def check_checkpoint(ckpt, frame=None, gripper_state=None):
     """Feature summary from config.json (no torch); raises on a missing file or a contract mismatch."""
     missing = [f for f in REQUIRED if not os.path.exists(os.path.join(ckpt, f))]
     if missing:
@@ -59,6 +61,12 @@ def check_checkpoint(ckpt, frame=None):
     try:
         out["frame"] = check_frame(frame, resolved, ckpt)
         out["frame_source"] = src if resolved else "--frame"
+    except ValueError as e:
+        problems.append(str(e))
+    g, margin, g_src = resolve_checkpoint_gripper_state(ckpt)
+    try:
+        out["gripper_state"] = check_gripper_state(gripper_state, g, ckpt)
+        out["closed_margin_m"], out["gripper_state_source"] = margin, g_src
     except ValueError as e:
         problems.append(str(e))
     if problems:
@@ -115,18 +123,21 @@ def main():
     ap.add_argument("--image-hw", type=int, nargs=2, default=list(IMAGE_HW), metavar=("H", "W"))
     ap.add_argument("--frame", choices=("entry", "world"), default=None,
                     help="declare the checkpoint's state / action frame (default: from its metadata; must agree)")
+    ap.add_argument("--gripper-state", choices=GRIPPER_STATES, default=None,
+                    help="declare the state's gripper slot (default: from the checkpoint metadata; must agree)")
     ap.add_argument("--dry-run", action="store_true", help="checkpoint files and config only")
     ap.add_argument("--self-test", default=None, metavar="FRAME0_RGBD_NPZ",
                     help="one forward pass on the head + right-wrist RGB of a frame-0 RGB-D npz, then exit")
     a = ap.parse_args()
     if not 0 <= a.jpeg_quality <= 100 or not (a.device == "cpu" or a.device.startswith("cuda")):
         raise SystemExit("--jpeg-quality in [0, 100], --device cpu or cuda:N")
-    info = check_checkpoint(a.checkpoint, a.frame)
+    info = check_checkpoint(a.checkpoint, a.frame, a.gripper_state)
     if a.dry_run:
         print(json.dumps({"dry_run": True, **info}))
         return
     r = Runner(a.checkpoint, a.device, a.seed, a.jpeg_quality, a.image_hw,
-               {"frame": info["frame"], "frame_source": info["frame_source"]})
+               {k: info[k] for k in ("frame", "frame_source", "gripper_state", "closed_margin_m",
+                                     "gripper_state_source")})
     if a.self_test:
         z = np.load(a.self_test)
         state = np.array([0, 0, 0, 1, 0, 0, 1, 0, 0, 0], np.float32)      # entry frame: identity at the handoff

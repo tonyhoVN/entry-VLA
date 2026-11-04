@@ -9,6 +9,10 @@ Normalisation: mean/std of state and actions over the TRAIN split only, applied 
 the pre/post-processors are saved with each checkpoint, so deployment loads the same statistics.
 The frame (and pre-entry setting) of the export is recorded in train_config.json and in each checkpoint's
 entry_vla_contract.json; the policy server / deploy client pick the matching state and action transform from it.
+Gripper (--gripper-state, default binary): the state's gripper slot is 1 (shut) once the measured opening is more than
+--closed-margin-m (5 mm) below the max opening (0.08 m), else 0; "continuous" keeps the export's 1 - opening / 0.08
+(runs before 2026-11-04). Action gripper targets are binary in the export (commanded, 1 = close) and checked here.
+Recorded as gripper_state / closed_margin_m in train_config.json and entry_vla_contract.json.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py \\
       --config configs/train/smolvla_place_mug_cardbox.yaml --dry-run      # config + data check, no weights / GPU
@@ -26,9 +30,10 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.deploy.smolvla_io import CONTRACT_FILE  # noqa: E402
-from entry_vla.policies.smolvla_skill import (ACTION_DIM, STATE_DIM, fit_stats, load_split, make_torch_dataset,  # noqa: E402
-                                              pre_entry_mask, split_frame)
+from entry_vla.deploy.smolvla_io import (CLOSED_MARGIN_M, CONTRACT_FILE, GRIPPER_MAX_OPENING_M,  # noqa: E402
+                                         GRIPPER_STATES)
+from entry_vla.policies.smolvla_skill import (ACTION_DIM, STATE_DIM, apply_gripper_state, fit_stats,  # noqa: E402
+                                              load_split, make_torch_dataset, pre_entry_mask, split_frame)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 MAX_STEPS = 50_000
@@ -53,6 +58,12 @@ def build_parser():
     ap.add_argument("--precision", choices=("bf16", "fp32"), default="bf16")
     ap.add_argument("--freeze-vision-encoder", type=int, default=1)
     ap.add_argument("--train-expert-only", type=int, default=1)
+    ap.add_argument("--gripper-state", choices=GRIPPER_STATES, default="binary",
+                    help="state gripper slot: binary 0/1 (1 = opening > margin below max) or continuous closedness")
+    ap.add_argument("--closed-margin-m", type=float, default=CLOSED_MARGIN_M,
+                    help="binary: shut once the opening is this far below the max opening (m)")
+    ap.add_argument("--gripper-max-opening-m", type=float, default=GRIPPER_MAX_OPENING_M,
+                    help="both fingers (m); must match the export's 2 x --finger-max-opening")
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--num-workers", type=int, default=4)
@@ -71,6 +82,8 @@ def validate(a):
         problems.append("batch_size, grad_accum and horizon must be >= 1")
     if not (a.device.startswith("cuda") or a.device == "cpu"):
         problems.append("device must be cuda:N or cpu")
+    if not 0.0 < a.closed_margin_m < a.gripper_max_opening_m <= 0.2:
+        problems.append("need 0 < closed_margin_m < gripper_max_opening_m <= 0.2 m")
     if not set(a.cameras) <= {"wrist", "head"} or not a.cameras:
         problems.append("cameras must be a non-empty subset of wrist, head")
     for k in ("train_root", "run_dir"):
@@ -89,6 +102,20 @@ def lr_at(step, a):
 
 def stats_dict(train):
     return {"observation.state": fit_stats(train["state"]), "action": fit_stats(train["actions"])}
+
+
+def gripper_contract(a):
+    return {"gripper_state": a.gripper_state, "closed_margin_m": a.closed_margin_m,
+            "gripper_max_opening_m": a.gripper_max_opening_m}
+
+
+def load_train_split(a, root, decode_images=True):
+    """Exported split with the state's gripper slot set to --gripper-state (raises on non-binary action grippers)."""
+    d = load_split(root, decode_images=decode_images)
+    fm = d.get("meta", {}).get("finger_max_opening")
+    if fm is not None and abs(2 * float(fm) - a.gripper_max_opening_m) > 1e-9:
+        raise ValueError(f"{root}: export finger_max_opening {fm} x 2 != --gripper-max-opening-m {a.gripper_max_opening_m}")
+    return apply_gripper_state(d, a.gripper_state, a.gripper_max_opening_m, a.closed_margin_m)
 
 
 def data_contract(tr):
@@ -131,18 +158,21 @@ def main(argv=None):
     problems = validate(a)
     report = {"config": vars(a), "problems": problems, "effective_batch": a.batch_size * a.grad_accum}
     if not problems:
-        tr = load_split(a.train_root, decode_images=False)
         try:
-            report["data_contract"] = data_contract(tr)
+            tr = load_train_split(a, a.train_root, decode_images=False)
+            report["data_contract"] = {**data_contract(tr), **gripper_contract(a)}
+            report["state_gripper_closed_fraction"] = round(float(np.mean(tr["state"][:, 9] > 0.5)), 4)
         except ValueError as e:
             problems.append(f"train export: {e}")
+            print(json.dumps(report, indent=1, default=str))
+            raise SystemExit(f"config problems: {problems}")
         if tr["meta"].get("arm_prompt") is False:
             problems.append("train export has no arm prefix in the prompt; left / right need it")
         report["train"] = {"frames": len(tr["state"]), "segments": len(set(tr["episode_index"].tolist())),
                            "arms": {arm: sum(s["arm"] == arm for s in tr["segments"]) for arm in ("left", "right")},
                            "source_episodes": sorted({s["episode_index"] for s in tr["segments"]})}
         if a.val_root:
-            va = load_split(a.val_root, decode_images=False)
+            va = load_train_split(a, a.val_root, decode_images=False)
             overlap = set(report["train"]["source_episodes"]) & {s["episode_index"] for s in va["segments"]}
             report["val"] = {"frames": len(va["state"]), "overlap_with_train": sorted(overlap),
                              "frame": va["meta"].get("frame"), "pre_entry_rows": int(pre_entry_mask(va).sum())}
@@ -163,9 +193,12 @@ def main(argv=None):
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
     os.makedirs(a.run_dir, exist_ok=True)
-    train = load_split(a.train_root)
-    contract = {**data_contract(train), "train_root": a.train_root, "horizon": a.horizon, "cameras": a.cameras,
-                "state": "measured TCP [xyz, rot6d (R[:, :2] row-major), closedness] in `frame`",
+    train = load_train_split(a, a.train_root)
+    contract = {**data_contract(train), **gripper_contract(a), "train_root": a.train_root, "horizon": a.horizon,
+                "cameras": a.cameras,
+                "state": ("measured TCP [xyz, rot6d (R[:, :2] row-major), gripper] in `frame`; gripper binary: 1 = "
+                          "opening < max - closed_margin_m, else 0" if a.gripper_state == "binary" else
+                          "measured TCP [xyz, rot6d (R[:, :2] row-major), closedness = 1 - opening / max] in `frame`"),
                 "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close)",
                 "prompt": "<left|right> arm: <instruction>"}
     image_hw = train["images"][a.cameras[0]].shape[1:3]

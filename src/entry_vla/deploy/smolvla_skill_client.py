@@ -5,17 +5,22 @@ runs in another env.
 Contract (docs/IMPLEMENTATION_STATUS.md, place_mug_cardbox SmolVLA):
   images   observation.images.wrist = the skill arm's wrist RGB, observation.images.head = head RGB; the server
            resizes to 240 x 320 (INTER_AREA, as the export) and feeds float [0, 1] CHW
-  state    (10,) measured TCP [xyz, rot6d = R[:, :2] row-major, closedness = 1 - opening / 0.08 m] in the checkpoint's
-           frame:
+  state    (10,) measured TCP [xyz, rot6d = R[:, :2] row-major, gripper] in the checkpoint's frame; gripper per the
+           checkpoint's gripper_state: binary (default since 2026-11-04) = 1 (shut) when the measured opening is more
+           than closed_margin_m (5 mm) below the max opening 0.08 m, else 0; continuous (earlier runs) =
+           1 - opening / 0.08 m. Frame:
              entry  the measured TCP at the planner -> VLA handoff (identity pose at the first query; first run)
              world  the world frame (absolute TCP pose; export --frame world)
   prompt   "<left|right> arm: <instruction>"
-  output   (16, 10) absolute next-TCP targets in the same frame + gripper command (> 0.5 = close), 0.06 s per step
+  output   (16, 10) absolute next-TCP targets in the same frame + gripper command (trained on binary 0/1 targets;
+           > gripper_threshold = close, sent to the robot as binary), 0.06 s per step
 World targets: entry frame T_W = T_W,entry @ T_entry(a) (= pi05_rlbench.from_entry_frame(entry, a)); world frame
 T_W = T(a). The entry frame is the ``entry`` pose the runtime passes to ``act``: the measured TCP after stop, settle
 and flush (runtime.SkillRun); a world-frame policy ignores it for the transform (the handoff still happens there).
 The frame comes from the checkpoint metadata reported by the server (smolvla_io.resolve_checkpoint_frame) and/or the
-deploy config (robotwin.policy.frame); both are checked against each other and one of them is required.
+deploy config (robotwin.policy.frame); both are checked against each other and one of them is required. The gripper
+mode comes the same way (server info gripper_state / robotwin.policy.gripper_state, must agree); a server without it
+predates the option and serves continuous checkpoints.
 ``reset(arm)`` (called by the runtime at every handoff) clears the server policy's history (policy.reset()).
 
 The state / action conversions are numpy only (unit-tested offline); the transport is a multiprocessing connection
@@ -32,7 +37,8 @@ import numpy as np
 from ..sim.contracts import Observation
 from .components import ArmPolicy
 from .pi05_skill_client import T_from10, tcp10
-from .smolvla_io import IMAGE_HW, check_frame, prepare_image  # noqa: F401  (re-exported; the server imports smolvla_io only)
+from .smolvla_io import (CLOSED_MARGIN_M, IMAGE_HW, check_frame, check_gripper_state,  # noqa: F401  (re-exported)
+                         gripper_state_value, prepare_image)
 
 FINGER_MAX_OPENING_M = 0.04          # per finger; closedness = 1 - opening / (2 * this), as the export
 
@@ -95,7 +101,7 @@ class SmolVLASkillArmPolicy(ArmPolicy):
     def __init__(self, transport: Callable[..., Dict[str, Any]], checkpoint_id: str, head_camera: str = "head_camera",
                  wrist_cameras: Optional[Dict[str, str]] = None, finger_max_opening: float = FINGER_MAX_OPENING_M,
                  gripper_threshold: float = 0.5, timeout_s: float = 120.0, server_info: Optional[Dict] = None,
-                 frame: Optional[str] = None):
+                 frame: Optional[str] = None, gripper_state: Optional[str] = None):
         self.call, self.checkpoint_id, self.head = transport, checkpoint_id, head_camera
         self.wrist = wrist_cameras or {"left": "left_camera", "right": "right_camera"}
         self.max_width, self.thr, self.timeout = 2.0 * finger_max_opening, float(gripper_threshold), float(timeout_s)
@@ -108,6 +114,13 @@ class SmolVLASkillArmPolicy(ArmPolicy):
             self.frame = check_frame(frame, self.server_info.get("frame"), f"SmolVLA checkpoint {checkpoint_id}")
             self.frame_source = "config+server" if frame and self.server_info.get("frame") else \
                 "config" if frame else "server checkpoint metadata"
+        # gripper slot of the state: binary | continuous, declared (config) vs server-reported checkpoint metadata
+        g_srv = self.server_info.get("gripper_state")
+        self.gripper_state = check_gripper_state(gripper_state, g_srv, f"SmolVLA checkpoint {checkpoint_id}")
+        self.closed_margin = float(self.server_info.get("closed_margin_m", CLOSED_MARGIN_M))
+        self.gripper_state_source = ("config+server" if gripper_state and g_srv else "config" if gripper_state else
+                                     "server checkpoint metadata" if g_srv else
+                                     "default continuous (server without gripper_state metadata)")
         self.latency: list = []
         self.log: list = []           # per query: step, arm, closedness now / predicted (diagnostics)
         self.resets: list = []
@@ -118,7 +131,7 @@ class SmolVLASkillArmPolicy(ArmPolicy):
         w = obs.arms[arm].gripper_width
         if w is None:
             raise ValueError(f"{arm} gripper width unavailable; the skill policy's state needs it")
-        return float(np.clip(1.0 - w / self.max_width, 0.0, 1.0))
+        return gripper_state_value(float(w), self.gripper_state, self.max_width, self.closed_margin)
 
     def reset(self, arm: str) -> None:
         self.call({"cmd": "reset", "arm": arm, "seed": self.trial_seed}, self.timeout)
@@ -148,7 +161,8 @@ class SmolVLASkillArmPolicy(ArmPolicy):
         return {"name": self.name, "checkpoint_id": self.checkpoint_id, "is_vla": True, "head": self.head,
                 "wrist": self.wrist, "gripper_threshold": self.thr,
                 "frame": {"entry": "measured TCP at the handoff", "world": "world"}[self.frame],
-                "frame_source": self.frame_source,
+                "frame_source": self.frame_source, "gripper_state": self.gripper_state,
+                "closed_margin_m": self.closed_margin, "gripper_state_source": self.gripper_state_source,
                 "server": self.server_info, "queries": int(len(lat)),
                 "mean_latency_s": float(lat.mean()) if len(lat) else None,
                 "p95_latency_s": float(np.percentile(lat, 95)) if len(lat) else None}

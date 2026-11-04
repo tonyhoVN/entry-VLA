@@ -7,7 +7,8 @@ segment end excluded). Errors in the export's frame (entry or world; the split's
 position L2 (m), rotation geodesic angle (deg), gripper command accuracy (threshold 0.5). Both are rigid-transform
 invariant, so entry-frame and world-frame checkpoints compare directly. Splits exported with --pre-entry-frames are
 reported over all frames ("all") and over the frames from the entry on ("from_entry", the old protocol). Baseline: hold the current pose (state repeated, gripper = closedness > 0.5).
-Flow-matching noise is seeded, so a rerun gives the same numbers.
+The state's gripper slot is converted as the checkpoint was trained (gripper_state binary | continuous, from its
+contract; legacy checkpoints are continuous). Flow-matching noise is seeded, so a rerun gives the same numbers.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/eval_smolvla_skill_offline.py \\
       --config configs/train/smolvla_place_mug_cardbox.yaml --checkpoint runs/smolvla/<run>/checkpoint_001000
@@ -23,9 +24,10 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.deploy.smolvla_io import check_frame, resolve_checkpoint_frame  # noqa: E402
-from entry_vla.policies.smolvla_skill import (chunk_errors, chunk_indices, load_split, pre_entry_mask,  # noqa: E402
-                                              split_frame, summarize_by)
+from entry_vla.deploy.smolvla_io import (GRIPPER_MAX_OPENING_M, check_frame, resolve_checkpoint_frame,  # noqa: E402
+                                         resolve_checkpoint_gripper_state)
+from entry_vla.policies.smolvla_skill import (apply_gripper_state, chunk_errors, chunk_indices, load_split,  # noqa: E402
+                                              pre_entry_mask, split_frame, summarize_by)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 
@@ -55,12 +57,19 @@ def main(argv=None):
     tc = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {}
     H, cams = tc.get("horizon"), tc.get("cameras")
     ck_frame, ck_src = resolve_checkpoint_frame(a.checkpoint, REPO)
-    metas = {k: load_split(v, decode_images=False) for k, v in splits.items()}
+    g_mode, g_margin, g_src = resolve_checkpoint_gripper_state(a.checkpoint)
+    g_max = float(tc.get("gripper_max_opening_m", GRIPPER_MAX_OPENING_M))
+    grip = {"gripper_state": g_mode, "closed_margin_m": g_margin, "gripper_state_source": g_src}
+
+    def load(root, decode_images=True):
+        return apply_gripper_state(load_split(root, decode_images=decode_images), g_mode, g_max, g_margin)
+
+    metas = {k: load(v, decode_images=False) for k, v in splits.items()}
     for k, d in metas.items():
         check_frame(split_frame(d), ck_frame, f"split {k} vs checkpoint")
     if a.dry_run:
         print(json.dumps({"checkpoint": a.checkpoint, "train_config_found": bool(tc), "horizon": H, "cameras": cams,
-                          "frame": ck_frame, "frame_source": ck_src,
+                          "frame": ck_frame, "frame_source": ck_src, **grip,
                           "splits": {k: {"frames": len(d["state"]), "pre_entry_rows": int(pre_entry_mask(d).sum())}
                                      for k, d in metas.items()}}))
         return 0
@@ -76,9 +85,9 @@ def main(argv=None):
     ov = {"device_processor": {"device": a.device}}
     pre, post = make_pre_post_processors(policy.config, pretrained_path=a.checkpoint, preprocessor_overrides=ov)
     report = {"checkpoint": a.checkpoint, "horizon": H, "cameras": cams, "stride": a.stride, "seed": a.seed,
-              "frame": ck_frame, "frame_source": ck_src}
+              "frame": ck_frame, "frame_source": ck_src, **grip}
     for name, root in splits.items():
-        d = load_split(root)
+        d = load(root)
         idx, pad = chunk_indices(d["episode_index"], H)
         rows = np.arange(0, len(idx), a.stride)
         gt, pad = d["actions"][idx[rows]], pad[rows]
