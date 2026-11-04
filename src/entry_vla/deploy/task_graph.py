@@ -410,12 +410,13 @@ def library_catalog(index: SkillLibraryIndex, task: Optional[str] = None, min_ac
         acc = [r for r in rs if r.get("label") == "accepted"]
         if len(acc) < min_accepted:
             continue
+        ex = (acc or rs)[0]                  # example command: an accepted record if any (min_accepted 0: any record)
         arms_c, tgt_c = Counter(r.get("arm") for r in rs), Counter(r.get("target") for r in rs if r.get("target"))
         out.append({"id": f"L{len(out) + 1}", "skill": skill, "kind": sd.SKILLS[skill]["kind"],
                     "object": obj.replace("_", " "), "object_actor": obj, "n": len(rs), "n_accepted": len(acc),
                     "arms": dict(arms_c), "targets": [t for t, _ in tgt_c.most_common(3)],
-                    "vla_instruction": acc[0].get("vla_instruction") or f"{skill.replace('_', ' ')} the {obj}",
-                    "example": f"{acc[0]['source']}#{acc[0]['id']}"})
+                    "vla_instruction": ex.get("vla_instruction") or f"{skill.replace('_', ' ')} the {obj}",
+                    "example": f"{ex['source']}#{ex['id']}"})
     return out
 
 

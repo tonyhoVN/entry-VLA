@@ -353,3 +353,73 @@ All of these use the MOCK backend and oracle parts. They test the pipeline only,
    Until then, entry poses can only come from labelled oracles.
 5. **Re-execution after a failed skill.**
 6. **A Stage 0 check for parallel objects with the same name** (see "Known risk" above).
+
+## place_mug_cardbox with predicted entry poses (TASK.md stage 5; prepared, not run)
+
+**Goal.** One arm picks up a mug and puts it into a cardboard box (RoboTwin 2.0, fr3-duo-soft). The motion planner
+brings the arm to an entry pose predicted by the entry-pose model; the SmolVLA skill fine-tune does the manipulation.
+No vision-language model judges the skills. Config `configs/deploy_place_mug_cardbox.yaml`.
+
+| Part | What is used | Not used |
+|---|---|---|
+| Plan | Stage 0 (Qwen3.8, text only) on the place_mug_cardbox library: pick_up mug -> place mug in box | — |
+| Arm | side of the mug's frame-0 cloud centroid (world x > 0 -> right arm; the task's expert uses the same rule) | the demo's arm |
+| Entry (main) | entry-pose diffusion on the **live frame-0 RGB-D** of the trial (head + both wrists, simulator depth), ranked candidates | the demo of the scene |
+| Validation | each candidate in rank order is planned by RoboTwin's cuRobo (IK + trajectory, table-only collision world); the first that plans is used | — |
+| VLA | SmolVLA, 1000-step fine-tune, wrist + head RGB, state and actions in the frame of the measured TCP at the handoff | — |
+| Termination | gripper-event rule on the measured finger opening (grasp: closed and still, not empty; place: opened and still), else the library time budget | VLM monitor, simulator state |
+| Label | RoboTwin `check_success()` at the end | — |
+
+**Frame 0.** RoboTwin re-creates the scene from its seed. The backend takes the RGB-D picture right after the reset,
+before the arms move to the ready pose. The arms are then at the same start pose as in demo frame 0, which is the frame
+the entry model is trained on. Check on test episode 11: the live frame-0 RGB differs from the recorded demo frame 0 by
+0.8 (head) and 1.1 (wrists) grey levels on average, about JPEG noise; against another scene (episode 13) it differs by
+10.2 (head).
+
+**Handoff.** At the entry the arm must stop (1 cm, 0.05 rad, joints still for 3 steps), the measured pose is commanded
+once (flush), the policy history is reset, and the measured TCP becomes the SmolVLA frame. The first query's state is
+therefore the identity pose; the client records this.
+
+**Comparisons (labelled).** Same plan, policy, planner, controller, termination, scenes and seeds:
+- `robotwin.entry.source=dataset`: LABELLED ORACLE, the Stage 2 entry of the same scene's demo (`frame_rule: library_entry`,
+  the label the entry model is trained on). Demo episodes only.
+- `robotwin.entry.source=nearest_demo`: baseline, the entry of the training demo whose frame-0 object centroid is
+  nearest (same perception), applied relative to the query object.
+
+**Denominator.** Every started trial counts: errors, entry failures, skills whose candidates were all rejected by the
+planner, arrival failures and time-outs are failures. `metrics.md` / `summary.json` report success with the Wilson 95 %
+interval, per-seed outcomes, time per trial including failures, latency (VLA query, entry selection) and failure
+categories (`src/entry_vla/evaluation/deploy_metrics.py`).
+
+**Scenes.** Held-out test demo episodes 11, 13, 17 (seeds 12, 14, 19) and fresh seeds outside the 23 collection seeds
+0-22 (the run script refuses collection seeds). Val episodes 14, 16, 18 are only for checking the gripper-event
+thresholds. Fresh seeds are not pre-screened: in collection, 3 of 23 seeds had no expert solution.
+
+**Caveats.**
+- The VLA instruction is the plan's library command, the same text for every scene ("pick up the medium beige mug");
+  the scene's mug may look different. The scene's own demo caption (`vla_instruction: scene_library`) is privileged.
+- Entry latency includes model loading: the predictor runs as a separate process per skill (Qwen3-VL + SAM 2.1 +
+  diffusion), because it lives in another env.
+- Physics is deterministic, so repeated trials of one scene differ only by the policy's and the predictor's noise seeds.
+
+**Commands** (server, `~/ws_tony/entry-VLA`, tmux `train_VLA_tony`; after the entry model is trained):
+
+```bash
+# 1. Stage 0 plan (Qwen3.8 server already running in window qwen38_srv)
+~/miniconda3/envs/robotwin/bin/python scripts/deploy/compose_and_execute.py plan --config configs/deploy_place_mug_cardbox.yaml \
+    --task place_mug_cardbox --instruction "Pick up the mug and put it in the box" --out runs/deploy/place_mug_cardbox_plan
+# 2. SmolVLA server (own window, foreground)
+GPU=1 bash scripts/deploy/run_robotwin_deploy.sh smolvla 2>&1 | tee logs/deploy/smolvla_server_mug.log
+# 3. main run: predicted entries; test episodes, then fresh seeds
+G=runs/deploy/place_mug_cardbox_plan/task_graph.json; C=configs/deploy_place_mug_cardbox.yaml
+R="CUDA_VISIBLE_DEVICES=1 PATH=$HOME/miniconda3/envs/robotwin/bin:$PATH $HOME/miniconda3/envs/robotwin/bin/python scripts/deploy/run_robotwin_deploy.py"
+eval $R --graph $G --config $C --out runs/deploy/mug_pred_test   robotwin.trials_per_scene=3 2>&1 | tee logs/deploy/mug_pred_test.log
+eval $R --graph $G --config $C --out runs/deploy/mug_pred_fresh  --seeds 100-119 2>&1 | tee logs/deploy/mug_pred_fresh.log
+# 4. labelled comparisons, same scenes and seeds
+eval $R --graph $G --config $C --out runs/deploy/mug_gt_test     robotwin.trials_per_scene=3 robotwin.entry.source=dataset
+eval $R --graph $G --config $C --out runs/deploy/mug_nd_test     robotwin.trials_per_scene=3 robotwin.entry.source=nearest_demo
+eval $R --graph $G --config $C --out runs/deploy/mug_nd_fresh    --seeds 100-119 robotwin.entry.source=nearest_demo
+# 5. summaries (success with Wilson CI, per seed, time incl. failures, latency, failure categories)
+for d in runs/deploy/mug_{pred,gt,nd}_test runs/deploy/mug_{pred,nd}_fresh; do python3 scripts/deploy/summarize_deploy.py $d; done
+# every run command takes --dry-run first; --smoke-steps 5 repeats the reset check
+```

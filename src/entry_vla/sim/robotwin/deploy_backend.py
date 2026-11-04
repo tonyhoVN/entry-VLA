@@ -32,13 +32,20 @@ The gripper target is applied every physics step through robot.set_gripper (Robo
 
 Observations: TCP = robot.get_<arm>_tcp_pose() (xyz + quaternion wxyz -> 4x4), arm joints and velocities, gripper
 width = sum of the two finger joints (m), RGB of head_camera / left_camera / right_camera with intrinsics and
-camera-to-world (OpenGL model matrix -> OpenCV axes). No depth (not used by the deployment).
+camera-to-world (OpenGL model matrix -> OpenCV axes). No depth per step.
+Live RGB-D at the first frame (``live_rgbd_at_reset``, default false, so other tasks are unchanged): right after
+``setup_demo``, before the ready move, the arms are at the embodiment's homestate as in demo frame 0 (the frame the
+entry-pose model is trained on). That observation also gets depth: RoboTwin's camera depth (mm, float64, 0 = no
+surface) -> float32 metres + valid mask (finite and > 0) on every camera, with K and T_WC per camera. The same arrays
+are kept in ``frame0_rgbd`` in the entry model's frame-0 format (entry_vla.robotwin_frame0_rgbd/1, camera names head /
+left_wrist / right_wrist; ``save_frame0`` writes it). Simulator depth (RGB-D); real depth is unconfirmed.
 Oracle namespace (labelling / diagnostics only): task success (env.check_success()), and 'diagnostics' = positions of
 the task's actors, which actors touch each arm's links, and each gripper's width.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -50,6 +57,36 @@ from ..contracts import ARMS, ArmState, BackendCapabilities, BimanualTcpCommand,
 
 TCP_TO_END_M = 0.12                   # RoboTwin: TCP = end pose + 0.12 m along the hand x axis
 GL_TO_CV = np.diag([1.0, -1.0, -1.0, 1.0])
+FRAME0_FORMAT = "entry_vla.robotwin_frame0_rgbd/1"     # = data.robotwin_entry.FRAME0_FORMAT (entry-pose model input)
+FRAME0_NAMES = {"head_camera": "head", "left_camera": "left_wrist", "right_camera": "right_wrist"}
+
+
+def depth_mm_to_m(depth_mm) -> Tuple[np.ndarray, np.ndarray]:
+    """RoboTwin camera depth (mm, 0 = no surface) -> (float32 metres with 0 where invalid, valid mask)."""
+    d = np.asarray(depth_mm, np.float64) / 1000.0
+    valid = np.isfinite(d) & (d > 0)
+    return np.where(valid, d, 0.0).astype(np.float32), valid
+
+
+def rgbd_arrays(cam_obs: Dict[str, Dict[str, Any]], depth: Dict[str, Dict[str, Any]],
+                cameras: Tuple[str, ...]) -> Dict[str, np.ndarray]:
+    """RoboTwin get_obs()['observation'] (rgb, intrinsic_cv, cam2world_gl per camera) + cameras.get_depth() ->
+    arrays in the frame-0 format of scripts/entry_model/render_robotwin_frame0_rgbd.py (load with
+    data.robotwin_entry.load_frame0). A requested camera without depth raises (no substitution)."""
+    out, names = {}, []
+    for rt_name in cameras:
+        c, d = cam_obs.get(rt_name), depth.get(rt_name)
+        if c is None or d is None or "depth" not in d or "rgb" not in c:
+            raise ValueError(f"camera {rt_name!r}: no rgb or depth in the RoboTwin observation")
+        cam = FRAME0_NAMES[rt_name]
+        names.append(cam)
+        out[f"rgb/{cam}"] = np.asarray(c["rgb"], np.uint8)
+        out[f"depth/{cam}"], out[f"valid/{cam}"] = depth_mm_to_m(d["depth"])
+        out[f"K/{cam}"] = np.asarray(c["intrinsic_cv"], np.float64)
+        out[f"T_WC/{cam}"] = np.asarray(c["cam2world_gl"], np.float64) @ GL_TO_CV
+    out["cameras"] = np.array(names)
+    out["format"], out["depth_units"] = np.array(FRAME0_FORMAT), np.array("m")
+    return out
 
 
 def pose7_to_T(p7) -> np.ndarray:
@@ -104,6 +141,9 @@ class RoboTwinDeployBackend(SimBackend):
         self.ready_info: Dict[str, Any] = {}
         self.cameras = tuple(c.get("cameras", ("head_camera", "left_camera", "right_camera")))
         self.task = args["task_name"]
+        self.live_rgbd_at_reset = bool(c.get("live_rgbd_at_reset", False))
+        self.rgbd_cameras = tuple(c.get("rgbd_cameras", ("head_camera", "left_camera", "right_camera")))
+        self.frame0_rgbd: Optional[Dict[str, np.ndarray]] = None
         self.frame_sink: Optional[Callable[[Observation], None]] = None    # e.g. a video writer
 
     # ------------------------------------------------------------- metadata
@@ -115,7 +155,7 @@ class RoboTwinDeployBackend(SimBackend):
             native_action_note="each TCP target is planned by RoboTwin's cuRobo MotionGen (table only, other arm "
                                "ignored) and tracked by the joint drives; VLA-sized moves take one 0.06 s period",
             camera_names=("head_camera", "left_camera", "right_camera"), gripper="fr3 parallel, normalised 1 = open",
-            live_depth=False, recorded_depth="absent", state_snapshot="unsupported", prefix_replay=False,
+            live_depth=True, recorded_depth="absent", state_snapshot="unsupported", prefix_replay=False,
             task_predicates=True, stage_annotations=False, demo_formats=("robotwin_hdf5",),
             demo_provenance="RoboTwin scripted expert (cuRobo plans)", pinned_source={"RoboTwin": "ea8b211"})
 
@@ -147,7 +187,8 @@ class RoboTwinDeployBackend(SimBackend):
         self.plan_failures = {a: 0 for a in ARMS}
         self.plans = {a: 0 for a in ARMS}
         self.ready_tcp, self.ready_info = {}, {}
-        obs = self.observe()
+        self.frame0_rgbd = None
+        obs = self.observe(with_depth=self.live_rgbd_at_reset)
         if self.ready_joints is not None:
             obs = self.go_ready()
         return obs
@@ -282,9 +323,29 @@ class RoboTwinDeployBackend(SimBackend):
         return StepResult(obs, float(ok), False, False, {"success": ok, "physics_steps": n})
 
     # ------------------------------------------------------------ observation
-    def observe(self) -> Observation:
+    def capture_rgbd(self, o: Optional[Dict[str, Any]] = None) -> Dict[str, np.ndarray]:
+        """RGB-D of ``rgbd_cameras`` now (frame-0 format, see rgbd_arrays). ``o``: a get_obs() result of this
+        instant (its pictures are reused), else one is taken."""
+        o = self.env.get_obs() if o is None else o
+        arr = rgbd_arrays(o["observation"], self.env.cameras.get_depth(), self.rgbd_cameras)
+        note = "live simulator RGB-D (deploy backend)" + (
+            "; before the ready move = homestate, as demo frame 0" if self.steps == 0 else "")
+        arr["meta"] = np.array(json.dumps({"task": self.task, "seed": self.seed, "episode": self.episode,
+                                           "step": self.steps, "physics_steps": self.physics_steps, "note": note}))
+        return arr
+
+    def save_frame0(self, path: str) -> str:
+        if self.frame0_rgbd is None:
+            raise RuntimeError("no frame-0 RGB-D: set live_rgbd_at_reset and reset first")
+        np.savez_compressed(path, **self.frame0_rgbd)
+        return path
+
+    def observe(self, with_depth: bool = False) -> Observation:
         env, robot = self.env, self.env.robot
         o = env.get_obs()
+        rgbd = None
+        if with_depth:
+            rgbd = self.frame0_rgbd = self.capture_rgbd(o)
         cams = {}
         for name in self.cameras:
             c = o["observation"][name]
@@ -292,6 +353,10 @@ class RoboTwinDeployBackend(SimBackend):
             cams[name] = CameraFrame(name=name, K=np.asarray(c["intrinsic_cv"], np.float64),
                                      T_WC=np.asarray(c["cam2world_gl"], np.float64) @ GL_TO_CV,
                                      width=rgb.shape[1], height=rgb.shape[0], rgb=rgb, moving=name != "head_camera")
+            fn = FRAME0_NAMES.get(name)
+            if rgbd is not None and fn in [str(x) for x in rgbd["cameras"]]:
+                cams[name].depth, cams[name].depth_valid = rgbd[f"depth/{fn}"], rgbd[f"valid/{fn}"]
+                cams[name].depth_source_encoding = "robotwin_mm_float64_to_m"
         arms = {}
         for a in ARMS:
             q = np.asarray(self.entity[a].get_qpos(), np.float64)

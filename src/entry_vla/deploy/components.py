@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import abc
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -22,10 +22,15 @@ from ..sim.contracts import Observation
 
 @dataclass
 class EntryProposal:
-    T_WE: Dict[str, np.ndarray]                  # per arm of the skill
+    T_WE: Dict[str, np.ndarray]                  # per arm of the skill (= candidates[arm][0] when ranked)
     gripper: Dict[str, float]                    # gripper command during transit and at the handoff
     source: str
     info: Dict[str, Any] = field(default_factory=dict)
+    # optional ranked alternatives per arm, best first (T_WE[arm] first). The runtime tries them in order with the
+    # motion planner and takes the first that plans; rejected candidates are recorded (runtime.SkillRun.begin).
+    candidates: Dict[str, List[np.ndarray]] = field(default_factory=dict)
+
+CANDIDATES_KEY = "candidates_T"                  # poses() info key for ranked alternatives (moved into the proposal)
 
 
 def entry_gripper(node: Dict[str, Any], arm: str, current: float) -> float:
@@ -48,9 +53,11 @@ class EntryPredictor(abc.ABC):
         missing = [a for a in node["arms"] if a not in T]
         if missing:
             raise ValueError(f"{self.name}: no entry pose for arm(s) {missing} of {node['id']}")
+        cands = {a: [np.asarray(x, np.float64) for x in v] for a, v in (info.pop(CANDIDATES_KEY, None) or {}).items()
+                 if a in node["arms"] and len(v)}
         return EntryProposal({a: np.asarray(T[a], np.float64) for a in node["arms"]},
                              {a: entry_gripper(node, a, gripper_now[a]) for a in node["arms"]},
-                             ("oracle:" if self.is_oracle else "") + self.name, info)
+                             ("oracle:" if self.is_oracle else "") + self.name, info, cands)
 
 
 class CallableEntryPredictor(EntryPredictor):

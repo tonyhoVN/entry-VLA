@@ -15,7 +15,23 @@ and ends unjudged; with execution.continue_on_failure=true the plan always runs 
 execution.wait_for_retract_same_object: the second arm on the same object starts only after the first has parked.
 robotwin.arm_allocation=scene_demo: in a scene whose demo did the plan's free-arm skills (arm "any") with the other arm
 (e.g. the cup starts on the left), those skills move to that arm (same LABELLED ORACLE demo); plan: the graph's arms.
-The scene of episode k is RoboTwin's setup with seed.txt[k] of the demo config (same objects and poses as demo k).
+The scene of episode k is RoboTwin's setup with seed.txt[k] of the demo config (same objects and poses as demo k);
+--seeds runs fresh scenes (RoboTwin setup with those seeds, no demo).
+
+Entry selectors (robotwin.entry.source), all with the same frozen policy, planner and controller:
+  dataset       LABELLED ORACLE: the matching skill's entry in the demo of the same scene (frame_rule as above;
+                library_entry = the Stage 2 entry frame, the entry model's label). Demo episodes only.
+  predicted     the entry-pose diffusion model (scripts/entry_model/predict_robotwin_entry.py, run per skill in its own
+                env) on the LIVE frame-0 RGB-D of the trial (head + both wrists, captured before the ready move; the
+                backend's live_rgbd_at_reset) -> ranked candidates; the runtime plans them in order and takes the first
+                that plans; rejected candidates and all-rejected skills stay in the record and the denominator.
+  nearest_demo  baseline: the train demo (entry-model cache, train split) with the nearest frame-0 object centroid
+                (same perception as predicted), its entry offset re-applied; next-nearest demos are the alternatives.
+robotwin.arm_allocation=perceived_side: free-arm skills go to the side of the first grasp object's frame-0 centroid
+(world x > 0 -> right; no demo). robotwin.policy.kind: pi05 (default) or smolvla (scripts/smolvla/smolvla_policy_server.py).
+robotwin.termination: vlm (video monitor, default), gripper_event (measured finger opening only, no VLM; deploy/monitor.py
+GripperEventMonitor); execution.vla_open_loop_steps > 0 still means open loop. robotwin.trials_per_scene repeats each
+scene with policy / predictor seed = base seed + trial index.
 
 Needs, on the server: the pi0.5 skill server (policy.port) and the model server (monitor) running; run in the
 robotwin env from the entry-VLA root:
@@ -24,6 +40,8 @@ robotwin env from the entry-VLA root:
   ... --episodes 0 robotwin.video=false          # one episode, no video
   ... --dry-run     # config, graph and the dataset entry of every node in every episode; no simulator, no servers
   ... --episodes 0 execution.vla_open_loop_steps=100 execution.continue_on_failure=true   # open loop, no monitor
+  ... --config configs/deploy_place_mug_cardbox.yaml --smoke-steps 5   # 1 reset (no ready move) + live frame-0
+      RGB-D + 5 hold steps of the first scene; writes smoke_frame0_rgbd.npz in --out; no policy, no predictor
 Outputs in --out: episode_<k>.json (scheduler record + seed + labels), episode_<k>.mp4 (head | left wrist | right
 wrist per control step; transit steps last longer than VLA steps), episode_<k>_cams.npz (per frame: step, camera K
 and T_WC), episode_<k>_annotated.mp4 (skill, phase and entry pose overlays; annotate_deploy_video.py), summary.json. Summarise with
@@ -57,21 +75,58 @@ LABELS = ["RoboTwin 2.0 sim, fr3-duo, RGB only", "entry: LABELLED ORACLE dataset
           "task success: simulator predicate, labelling only"]
 
 
+ENTRY_SOURCES = ("dataset", "predicted", "nearest_demo")
+ARM_ALLOCATIONS = ("plan", "scene_demo", "perceived_side")
+
+
+def entry_source(cfg):
+    return cfg["robotwin"]["entry"].get("source", "dataset")
+
+
+def needs_perception(cfg):
+    """Frame-0 RGB-D + the entry predictor's perception: learned / nearest-demo entries, or perceived-side arms."""
+    return entry_source(cfg) != "dataset" or cfg["robotwin"].get("arm_allocation", "plan") == "perceived_side"
+
+
 def labels(cfg):
-    ex = cfg["execution"]
+    ex, rt = cfg["execution"], cfg["robotwin"]
     out = list(LABELS)
+    src = entry_source(cfg)
+    if "soft" in str(rt.get("task_config", "")):
+        out[0] = "RoboTwin 2.0 sim, fr3-duo-soft, policy RGB only"
+    if needs_perception(cfg):
+        out[0] += "; frame-0 RGB-D (simulator depth) for the entry perception"
+    if src != "dataset":
+        out[1] = ("entry: PREDICTED by the entry-pose diffusion model from the live frame-0 RGB-D (head + both wrists; "
+                  "simulator depth) + instruction; ranked candidates, first one the planner accepts"
+                  if src == "predicted" else
+                  "entry: BASELINE nearest train demo by frame-0 object centroid (same perception), ranked alternatives")
+    if rt.get("seeds"):
+        out[2] = "scenes = fresh RoboTwin seeds (no demo; not in the collection seeds)"
+    elif rt.get("scene_label"):
+        out[2] = rt["scene_label"]
+    if rt["policy"].get("kind", "pi05") == "smolvla":
+        out[4] = "VLA: SmolVLA one-arm skill fine-tune (wrist + head RGB, entry frame = measured TCP at the handoff)"
+    if rt.get("termination", "vlm") == "gripper_event" and not ex.get("vla_open_loop_steps"):
+        out[5] = "termination: gripper-event rule on the measured finger opening (no VLM, no simulator state)"
     if ex.get("vla_open_loop_steps"):
         out[out.index("termination: video monitor (VLM)")] = (
             f"termination: OPEN LOOP, {ex['vla_open_loop_steps']} VLA control steps per skill, no monitor, skill "
             "outcomes unjudged" + ("; plan runs to its end" if ex.get("continue_on_failure") else ""))
     rule = cfg["robotwin"]["entry"].get("frame_rule", "first_vla_frame")
-    out.append("entry frame: " + ("where the demo arm stops before it picks up or places (pre_contact_stop)"
-                                  if rule == "pre_contact_stop" else "first VLA frame of the demo skill"))
+    if src == "dataset":
+        out.append("entry frame: " + {"pre_contact_stop": "where the demo arm stops before it picks up or places "
+                                                          "(pre_contact_stop)",
+                                      "library_entry": "Stage 2 entry frame of the demo skill (library_entry)"}.get(
+            rule, "first VLA frame of the demo skill"))
     if cfg["robotwin"].get("vla_instruction", "plan") == "scene_library":
         out.append("VLA instruction: per arm, the command of the demo skill that gives the entry (same LABELLED ORACLE "
                    "demo of this scene)")
     if cfg["robotwin"].get("arm_allocation", "plan") == "scene_demo":
         out.append("arms: skills the plan left to either arm use the arm of the same LABELLED ORACLE demo")
+    if cfg["robotwin"].get("arm_allocation", "plan") == "perceived_side":
+        out.append("arms: skills the plan left to either arm use the side of the first grasp object's frame-0 "
+                   "centroid (perception, no demo)")
     out.append("motion phase keeps the gripper command of the arm's previous VLA phase")
     if cfg["robotwin"]["backend"].get("ready_joints") is not None:
         out.append("start and retreat: joint-space move to the fr3 ready configuration (no collision check)")
@@ -100,18 +155,48 @@ def entry_paths(rt, ep):
             rel(os.path.join(e["states"], rt["task"], name, "states.npz")))
 
 
-def check(cfg, eps):
+def check(cfg, eps, seeds=None):
     rt, ex, errs = cfg["robotwin"], cfg["execution"], []
-    if not eps or len(eps) > 20 or min(eps) < 0:
+    src = entry_source(cfg)
+    if seeds:
+        if len(seeds) > 100 or min(seeds) < 0:
+            errs.append("seeds: 1-100 non-negative RoboTwin seeds")
+        if src == "dataset" or rt.get("vla_instruction", "plan") == "scene_library" \
+                or rt.get("arm_allocation", "plan") == "scene_demo":
+            errs.append("fresh seeds have no demo: entry.source dataset, vla_instruction scene_library and "
+                        "arm_allocation scene_demo need demo episodes")
+        bad = sorted(set(seeds) & set(rt.get("collection_seeds") or []))
+        if bad:
+            errs.append(f"seeds {bad} are collection seeds (robotwin.collection_seeds), not fresh")
+    elif not eps or len(eps) > 20 or min(eps) < 0:
         errs.append("episodes: 1-20 demo episode indices")
+    if src not in ENTRY_SOURCES:
+        errs.append(f"robotwin.entry.source in {ENTRY_SOURCES}")
+    if not 1 <= int(rt.get("trials_per_scene", 1)) <= 20:
+        errs.append("robotwin.trials_per_scene in [1, 20]")
+    if rt["policy"].get("kind", "pi05") not in ("pi05", "smolvla"):
+        errs.append("robotwin.policy.kind: pi05 or smolvla")
+    if rt.get("termination", "vlm") not in ("vlm", "gripper_event"):
+        errs.append("robotwin.termination: vlm or gripper_event")
+    if needs_perception(cfg):
+        em = rt.get("entry_model") or {}
+        for k in ("python", "script", "config", "device"):
+            if not em.get(k):
+                errs.append(f"robotwin.entry_model.{k} is required for the frame-0 perception (entry.source={src}, "
+                            f"arm_allocation={rt.get('arm_allocation', 'plan')})")
+        if not 1 <= int(em.get("max_candidates", 8)) <= 32:
+            errs.append("robotwin.entry_model.max_candidates in [1, 32]")
+        if src == "nearest_demo" and not em.get("train_cache"):
+            errs.append("robotwin.entry_model.train_cache is required for nearest_demo")
     if not 1 <= rt["backend"]["steps_per_action"] <= 100:
         errs.append("robotwin.backend.steps_per_action in [1, 100]")
     if not (1 <= ex["n_action_steps"] <= 64 and 1 <= ex["max_total_steps"] <= 5000):
         errs.append("execution.n_action_steps in [1, 64], max_total_steps in [1, 5000]")
     if rt["entry"].get("frame_rule", "first_vla_frame") not in FRAME_RULES:
         errs.append(f"robotwin.entry.frame_rule in {FRAME_RULES}")
-    if rt.get("arm_allocation", "plan") not in ("plan", "scene_demo"):
-        errs.append("robotwin.arm_allocation: plan or scene_demo")
+    if rt.get("arm_allocation", "plan") not in ARM_ALLOCATIONS:
+        errs.append(f"robotwin.arm_allocation in {ARM_ALLOCATIONS}")
+
     if rt.get("vla_instruction", "plan") not in ("plan", "scene_library"):
         errs.append("robotwin.vla_instruction: plan or scene_library")
     if not 0 <= ex.get("vla_open_loop_steps", 0) <= 1000:
@@ -187,28 +272,161 @@ class VideoSink:
                  **{k: np.asarray(v) for k, v in self.meta.items() if len(v) == n})
 
 
-def deploy(env, args, a, cfg, graphs, eps, entries):
-    from compose_and_execute import model_backend
-    from entry_vla.deploy.monitor import NoMonitor, VideoMonitor
+def scene_list(cfg, a):
+    """([{scene, episode, seed}], demo episodes, fresh seeds). --seeds / robotwin.seeds: fresh RoboTwin seeds (no demo);
+    else demo episodes (--episodes / robotwin.episodes), whose seeds come from the demo seed.txt."""
+    rt = cfg["robotwin"]
+    seeds = eps_range(a.seeds) if a.seeds else (eps_range(rt["seeds"]) if rt.get("seeds") else None)
+    if seeds:
+        return [{"scene": f"seed_{s}", "episode": None, "seed": s, "seed_source": "fresh"} for s in seeds], [], seeds
+    eps = eps_range(a.episodes or rt["episodes"])
+    return [{"scene": f"episode_{e}", "episode": e, "seed": None, "seed_source": "demo_episode"} for e in eps], eps, None
+
+
+def read_seed_file(path):
+    with open(path) as fh:
+        return [int(s) for s in fh.read().split()]
+
+
+def needs_dataset(rt, scene):
+    """The scene's demo is read: dataset entries, demo instructions or demo arms."""
+    return scene["episode"] is not None and (rt["entry"].get("source", "dataset") == "dataset"
+                                             or rt.get("vla_instruction", "plan") == "scene_library"
+                                             or rt.get("arm_allocation", "plan") == "scene_demo")
+
+
+def prepare_scene(graph, rt, scene, verbose=True):
+    """(graph for this scene, DatasetEntryPredictor or None) before the simulator starts."""
+    if not needs_dataset(rt, scene):
+        return graph, None
+    ep, g = scene["episode"], graph
+    entry, m, missing = scene_entries(g, rt, ep)
+    if missing and rt.get("arm_allocation", "plan") == "scene_demo":
+        g2 = swap_free_arms(graph)
+        e2, m2, missing2 = scene_entries(g2, rt, ep)
+        if not missing2:
+            g, entry, m, missing = g2, e2, m2, missing2
+            if verbose:
+                print(f"episode {ep}: free-arm skills moved to the demo's arm")
+    if verbose:
+        print(f"episode {ep}: {m}")
+    if missing and rt["entry"].get("source", "dataset") == "dataset" and rt.get("arm_allocation") != "perceived_side":
+        msg = f"episode {ep}: no dataset entry for {missing}"
+        if verbose:                                         # before the run: stop
+            raise SystemExit(msg)
+        raise RuntimeError(msg)                             # inside a trial: recorded as that trial's error
+    g = scene_graph(g, entry, rt.get("vla_instruction", "plan")) if not missing else g
+    return g, entry
+
+
+def arm_swap_for_side(graph, side_info):
+    """The graph with free-arm skills on the perceived side (unchanged if the plan's arm already is that side)."""
+    if side_info is None or side_info["side"] == side_info["plan_arm"]:
+        return graph, False
+    return swap_free_arms(graph), True
+
+
+def make_entry_model(cfg, a):
+    from entry_vla.deploy.entry_selectors import SubprocessEntryModel
+    em = cfg["robotwin"]["entry_model"]
+    return SubprocessEntryModel(os.path.expanduser(em["python"]), rel(em["script"]), rel(em["config"]),
+                                rel(em["ckpt"]) if em.get("ckpt") else None, os.path.join(a.out, "entry_predictions"),
+                                em["device"], int(em.get("samples", 32)), int(em.get("top", 8)), int(em.get("seed", 0)),
+                                float(em.get("timeout_s", 900)), em.get("cuda_visible_devices"), REPO)
+
+
+def make_policy(cfg, mon):
+    pol = cfg["robotwin"]["policy"]
+    if pol.get("kind", "pi05") == "smolvla":
+        from entry_vla.deploy.smolvla_skill_client import SmolVLASkillArmPolicy, connect
+        call = connect(pol["port"], pol["authkey"])
+        info = call({"cmd": "info"}, pol["timeout_s"])
+        want = os.path.realpath(rel(pol["checkpoint"]))
+        if os.path.realpath(info.get("checkpoint", "")) != want:
+            raise SystemExit(f"SmolVLA server serves {info.get('checkpoint')}, config asks for {want}")
+        return SmolVLASkillArmPolicy(call, pol["checkpoint"], head_camera=mon["views"]["ego"][0],
+                                     wrist_cameras=mon["views"]["wrist"], gripper_threshold=pol["gripper_threshold"],
+                                     timeout_s=pol["timeout_s"], server_info=info)
     from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
+    return Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"], head_camera=mon["views"]["ego"][0],
+                              wrist_cameras=mon["views"]["wrist"], gripper_threshold=pol["gripper_threshold"],
+                              timeout_s=pol["timeout_s"])
+
+
+def smoke(env, args, a, cfg, scenes):
+    """At most 1 reset (no ready move) + live frame-0 RGB-D + ``a.smoke_steps`` hold steps; no policy, no predictor."""
+    from entry_vla.data.robotwin_entry import load_frame0
+    from entry_vla.sim.contracts import ARMS, BimanualTcpCommand
+    from entry_vla.sim.robotwin.deploy_backend import RoboTwinDeployBackend
+    bc = dict(cfg["robotwin"]["backend"], ready_joints=None, live_rgbd_at_reset=True)
+    args.update(need_plan=False, render_freq=0, save_data=False)       # hold steps never plan: no cuRobo load
+    sc = scenes[0]
+    backend = RoboTwinDeployBackend(env, args, bc)
+    t0 = time.time()
+    obs = backend.reset(seed=sc["seed"], episode=sc["episode"] or 0)
+    path = backend.save_frame0(os.path.join(a.out, "smoke_frame0_rgbd.npz"))
+    views = load_frame0(path)
+    rep = {"scene": sc["scene"], "seed": sc["seed"], "frame0": path, "reset_s": round(time.time() - t0, 1),
+           "cameras": {c: {"rgb": list(v.rgb.shape), "depth_dtype": str(v.depth_m.dtype),
+                           "valid_frac": round(float(v.valid.mean()), 4),
+                           "depth_m_range": [round(float(v.depth_m[v.valid].min()), 4),
+                                             round(float(v.depth_m[v.valid].max()), 4)] if v.valid.any() else None,
+                           "K_fx": round(float(v.K[0, 0]), 2), "T_WC_det": round(float(np.linalg.det(v.T_WC[:3, :3])), 4)}
+                       for c, v in views.items()},
+           "obs_depth_attached": {n: c.depth is not None for n, c in obs.cameras.items()}}
+    hold = BimanualTcpCommand({x: obs.arms[x].T_WE.copy() for x in ARMS}, {x: 1.0 for x in ARMS})
+    drift = []
+    for _ in range(a.smoke_steps):
+        obs = backend.step(hold, obs).obs
+        drift.append(max(float(np.linalg.norm(obs.arms[x].T_WE[:3, 3] - hold.T_WE[x][:3, 3])) for x in ARMS))
+    rep.update(steps=a.smoke_steps, tcp_drift_m=[round(d, 5) for d in drift], step_depth_attached=any(
+        c.depth is not None for c in obs.cameras.values()), task_success_after=bool(obs.oracle["success"]))
+    print("SMOKE " + json.dumps(rep), flush=True)
+    with open(os.path.join(a.out, "smoke.json"), "w") as fh:
+        json.dump(rep, fh, indent=1)
+    backend.close()
+
+
+def deploy(env, args, a, cfg, graphs, scenes, entries):
+    from compose_and_execute import model_backend
+    from entry_vla.deploy.entry_selectors import (NearestDemoEntryPredictor, PredictedEntryPredictor, _FramePerception,
+                                                  load_train_demos, perceived_side)
+    from entry_vla.deploy.monitor import GripperEventMonitor, NoMonitor, VideoMonitor
     from entry_vla.deploy.runtime import ExecConfig, Scheduler
+    from entry_vla.evaluation.deploy_metrics import markdown as metrics_md, summarize as metrics
     from entry_vla.sim.robotwin.deploy_backend import RoboTwinCuroboPlanner, RoboTwinDeployBackend
 
-    rt, mon, pol = cfg["robotwin"], cfg["monitor"], cfg["robotwin"]["policy"]
+    if a.smoke_steps:
+        return smoke(env, args, a, cfg, scenes)
+    rt, mon = cfg["robotwin"], cfg["monitor"]
+    src, perceive = entry_source(cfg), needs_perception(cfg)
     args.update(need_plan=True, render_freq=0, save_data=False)
-    with open(os.path.join(args["save_path"], "seed.txt")) as fh:
-        seeds = [int(s) for s in fh.read().split()]
-    backend = RoboTwinDeployBackend(env, args, rt["backend"])
+    demo_seeds = read_seed_file(rel(rt["seed_file"]) if rt.get("seed_file") else os.path.join(args["save_path"], "seed.txt")) \
+        if any(s["episode"] is not None for s in scenes) else []
+    bc = dict(rt["backend"], live_rgbd_at_reset=bool(rt["backend"].get("live_rgbd_at_reset", False) or perceive))
+    backend = RoboTwinDeployBackend(env, args, bc)
     planner = RoboTwinCuroboPlanner(backend)
-    policy = Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"],
-                                head_camera=mon["views"]["ego"][0], wrist_cameras=mon["views"]["wrist"],
-                                gripper_threshold=pol["gripper_threshold"], timeout_s=pol["timeout_s"])
+    policy = make_policy(cfg, mon)
+    frame0 = {"path": None}
+    model = make_entry_model(cfg, a) if perceive else None
+    em = rt.get("entry_model") or {}
+    learned = None
+    if src == "predicted":
+        learned = PredictedEntryPredictor(model, lambda: frame0["path"], int(em.get("max_candidates", 8)), model.describe())
+    elif src == "nearest_demo":
+        learned = NearestDemoEntryPredictor(model, lambda: frame0["path"], load_train_demos(rel(em["train_cache"])),
+                                            rt["task"], int(em.get("max_candidates", 8)), rel(em["train_cache"]))
+    side_perception = learned.perception if learned is not None else (
+        _FramePerception(model, lambda: frame0["path"]) if perceive else None)
     open_loop = bool(cfg["execution"].get("vla_open_loop_steps"))
-    vlm = None if open_loop else model_backend(cfg, "monitor", a.base_url, **mon.get("generation", {}))
+    term = "open_loop" if open_loop else rt.get("termination", "vlm")
+    vlm = model_backend(cfg, "monitor", a.base_url, **mon.get("generation", {})) if term == "vlm" else None
 
     def make_monitor():
-        if open_loop:
+        if term == "open_loop":
             return NoMonitor()
+        if term == "gripper_event":
+            return GripperEventMonitor(**(rt.get("gripper_event") or {}))
         return VideoMonitor(vlm, mon["views"], mon["period_s"], mon["window_s"], mon["frames_per_view"],
                             mon["max_side"], mon["confirm_success"], mon["confirm_failure"], mon["context"],
                             mon["retries"])
@@ -216,50 +434,111 @@ def deploy(env, args, a, cfg, graphs, eps, entries):
     ex = ExecConfig(**cfg["execution"])
     cams = [mon["views"]["ego"][0], mon["views"]["wrist"]["left"], mon["views"]["wrist"]["right"]]
     fps = 1.0 / (rt["backend"]["steps_per_action"] * 0.004)
-    summary = []
-    for ep in eps:
-        t0, writer, out = time.time(), None, {}
-        policy.log.clear()
-        try:
-            if rt["video"]:
-                backend.frame_sink = writer = VideoSink(os.path.join(a.out, f"episode_{ep}.mp4"), fps, cams)
-            obs = backend.reset(seed=seeds[ep], episode=ep)
-            out = Scheduler(graphs[ep], entries[ep], planner, policy, make_monitor, ex).run(backend, obs)
-        except Exception:
-            out = {"error": traceback.format_exc(), "terminated_by": "error"}
-            print(out["error"], flush=True)
-        finally:
-            if writer is not None:
-                writer.release()
-                backend.frame_sink = None
-        out["ready_at_start"] = dict(backend.ready_info)
-        out.update({"episode": ep, "seed": seeds[ep], "task": rt["task"], "task_config": rt["task_config"],
-                    "graph": os.path.abspath(a.graph), "labels": labels(cfg), "wall_time_s": round(time.time() - t0, 1),
-                    "policy_checkpoint": pol["checkpoint"], "policy_queries": list(policy.log)})
-        with open(os.path.join(a.out, f"episode_{ep}.json"), "w") as fh:
-            json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
-        if writer is not None:
+    trials = int(rt.get("trials_per_scene", 1))
+    base_seed = int(rt["policy"].get("seed", 0))
+    summary, records = [], []
+    for sc in scenes:
+        seed = sc["seed"] if sc["seed"] is not None else demo_seeds[sc["episode"]]
+        for t in range(trials):
+            key = sc["scene"] + (f"_t{t}" if trials > 1 or sc["episode"] is None else "")
+            t0, writer, out, side, g = time.time(), None, {}, None, graphs[sc["scene"]]
+            policy.log.clear()
+            if hasattr(policy, "trial_seed"):
+                policy.trial_seed = base_seed + t
+            if model is not None:
+                model.seed = int(em.get("seed", 0)) + t
+            for p in (learned, side_perception):
+                if p is not None:
+                    p.new_trial()
             try:
-                with open(os.path.join(a.out, f"episode_{ep}.json")) as fh:
-                    n = annotate_video(json.load(fh), writer.path, os.path.splitext(writer.path)[0] + "_cams.npz",
-                                       os.path.join(a.out, f"episode_{ep}_annotated.mp4"))
-                print(f"annotated video: {n} frames", flush=True)
+                if rt["video"]:
+                    backend.frame_sink = writer = VideoSink(os.path.join(a.out, f"{key}.mp4"), fps, cams)
+                obs = backend.reset(seed=seed, episode=sc["episode"] if sc["episode"] is not None else 0)
+                if perceive:
+                    frame0["path"] = backend.save_frame0(os.path.join(a.out, f"{key}_frame0_rgbd.npz"))
+                entry = learned if learned is not None else entries[sc["scene"]]
+                if rt.get("arm_allocation", "plan") == "perceived_side":
+                    side = perceived_side(side_perception.query, g, **(rt.get("side_rule") or {}))
+                    g, swapped = arm_swap_for_side(g, side)
+                    side = dict(side or {}, swapped=swapped)
+                    if swapped and learned is None:          # dataset entry on the other arm: re-match in the demo
+                        g, entry = prepare_scene(g, dict(rt, arm_allocation="plan"), sc, verbose=False)
+                if entry is None:
+                    raise RuntimeError(f"{sc['scene']}: no entry selector")
+                out = Scheduler(g, entry, planner, policy, make_monitor, ex).run(backend, obs)
+            except Exception:
+                out = {"error": traceback.format_exc(), "terminated_by": "error"}
+                print(out["error"], flush=True)
+            finally:
+                if writer is not None:
+                    writer.release()
+                    backend.frame_sink = None
+            out["ready_at_start"] = dict(backend.ready_info)
+            out.update({"scene": sc["scene"], "episode": sc["episode"], "trial": t, "seed": seed,
+                        "seed_source": sc["seed_source"], "entry_condition": src, "termination": term,
+                        "arm_side": side, "frame0_rgbd": frame0["path"] if perceive else None,
+                        "graph_arms": {n["id"]: n["arms"] for n in g.nodes},
+                        "vla_instructions": {n["id"]: n.get("vla_instruction_by_arm") or n["vla_instruction"]
+                                             for n in g.nodes},
+                        "task": rt["task"], "task_config": rt["task_config"], "graph": os.path.abspath(a.graph),
+                        "labels": labels(cfg), "wall_time_s": round(time.time() - t0, 1),
+                        "policy_checkpoint": rt["policy"]["checkpoint"], "policy_kind": rt["policy"].get("kind", "pi05"),
+                        "policy_queries": list(policy.log),
+                        "entry_predictor_calls": list(model.calls) if model is not None else []})
+            if model is not None:
+                model.calls.clear()
+            path = os.path.join(a.out, f"{key}.json")
+            with open(path, "w") as fh:
+                json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+            records.append(json.load(open(path)))
+            if writer is not None:
+                try:
+                    n = annotate_video(records[-1], writer.path, os.path.splitext(writer.path)[0] + "_cams.npz",
+                                       os.path.join(a.out, f"{key}_annotated.mp4"))
+                    print(f"annotated video: {n} frames", flush=True)
+                except Exception:
+                    print(traceback.format_exc(), flush=True)
+            row = {"scene": sc["scene"], "trial": t, "seed": seed,
+                   "task_success": out.get("task_success_predicate", {}).get("value"),
+                   "all_skills_succeeded": out.get("all_skills_succeeded"), "terminated_by": out.get("terminated_by"),
+                   "skills": {r["id"]: r.get("terminated_by") for r in out.get("skills", [])},
+                   "wall_time_s": out["wall_time_s"]}
+            summary.append(row)
+            print(json.dumps(row), flush=True)
+            try:
+                backend.close()
             except Exception:
                 print(traceback.format_exc(), flush=True)
-        row = {"episode": ep, "seed": seeds[ep], "task_success": out.get("task_success_predicate", {}).get("value"),
-               "all_skills_succeeded": out.get("all_skills_succeeded"), "terminated_by": out.get("terminated_by"),
-               "skills": {r["id"]: r.get("terminated_by") for r in out.get("skills", [])},
-               "wall_time_s": out["wall_time_s"]}
-        summary.append(row)
-        print(json.dumps(row), flush=True)
-        try:
-            backend.close()
-        except Exception:
-            print(traceback.format_exc(), flush=True)
+    m = metrics(records)
     with open(os.path.join(a.out, "summary.json"), "w") as fh:
-        json.dump({"episodes": summary, "labels": labels(cfg), "config": cfg}, fh, indent=1)
-    policy.close()
+        json.dump({"episodes": summary, "metrics": m, "labels": labels(cfg), "config": cfg}, fh, indent=1)
+    with open(os.path.join(a.out, "metrics.md"), "w") as fh:
+        fh.write(metrics_md(f"{rt['task']}: entry {src}", m) + "\n\nLabels: " + "; ".join(labels(cfg)) + "\n")
+    print(metrics_md(f"{rt['task']}: entry {src}", m), flush=True)
+    close = getattr(policy, "close", None)
+    if callable(close):
+        close()
     print("ALL_DONE", flush=True)
+
+
+def dry_run_checks(cfg, scenes):
+    """Paths the run will need (no models, no simulator)."""
+    rt, out = cfg["robotwin"], {}
+    pol = rt["policy"]
+    out["policy"] = {"kind": pol.get("kind", "pi05"), "checkpoint": pol["checkpoint"],
+                     "exists_here": os.path.exists(rel(pol["checkpoint"]))}
+    if needs_perception(cfg):
+        em = rt["entry_model"]
+        out["entry_model"] = {k: {"path": em[k], "exists_here": os.path.exists(rel(em[k]))}
+                              for k in ("script", "config", "ckpt", "train_cache") if em.get(k)}
+        out["entry_model"]["python_exists_here"] = os.path.exists(os.path.expanduser(em["python"]))
+    if rt.get("seed_file"):
+        sf = rel(rt["seed_file"])
+        seeds = read_seed_file(sf) if os.path.exists(sf) else None
+        out["scene_seeds"] = {s["scene"]: (s["seed"] if s["seed"] is not None else
+                                           (seeds[s["episode"]] if seeds and s["episode"] < len(seeds) else "?"))
+                              for s in scenes}
+    return out
 
 
 def main():
@@ -268,39 +547,48 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--config", default=DEFAULT_CONFIG)
     ap.add_argument("--episodes", default=None, help="demo episodes, e.g. 0-9 or 0,3 (default: robotwin.episodes)")
+    ap.add_argument("--seeds", default=None, help="fresh RoboTwin seeds instead of demo episodes, e.g. 100-109")
     ap.add_argument("--base-url", default=None, help="model server URL for the monitor (default: video_segment.yaml)")
     ap.add_argument("--dry-run", action="store_true", help="check config, graph and dataset entries only")
+    ap.add_argument("--smoke-steps", type=int, default=0,
+                    help="1-5: one reset of the first scene (no ready move), live frame-0 RGB-D, N hold steps, exit")
     ap.add_argument("overrides", nargs="*", help="dotted key=value config overrides")
     a = ap.parse_args()
     cfg = load_config(a.config, a.overrides)
     rt = cfg["robotwin"]
-    eps = eps_range(a.episodes or rt["episodes"])
-    check(cfg, eps)
+    scenes, eps, seeds = scene_list(cfg, a)
+    if seeds:
+        rt["seeds"] = ",".join(map(str, seeds))          # recorded in the config dump and the labels
+    check(cfg, eps, seeds)
+    if not 0 <= a.smoke_steps <= 5:
+        raise SystemExit("--smoke-steps in [0, 5]")
     graph = tg.TaskGraph.from_dict(json.load(open(a.graph)))
     entries, graphs = {}, {}
-    for ep in eps:
-        g = graph
-        entries[ep], m, missing = scene_entries(g, rt, ep)
-        if missing and rt.get("arm_allocation", "plan") == "scene_demo":
-            g2 = swap_free_arms(graph)
-            e2, m2, missing2 = scene_entries(g2, rt, ep)
-            if not missing2:
-                g, entries[ep], m, missing = g2, e2, m2, missing2
-                print(f"episode {ep}: free-arm skills moved to the demo's arm")
-        print(f"episode {ep}: {m}")
-        if missing:
-            raise SystemExit(f"episode {ep}: no dataset entry for {missing}")
-        graphs[ep] = scene_graph(g, entries[ep], rt.get("vla_instruction", "plan"))
-        print(f"episode {ep} VLA instructions:",
-              {n["id"]: n.get("vla_instruction_by_arm") or n["vla_instruction"] for n in graphs[ep].nodes})
+    for sc in scenes:
+        if a.smoke_steps:
+            graphs[sc["scene"]], entries[sc["scene"]] = graph, None
+            continue
+        graphs[sc["scene"]], entries[sc["scene"]] = prepare_scene(graph, rt, sc)
+        g = graphs[sc["scene"]]
+        print(f"{sc['scene']} arms:", {n["id"]: n["arms"] for n in g.nodes}, "VLA instructions:",
+              {n["id"]: n.get("vla_instruction_by_arm") or n["vla_instruction"] for n in g.nodes})
     print("vla timeouts (s):", {n["id"]: (n.get("library") or {}).get("vla_timeout_s") for n in graph.nodes})
+    print("entry source:", entry_source(cfg), "| arm allocation:", rt.get("arm_allocation", "plan"),
+          "| policy:", rt["policy"].get("kind", "pi05"), "| termination:",
+          "open_loop" if cfg["execution"].get("vla_open_loop_steps") else rt.get("termination", "vlm"),
+          "| trials per scene:", rt.get("trials_per_scene", 1))
     print("labels:", labels(cfg))
     if a.dry_run:
-        print("dry run: config, graph and dataset entries valid; no simulator, no servers")
+        print("checks:", json.dumps(dry_run_checks(cfg, scenes)))
+        print("dry run: config, graph and scene entries valid; no simulator, no servers, no models")
         return
     a.out = os.path.abspath(a.out)
     a.graph = os.path.abspath(a.graph)
     os.makedirs(a.out, exist_ok=True)
+    if a.smoke_steps and scenes[0]["seed"] is None:
+        scenes[0]["seed"] = read_seed_file(rel(rt["seed_file"]))[scenes[0]["episode"]] if rt.get("seed_file") else None
+        if scenes[0]["seed"] is None:
+            raise SystemExit("--smoke-steps on a demo episode needs robotwin.seed_file (or use --seeds)")
     root = rel(rt["root"])
     cd_path = os.path.join(root, "scripts", "collect_data.py")
     os.chdir(root)
@@ -308,7 +596,7 @@ def main():
     spec = importlib.util.spec_from_file_location("robotwin_collect_data", cd_path)
     cd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cd)
-    cd.run = lambda env, args: deploy(env, args, a, cfg, graphs, eps, entries)
+    cd.run = lambda env, args: deploy(env, args, a, cfg, graphs, scenes, entries)
     cd.main(task_name=rt["task"], task_config=rt["task_config"])
 
 

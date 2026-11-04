@@ -146,15 +146,28 @@ class SkillRun:
         self.motion["entry"] = {"source": prop.source, "T_WE": {a: prop.T_WE[a].tolist() for a in self.arms},
                                 "info": prop.info, "wall_s": round(time.perf_counter() - t0, 4)}
         self.motion["gripper"] = prop.gripper                          # kept from the previous VLA phase
-        self.paths, plans = {}, {}
+        self.paths, plans, tried = {}, {}, {}
         for a in self.arms:
-            path, info = self.planner.plan(obs, a, self.goal[a])
-            plans[a] = info
+            # ranked candidates (EntryProposal.candidates): the first that plans is taken; the others stay recorded
+            cands = prop.candidates.get(a) or [self.goal[a]]
+            tried[a] = []
+            for rank, T in enumerate(cands):
+                path, info = self.planner.plan(obs, a, T)
+                tried[a].append({"rank": rank, "ok": path is not None, "reason": info.get("reason")})
+                plans[a] = info
+                if path is not None:
+                    self.goal[a] = np.asarray(T, np.float64)
+                    break
             if path is None:
-                self.motion["plan"] = plans
-                return self._finish(False, f"planning:{a}:{info.get('reason')}", obs)
+                self.motion["plan"], self.motion["candidates_tried"] = plans, tried
+                why = info.get("reason") if len(cands) == 1 else f"all_{len(cands)}_candidates_rejected"
+                return self._finish(False, f"planning:{a}:{why}", obs)
             self.paths[a] = list(path)
         self.motion["plan"] = plans
+        if prop.candidates:
+            self.motion["candidates_tried"] = tried
+            self.motion["entry"]["selected_rank"] = {a: tried[a][-1]["rank"] for a in self.arms}
+            self.motion["entry"]["T_WE_selected"] = {a: self.goal[a].tolist() for a in self.arms}
         self.arbiter.acquire(f"planner:{self.node['id']}", self.arms)
         self.settled = {a: 0 for a in self.arms}
         self.settle_steps = 0

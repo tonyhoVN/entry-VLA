@@ -180,6 +180,67 @@ class NoMonitor(SkillMonitor):
         return MonitorDecision("in_progress", "none", False)
 
 
+class GripperEventMonitor(SkillMonitor):
+    """Proprioceptive termination, no vision-language model: reads only the measured finger opening
+    (``obs.arms[arm].gripper_width``, m) of the skill's arm(s). Not privileged (no simulator state).
+
+    grasp-kind skill: the gripper has closed (opening fell by more than ``close_delta_m`` since the handoff) and stayed
+      still (|change| < ``still_m`` per step) for ``still_steps`` steps -> success if the opening is above
+      ``empty_m`` (something is between the fingers), failure ("closed on nothing") otherwise.
+    place-kind skill: the gripper has opened (opening rose by more than ``open_delta_m``) and stayed still -> success.
+    Other kinds never decide (the runtime's VLA time budget ends them). ``post_event_steps`` extra control steps run
+    after the event before the decision is returned, so the policy can finish its motion (0 = stop at once).
+    Two-arm skills decide when every arm has its event. The decision is debounced by construction (still_steps)."""
+
+    name = "gripper_event"
+
+    def __init__(self, close_delta_m: float = 0.01, open_delta_m: float = 0.01, still_m: float = 5e-4,
+                 still_steps: int = 5, empty_m: float = 0.004, post_event_steps: int = 0):
+        self.close_delta, self.open_delta, self.still = float(close_delta_m), float(open_delta_m), float(still_m)
+        self.still_steps, self.empty, self.post = int(still_steps), float(empty_m), int(post_event_steps)
+        self._log: List[Dict[str, Any]] = []
+
+    def start(self, node: Dict[str, Any], obs: Observation) -> None:
+        self.node, self.arms, self.kind = node, list(node["arms"]), node.get("kind")
+        w = {a: obs.arms[a].gripper_width for a in self.arms}
+        if any(v is None for v in w.values()):
+            raise ValueError(f"gripper_event monitor needs the measured gripper width of {self.arms}")
+        self.w0, self.prev = dict(w), dict(w)
+        self.still_n = {a: 0 for a in self.arms}
+        self.event: Dict[str, Optional[int]] = {a: None for a in self.arms}
+        self.decided: Optional[Tuple[str, int, Dict[str, Any]]] = None
+
+    def update(self, obs: Observation) -> MonitorDecision:
+        if self.kind not in ("grasp", "place"):
+            return MonitorDecision("in_progress", "none", False)
+        info = {}
+        for a in self.arms:
+            w = float(obs.arms[a].gripper_width)
+            self.still_n[a] = self.still_n[a] + 1 if abs(w - self.prev[a]) < self.still else 0
+            self.prev[a] = w
+            moved = (self.w0[a] - w > self.close_delta) if self.kind == "grasp" else (w - self.w0[a] > self.open_delta)
+            if self.event[a] is None and moved and self.still_n[a] >= self.still_steps:
+                self.event[a] = obs.step
+            info[a] = {"width_m": round(w, 5), "width_at_handoff_m": round(self.w0[a], 5), "event_step": self.event[a]}
+        if self.decided is None and all(v is not None for v in self.event.values()):
+            empty = [a for a in self.arms if self.kind == "grasp" and self.prev[a] <= self.empty]
+            status = "failure" if empty else "success"
+            info["reason"] = f"closed on nothing ({empty})" if empty else f"{self.kind} event on {self.arms}"
+            self.decided = (status, obs.step, info)
+            self._log.append({"node": self.node["id"], "step": obs.step, "status": status, "info": info})
+        if self.decided is not None and obs.step - self.decided[1] >= self.post:
+            return MonitorDecision(self.decided[0], self.decided[0], True, self.decided[2])
+        return MonitorDecision("in_progress", "in_progress", False, info)
+
+    def log(self) -> List[Dict[str, Any]]:
+        return list(self._log)
+
+    def describe(self) -> Dict[str, Any]:
+        return {"name": self.name, "oracle": False, "vlm": False, "input": "measured finger opening only",
+                "close_delta_m": self.close_delta, "open_delta_m": self.open_delta, "still_m": self.still,
+                "still_steps": self.still_steps, "empty_m": self.empty, "post_event_steps": self.post}
+
+
 def _resize(img: np.ndarray, max_side: Optional[int]) -> np.ndarray:
     if max_side is None or max(img.shape[:2]) <= max_side:
         return np.ascontiguousarray(img)

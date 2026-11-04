@@ -21,6 +21,19 @@ import argparse
 import glob
 import json
 import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+from entry_vla.evaluation.deploy_metrics import markdown as metrics_markdown, summarize as trial_metrics  # noqa: E402
+
+
+def record_files(run_dir):
+    """episode_<k>.json, episode_<k>_t<j>.json and seed_<s>_t<j>.json trial records, in scene / trial order."""
+    files = [p for p in glob.glob(os.path.join(run_dir, "*.json"))
+             if re.fullmatch(r"(episode|seed)_\d+(_t\d+)?\.json", os.path.basename(p))]
+    return sorted(files, key=lambda p: (os.path.basename(p).split("_")[0],
+                                        [int(x) for x in re.findall(r"\d+", os.path.basename(p))]))
 
 
 def closedness_at_end(rec, arm, queries):
@@ -93,7 +106,7 @@ def main():
     ap.add_argument("--out", default=None, help="markdown path (default: <run_dir>/summary.md)")
     ap.add_argument("--graph", default=None, help="task_graph.json (default: the path in the episode record)")
     a = ap.parse_args()
-    files = sorted(glob.glob(os.path.join(a.run_dir, "episode_*.json")), key=lambda p: int(p.split("_")[-1][:-5]))
+    files = record_files(a.run_dir)
     eps = [json.load(open(p)) for p in files]
     if not eps:
         raise SystemExit(f"no episode_*.json in {a.run_dir}")
@@ -126,7 +139,8 @@ def main():
             cells.append(f"{outcome(r)}" + (f", VLA {vla:.1f}s" if vla is not None else "")
                          + (f", arrival {100 * err:.1f}cm" if err is not None else "")
                          + ("" if sc is None else f", sim: {'ok' if sc else 'NOT ok'}"))
-        rows.append([str(ep["episode"]), str(ep["seed"]), "yes" if ok else "no"] + cells)
+        rows.append([str(ep.get("scene", ep["episode"])) + (f" t{ep['trial']}" if ep.get("trial") else ""),
+                     str(ep["seed"]), "yes" if ok else "no"] + cells)
     md = [f"# Deployment: {eps[0].get('task')} ({len(eps)} episodes)", "",
           f"Instruction: \"{graph['instruction']}\"", "",
           f"**Task success (simulator predicate): {n_task}/{len(eps)}**", "",
@@ -136,6 +150,8 @@ def main():
     md += ["", "Per skill (over episodes where it started): monitor-accepted / sim check ok / started", ""]
     md += [f"- {n['id']} {n['skill']} ({'+'.join(n['arms'])}): {per_skill[n['id']][0]} / {per_skill[n['id']][1]} / "
            f"{per_skill[n['id']][2]}" for n in nodes]
+    md += ["", "## Trial metrics (all started trials in the denominator)", "",
+           metrics_markdown(str(eps[0].get("entry_condition", "run")), trial_metrics(eps))]
     md += ["", "Outcome = what the runtime decided (monitor success / failure, VLA time budget, planner). sim = privileged "
            "simulator check (grasp: object touches the arm and rose > 2 cm; place: gripper open and object lowered > 2 cm; "
            "last place also needs the task predicate); diagnostics only, never seen by the runtime."]

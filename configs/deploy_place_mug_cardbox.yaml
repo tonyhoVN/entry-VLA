@@ -1,0 +1,143 @@
+# Stage 5 of TASK.md: compose skills and deploy place_mug_cardbox (RoboTwin 2.0, fr3-duo-soft) with PREDICTED entry
+# poses (entry-pose diffusion on the live frame-0 RGB-D), the SmolVLA skill fine-tune for the manipulation phases, and
+# NO VLM verification (termination = gripper-event rule on the measured finger opening).
+# Same file for the labelled comparisons (identical policy, planner, controller, termination, scenes, seeds):
+#   robotwin.entry.source=dataset       LABELLED ORACLE: Stage 2 entry of the same scene's demo (library_entry)
+#   robotwin.entry.source=nearest_demo  baseline: nearest train demo by frame-0 object centroid
+# Script scripts/deploy/run_robotwin_deploy.py (--dry-run checks this file, the graph and the paths).
+# Scenes (record which): held-out demo episodes test 11, 13, 17 (seeds 12, 14, 19 in seed.txt); val 14, 16, 18
+# (seeds 15, 17, 21) are for checking the termination thresholds only; fresh seeds (--seeds) must lie outside the
+# 23 collection seeds 0-22 (collection_seeds below; the check refuses them).
+seed: 0
+arms: [left, right]
+
+plan:                         # Stage 0: task graph (language model, text only)
+  backend: qwen38             # backend options come from configs/video_segment.yaml (backends.<name>)
+  retries: 1
+  arm_from_object_name: true  # a free ("any") skill on "the left shoe" goes to the left arm (no object detector yet)
+  skill_source: library       # library: the model picks every step from the library's skills of library_task and the
+                              # VLA instruction comes from the library; free: the model names skills and instructions
+  library_task: place_mug_cardbox          # skill-library task folder (e.g. place_dual_shoes); CLI --task overrides
+  catalog_min_accepted: 0     # the s2gt library has no Stage 3, so its skills are "grounded", none "accepted"
+  generation:
+    temperature: 0.0          # deterministic plan
+
+library:                      # skill-library records from data curation (docs/skill_library_decomposition.md)
+  glob: data/entry_process/fr3duo_soft/skill_library_s2gt/place_mug_cardbox/*/qwen38_skill_v1/skill_library.json
+  require_support: true       # error if a planned skill never occurs in the library (no VLA data behind it)
+  timeout_factor: 2.0         # VLA time budget = factor x p90 VLA-phase duration of the matching library skills
+  min_timeout_s: 5.0
+  max_timeout_s: 60.0
+
+monitor:                      # video-reasoning termination agent (deploy/monitor.py, VideoMonitor)
+  backend: qwen38
+  generation:
+    temperature: 0.0
+  views:                      # RoboTwin fr3-duo camera names
+    ego: [head_camera]
+    wrist: {left: left_camera, right: right_camera}
+  period_s: 1.0               # simulated seconds between queries
+  window_s: 2.0               # frames span this much time
+  frames_per_view: 4
+  max_side: 640
+  confirm_success: 2          # consecutive identical answers needed
+  confirm_failure: 2
+  retries: 1
+  context: ""                 # extra scene text (e.g. arm colours if the views are tinted)
+
+execution:                    # deploy/runtime.py, ExecConfig
+  n_action_steps: 8
+  max_total_steps: 1500      # 90 s of control at 0.06 s; trials that hit it count as failures
+  pos_tol: 0.01
+  rot_tol: 0.05
+  vel_tol: 0.02
+  settle_steps: 3
+  max_settle_steps: 30
+  default_vla_timeout_s: {grasp: 20.0, place: 20.0, contact: 20.0, held: 25.0, handover: 30.0}   # used only when
+                              # the graph has no library budget (2 x p90 of the library VLA phases, 5-60 s)
+  success_key: success        # simulator task predicate, labelling only
+  park_finished_arms: true    # fixed rule: an arm with no skills left lifts and returns to its start pose
+  park_lift_m: 0.10           # (the RoboTwin demos lift 0.1 m after a placement, then go back to the origin)
+  retreat_at_end: true        # the arm(s) of the last skill also park (lift + ready pose) before the episode ends
+  lift_after_grasp_m: 0.10    # fixed rule: after a pick, lift the TCP 0.10 m straight up before the arm's next skill
+  park_max_steps: 40
+  wait_for_retract_same_object: true   # fixed rule: a skill sharing an object or target (e.g. the box) with the
+                                       # other arm's running skill waits until that skill is done and, if the arm
+                                       # has nothing left, until it has parked
+  vla_open_loop_steps: 0      # > 0: no monitor; each VLA phase runs this many control steps (0.06 s each in RoboTwin)
+  # the motion phase keeps each arm's gripper command from its last VLA phase (deploy/components.py entry_gripper)
+  continue_on_failure: false  # true: run the plan to its end whatever the skill outcomes
+
+planner:                      # motion planner to the entry pose
+  name: linear_cartesian      # only implemented planner (no collision checking; mock / diagnostics)
+  max_step_m: 0.02
+  max_step_rad: 0.1
+
+sim:
+  backend: mock               # compose_and_execute.py run-mock only
+  max_episodes: 1
+
+robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 2.0, fr3-duo; RGB only)
+  root: ext/RoboTwin
+  task: place_mug_cardbox
+  task_config: demo_robodojo_fr3duo_soft   # the 20 demos' config (scene layout, cameras, domain randomisation off)
+  seed_file: data/raw/robotwin/demo_custom_fr3duo_soft/place_mug_cardbox/fr3_duo_soft/seed.txt   # episode k -> seed
+  collection_seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+  episodes: "11,13,17"        # held-out TEST episodes of both the entry model and the SmolVLA split (seeds 12, 14, 19)
+  seeds: null                 # fresh RoboTwin seeds instead of demo episodes (CLI --seeds), e.g. "100-119"
+  scene_label: "scenes = held-out test demo episodes 11, 13, 17 (not in the entry-model or SmolVLA training split)"
+  trials_per_scene: 1         # > 1: same scene, policy and predictor seeds = base seed + trial index
+  entry:
+    source: predicted         # predicted (main) | dataset (LABELLED ORACLE) | nearest_demo (baseline)
+    libraries: data/entry_process/fr3duo_soft/skill_library_s2gt   # dataset entry and scene_library instruction only
+    tag: qwen38_skill_v1
+    states: data/entry_process/fr3duo_soft/robotwin_states
+    frame_rule: library_entry # the entry model's label and the SmolVLA segment start (Stage 2 skills[i].entry)
+  entry_model:                # scripts/entry_model/predict_robotwin_entry.py, run per skill in the entrytrain env
+    python: ~/miniconda3/envs/entrytrain/bin/python
+    script: scripts/entry_model/predict_robotwin_entry.py
+    config: configs/entry_model/robotwin_place_mug_cardbox.yaml
+    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt   # NOT trained yet (2026-11-03)
+    train_cache: data/entry_train/robotwin_place_mug_cardbox_s2gt       # nearest_demo: train split of this cache
+    device: cuda:0            # inside the child, after cuda_visible_devices
+    cuda_visible_devices: "1"
+    samples: 32
+    top: 8                    # ranked candidates written by the predictor
+    max_candidates: 8         # candidates the planner may try, best first; all rejected = planning failure
+    seed: 0                   # + trial index
+    timeout_s: 900
+  arm_allocation: perceived_side   # free-arm skills go to the side of the mug's frame-0 cloud centroid (no demo);
+                                   # plan: the graph's arms; scene_demo: the demo's arm (LABELLED ORACLE)
+  side_rule: {axis: 0, positive: right}   # world x > 0 -> right arm (the task's expert uses the same rule)
+  vla_instruction: plan       # plan: the graph's library command, the same for every scene (no demo text);
+                              # scene_library: this scene's demo caption (privileged text, demo episodes only)
+  termination: gripper_event  # no VLM: deploy/monitor.py GripperEventMonitor on the measured finger opening
+  gripper_event:              # demos: opening 0.053 m at the pick entry -> 0.008-0.013 m on the mug; 0.08 m after the
+    close_delta_m: 0.01       # release (episodes 0, 2, 5, 11, 13, 17). Thresholds not tuned on any trial.
+    open_delta_m: 0.01
+    still_m: 0.0005
+    still_steps: 5
+    empty_m: 0.003            # closed below this = nothing between the fingers (failure)
+    post_event_steps: 3
+  backend:                    # sim/robotwin/deploy_backend.py
+    live_rgbd_at_reset: true  # frame-0 RGB-D (head + both wrists) before the ready move, for the entry model
+    steps_per_action: 15      # physics steps per control step: 15 x 4 ms = 0.06 s, the demo frame spacing
+    small_move_m: 0.05        # moves below these run in exactly one control step (VLA waypoints)
+    small_move_rad: 0.35
+    hold_tol_m: 0.0005        # targets this close to the measured TCP hold the joints
+    hold_tol_rad: 0.005
+    ready_joints: [0.0, -0.785398, 0.0, -2.35619, 0.0, 1.5708, 0.785398]   # fr3 "ready" (both arms, rad): every episode
+                              # starts here (joint-space move after reset) and parked arms return here
+    ready_joint_speed: 0.6    # rad/s peak joint speed of those moves (no collision check)
+    held_time_scale: 2.0      # a stored cuRobo path (transit, park leg) started with the gripper closed runs this many
+                              # times slower (same geometry); every path runs over several control steps, 1 frame each
+  policy:
+    kind: smolvla             # scripts/smolvla/smolvla_policy_server.py (smolvla env)
+    port: 6030
+    authkey: entry-vla-smolvla
+    checkpoint: runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000
+    gripper_threshold: 0.5    # predicted gripper above this closes (trained on binary targets, 1 = close)
+    seed: 0                   # flow-matching noise seed at every handoff (+ trial index)
+    timeout_s: 120
+  video: true                 # head | left wrist | right wrist mosaic per control step (episode_<k>.mp4) and a copy
+                              # with skill / phase / entry-pose overlays (episode_<k>_annotated.mp4)

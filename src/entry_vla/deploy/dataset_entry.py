@@ -11,6 +11,9 @@ rules:
   gripper command, the stops are runs of >= ``min_len`` frames with TCP speed below ``vel_tol`` per frame. The stop
   that ends right before the gripper change is the contact stop; the entry is the stop before it (its latest
   slowest frame). Skills without such a stop fall back to the first VLA frame, and the record says so.
+- ``library_entry``: the frame Stage 2 wrote into the skill's ``entry`` field (the label of the RoboTwin entry-pose
+  model and the start of the SmolVLA skill segments; data.robotwin_entry.library_entry_frames, its TCP checked against
+  states.npz within 2 mm).
 - ``first_vla_frame``: the first frame of the first VLA phase, the pose the pi0.5 skill export uses as its entry
   frame (scripts/pi05/export_pi05_skill_lerobot.py). For a place this frame can be mid-carry (the arm still moving).
 
@@ -41,7 +44,7 @@ def first_vla_frame(skill: Dict[str, Any]) -> Optional[int]:
     return int(min(frames)) if frames else None
 
 
-FRAME_RULES = ("pre_contact_stop", "first_vla_frame")
+FRAME_RULES = ("pre_contact_stop", "first_vla_frame", "library_entry")
 
 
 def pre_contact_stop(pos: np.ndarray, grip: np.ndarray, skill: Dict[str, Any], vel_tol: float = 1.5e-3,
@@ -87,6 +90,16 @@ def library_entries(library: Dict[str, Any], tcp_wxyz: Dict[str, np.ndarray],
     ``grip[arm]``: (T,) gripper command (needed by ``pre_contact_stop``)."""
     if frame_rule not in FRAME_RULES:
         raise ValueError(f"frame_rule {frame_rule!r} not in {FRAME_RULES}")
+    if frame_rule == "library_entry":
+        from ..data.robotwin_entry import library_entry_frames          # lazy: that module imports this one
+        ents, bad = library_entry_frames(library, tcp_wxyz)
+        if bad:
+            raise ValueError(f"library entries disagree with the replayed states: {bad}")
+        vf = {s["id"]: first_vla_frame(s) for s in library["skills"]}
+        for v in ents.values():
+            for e in v:
+                e["vla_frame"] = vf.get(e["id"])
+        return ents
     out: Dict[str, List[Dict[str, Any]]] = {a: [] for a in tcp_wxyz}
     for s in library["skills"]:
         vf = first_vla_frame(s)
