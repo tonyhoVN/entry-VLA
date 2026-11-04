@@ -1045,10 +1045,54 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Deploy:** to use the new checkpoint, set `robotwin.policy.checkpoint: runs/smolvla/place_mug_cardbox_wristhead_world_pre10_h16_s1000_seed0/checkpoint_001000` and `robotwin.policy.frame: world`, and start the server with the same `SMOLVLA_CKPT`. The deploy-side files (client, server, `run_robotwin_deploy.py`, deploy config) were not synced to the server, because stage 5 runs were in progress there; sync them first. Not run in the simulator.
 - **Tests:** local suite 328 passed / 16 skipped (synthetic fixtures: pre-entry clamping, entry reference with pre-entry rows, world-frame client contract, frame resolution and mismatch errors).
 
-## place_mug_cardbox deployment with predicted entries, Stage 5 of TASK.md (2026-11-03): prepared, NOT run
+## place_mug_cardbox deployment with predicted entries, Stage 5 of TASK.md (2026-11-03): prepared; round 1 run 2026-11-04 (below)
 - Method, labels and caveats: `docs/deployment_skill_composition.md`, last section. Config `configs/deploy_place_mug_cardbox.yaml`.
 - **Changed:** `sim/robotwin/deploy_backend.py` (`live_rgbd_at_reset`, default off: frame-0 RGB-D of head + both wrists before the ready move, depth mm -> float32 m + valid mask, K, T_WC; entry-model frame-0 format; `capture_rgbd`, `save_frame0`), `deploy/components.py` + `runtime.py` (ranked `EntryProposal.candidates`; the first the planner accepts is used; `candidates_tried`, `planning:<arm>:all_N_candidates_rejected`), `deploy/monitor.py` (`GripperEventMonitor`, no VLM), `deploy/dataset_entry.py` (`frame_rule: library_entry`), `deploy/task_graph.py` (catalog with `catalog_min_accepted: 0` no longer crashes), `scripts/deploy/run_robotwin_deploy.py` (`entry.source` dataset|predicted|nearest_demo, `arm_allocation: perceived_side`, `policy.kind: smolvla`, `termination: gripper_event`, `--seeds` fresh scenes, `trials_per_scene`, `--smoke-steps`, `metrics.md`), `summarize_deploy.py` (trial files, metrics), `run_robotwin_deploy.sh smolvla`.
 - **New:** `deploy/smolvla_skill_client.py` + `deploy/smolvla_io.py`, `scripts/smolvla/smolvla_policy_server.py` (smolvla env), `deploy/entry_selectors.py` (predictor via its CLI in the entrytrain env; nearest-demo from the cache's train split; perceived side), `evaluation/deploy_metrics.py` (Wilson CI, failure categories), `tests/test_deploy_stage5.py`.
 - **Verified:** local suite 316 passed / 16 skipped (mocked: MOCK backend, fake transports / predictor). Server dry runs of all three entry sources on test episodes and on fresh seeds 100-119 (collection seeds refused); SmolVLA server `--dry-run`; Stage 0 plan `--dry-run` (catalog L1 pick_up, L2 place, L3 insert). **Sim (server, GPU 1):** 1 reset + 5 hold steps of test episode 11 (seed 12): live RGB-D of 3 cameras 480 x 640, all depth valid, head 0.37-1.51 m; RGB vs recorded demo frame 0: 0.8 / 1.1 / 1.1 grey levels (other scene: 10.2 head). SmolVLA `--self-test`: one forward pass on that frame, (16, 10) finite, 0.56 s. No policy rollout, no entry prediction, no success numbers.
 - **Blocker:** entry model not trained (`runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt`, cache `data/entry_train/robotwin_place_mug_cardbox_s2gt` missing); predicted, nearest-demo and perceived-side runs need it. Gripper-event thresholds are from demo openings, not tuned. GPU 1 had ~21 GB free (Qwen server); predictor child + SmolVLA + sim memory not profiled (GPU 0 was idle).
 - **Pending user commands:** `docs/deployment_skill_composition.md` (this section) and the hand-off report; order: plan -> SmolVLA server -> predicted run -> dataset and nearest_demo comparisons -> summaries.
+
+## Stage 5 round 1 (2026-11-04, user-approved): place_mug_cardbox, 4 entry selectors, 96 trials
+- **Setup.** Plan `stage5_place_mug_cardbox/0_plan` (Qwen3.8, text only): S1 pick_up mug (L1), then S2 insert into the
+  box (L3).
+  - Every trial: frozen SmolVLA `place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000` (entry frame), the
+    gripper-event rule (no VLM), `arm_allocation: perceived_side`, arrival tolerance 10 mm / 0.05 rad.
+  - Every started trial counts in the denominator.
+  - GPU 0 = local robot computer: simulator, 2-3 SmolVLA servers, entry predictor. GPU 1 = server: the Qwen3.8 vLLM,
+    called only by the q38 detector. Recorded in every trial's labels (`robotwin.compute`).
+- **Code (f0f86fb):** compute block, predictor `server_s` / `server_calls`, latency split local / server in
+  `evaluation/deploy_metrics.py`, test; full suite 320 passed / 16 skipped. `scripts/deploy/run_stage5_chain.sh` runs
+  several deploy runs against one SmolVLA server.
+  - It fixes my first chain script, which put the port override before `--seeds`; argparse rejects overrides split
+    around an option. The fresh-seed runs of nearest_demo and q38 stopped on it and were rerun in full (no trial lost).
+- **Results** (simulator predicate, Wilson 95 %; test = held-out episodes 11/13/17 x 3 trials, fresh = seeds 100-119 x 1):
+
+  | Entry selector | Test | Fresh | All |
+  |---|---|---|---|
+  | dataset (LABELLED ORACLE) | 4/9 [0.19, 0.73] | - | 4/9 |
+  | predicted (Qwen3-VL-4B detector) | 1/9 [0.02, 0.43] | 9/20 [0.26, 0.66] | 10/29 [0.20, 0.53] |
+  | predicted_q38 (Qwen3.8 detector) | 0/9 [0.00, 0.30] | 5/20 [0.11, 0.47] | 5/29 [0.08, 0.35] |
+  | nearest_demo (baseline) | 1/9 [0.02, 0.43] | 9/20 [0.26, 0.66] | 10/29 [0.20, 0.53] |
+
+- **Failures** (task predicate false / termination rule failure / transit not arrived / VLA timeout):
+  - oracle 2/0/3/0;
+  - predicted 17/2/0/0;
+  - q38 19/5/0/0;
+  - nearest_demo 12/2/4/1.
+  - No candidate was ever rejected by the planner.
+  - The oracle's 3 transit failures are all on scene 11: the arm settles 10.5 mm from the place entry while holding the
+    mug. The tolerance was kept at 10 mm, because changing it on test scenes would be tuning on test.
+- **Latency.** Local: VLA query 0.24-0.32 s mean (p95 <= 0.53 s); entry selection 6.6-9.2 s mean per skill (child process
+  with model loading). Server: q38 detector HTTP 5.0-6.0 s mean per entry.
+- **Diagnosis (one trial each, not an evaluation):**
+  - Scene 13, predicted vs oracle entry: pick 4.6 cm / 51 deg apart, place 8.4 cm / 96 deg apart.
+  - The q38 predictor's top place entry on the same frame is within 0.5 cm of the 4B one, so the error looks like the
+    diffusion model's, not the detector's.
+  - Scene 11 predicted trial 0: the mug leaves the gripper near the end of the place transit, then falls during the
+    place. The box is not logged as an actor, so whether it hit the box is unconfirmed.
+- **Outputs:** `runs/deploy/stage5_place_mug_cardbox/` (README with the tables, runs `1_`..`7_`, logs), on the server
+  and copied locally. The old run paths `runs/deploy/mug_*` on the server are links into it.
+- **Pending:** round 2 (user-approved) with the world-frame, pre-entry-10-frame SmolVLA being retrained by the
+  orchestrator's agent: same scenes, seeds, trials and selectors, new dirs `mug_v2_*`, after a dry run and one hand-off
+  check trial.
