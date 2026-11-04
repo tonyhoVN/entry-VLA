@@ -2,6 +2,8 @@
 # Only the box detector changes: Qwen3.8-27B behind the running vLLM server (configs/video_segment.yaml backends.qwen38)
 # instead of local Qwen3-VL-4B. SAM 2.1 masks, the cross-view check, the split, the frozen Qwen3-VL-4B crop/text
 # features and the training config are identical. Box format checked on frame-0 images (2026-11-03): bbox_2d, 0-1000.
+# GPU layout (Tony, 2026-11-04): GPU 1 = "server" (Qwen3.8 vLLM, called over HTTP); GPU 0 = "robot computer" (SAM 2.1,
+# Qwen3-VL-4B features, training, prediction). Override with --device.
 # One section per script; command-line flags override. Paths are relative to the entry-VLA root on the server.
 # Labels come from the simulator-contact skill library (s2gt); swap libraries for skill_library_wrist to train on the
 # observation-only estimate instead (keep the same split).
@@ -44,19 +46,19 @@ cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain
   box_scale: norm1000
   server_extra_body: '{"chat_template_kwargs": {"enable_thinking": false}}'
   segmenter: sam2.1
-  device: cuda:1
+  device: cuda:0
   seed: 0
 
 embed:           # scripts/entry_model/embed_vlm_features.py
   cache: data/entry_train/robotwin_place_mug_cardbox_s2gt_q38
   model_id: Qwen/Qwen3-VL-4B-Instruct
-  device: cuda:1
+  device: cuda:0
   batch: 8
 
 train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
   cache: data/entry_train/robotwin_place_mug_cardbox_s2gt_q38
   out: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_q38
-  device: cuda:1
+  device: cuda:0
   precision: bf16
   steps: 6000                                   # ~28 train samples (14 eps x 2 skills): keep short, early stop
   batch_size: 32
@@ -73,5 +75,5 @@ predict:         # scripts/entry_model/predict_robotwin_entry.py
   ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_q38/best.pt
   samples: 32
   top: 8
-  device: cuda:1
+  device: cuda:0
   seed: 0

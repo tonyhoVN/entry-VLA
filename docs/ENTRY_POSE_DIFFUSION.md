@@ -346,3 +346,30 @@ nearest demo on both splits and on rotation everywhere, but not the mean entry's
 falls from 4.7 cm early in training to under 1 cm by step 1500 (mode collapse risk); the chosen checkpoint has
 2.6-3.2 cm. At frame 0 the wrist cameras usually mistake the box for the mug: the cross-view check drops the
 opposite wrist in all 20 pick-up samples and the skill wrist in 8 of them; no place sample loses a camera.
+
+**Detector comparison: Qwen3-VL-4B (local) vs Qwen3.8-27B (vLLM server) (2026-11-04).** Only the box detector
+changes. SAM 2.1 masks, the cross-view check, the split, the seed, the frozen Qwen3-VL-4B crop/text features and the
+training config are the same. Qwen3.8 answers in the same `bbox_2d` 0-1000 format (checked on frame-0 images). GPU 0
+runs SAM, the features, training and the 4B detector; Qwen3.8 runs on GPU 1 and is called over HTTP. Latency is one
+detector call per camera image, 120 calls (40 samples x 3 cameras), including the HTTP round trip for Qwen3.8.
+
+| | Qwen3-VL-4B | Qwen3.8-27B |
+|---|---|---|
+| Detector call, median / p90 / max | 2.03 / 2.76 / 3.23 s | 1.81 / 1.92 / 1.99 s |
+| Cameras not detected; samples lost | 0; 0 | 0; 0 |
+| Mug: skill / opposite wrist rejected (of 20) | 8 / 20 | 11 / 20 |
+| Box: skill / opposite wrist rejected (of 20) | 0 / 0 | 4 / 1 |
+| Mug / box cloud, largest side (median) | 0.113 / 0.305 m | 0.113 / 0.305 m |
+| Val: medoid, min-over-K | 0.077 m / 0.47 rad, 0.059 / 0.40 | 0.075 / 0.47, 0.059 / 0.42 |
+| Val: nearest demo, mean entry | 0.097 / 0.68, 0.068 / 0.56 | 0.078 / 0.50, 0.069 / 0.56 |
+| Test: medoid, min-over-K | 0.050 / 0.44, 0.040 / 0.25 | 0.053 / 0.44, 0.041 / 0.25 |
+| Test: nearest demo, mean entry | 0.075 / 0.55, 0.059 / 0.52 | 0.053 / 0.56, 0.059 / 0.52 |
+| Sample spread at best step (val / test) | 0.026 / 0.032 m | 0.024 / 0.033 m |
+| Best step (early stop) | 750 (2750) | 750 (2750) |
+
+The two detectors give the same model accuracy within noise (6 samples per split). The head camera dominates every
+cloud, and both detectors find the right object there, so the clouds and centroids barely differ. Qwen3.8 has more
+wrong wrist detections (the check rejects them), including 5 box views, where 4B had none. The nearest-demo baseline
+moves because it matches demos by the detected object centroid. Qwen3.8 is slightly faster per call and less
+variable, but it needs the 27B server. A rerun of the 4B detection reproduced its training cache exactly.
+

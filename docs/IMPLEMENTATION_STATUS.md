@@ -999,6 +999,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `data/entry_train/robotwin_place_mug_cardbox_s2gt` (paths unchanged for stage 5). Prediction check, held-out ep 17
   pick_up (left): `runs/entry_pred/mug_ep17_S1.json`, 1039-point cloud identical to the cache, top candidate 7.8 cm
   from the label, 5.3 s.
+- **Qwen3.8 detector variant (2026-11-04, user-approved; commit a5e93ae):** `--detector qwen38_sam` sends frame-0
+  images to the Qwen3.8-27B vLLM server (GPU 1, HTTP); SAM, features, training and prediction on GPU 0 (config
+  `robotwin_place_mug_cardbox_q38.yaml`). Cache `data/entry_train/robotwin_place_mug_cardbox_s2gt_q38`, run
+  `runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_q38` (best.pt step 750); the 4B cache and best.pt are unchanged.
+  4B latency from a detection-only rerun in `..._s2gt_4b_timing` (identical clouds). Result: same accuracy within noise
+  (test medoid 5.3 vs 5.0 cm), Qwen3.8 1.8 s vs 2.0 s per call, more wrong wrist detections (all rejected). Table in
+  `docs/ENTRY_POSE_DIFFUSION.md` §9. predict reads the detector and feature model from the checkpoint's cache index, so
+  stage 5 can use either checkpoint (`--device` sets the GPU).
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.
