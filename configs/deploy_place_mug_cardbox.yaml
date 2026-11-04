@@ -59,7 +59,8 @@ execution:                    # deploy/runtime.py, ExecConfig
   park_finished_arms: true    # fixed rule: an arm with no skills left lifts and returns to its start pose
   park_lift_m: 0.10           # (the RoboTwin demos lift 0.1 m after a placement, then go back to the origin)
   retreat_at_end: true        # the arm(s) of the last skill also park (lift + ready pose) before the episode ends
-  lift_after_grasp_m: 0.10    # fixed rule: after a pick, lift the TCP 0.10 m straight up before the arm's next skill
+  lift_after_grasp_m: 0.30    # fixed rule: after a pick, lift the TCP 0.30 m straight up before the arm's next skill
+                              # (0.10 m in Stage 5 rounds 1-2; 0.30 m from round 3, set by the user on 2026-11-04)
   park_max_steps: 40
   wait_for_retract_same_object: true   # fixed rule: a skill sharing an object or target (e.g. the box) with the
                                        # other arm's running skill waits until that skill is done and, if the arm
