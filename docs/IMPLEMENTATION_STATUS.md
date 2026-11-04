@@ -1073,7 +1073,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Pending user commands:** `docs/deployment_skill_composition.md` (this section) and the hand-off report; order: plan -> SmolVLA server -> predicted run -> dataset and nearest_demo comparisons -> summaries.
 
 ## Stage 5 round 1 (2026-11-04, user-approved): place_mug_cardbox, 4 entry selectors, 96 trials
-- **Setup.** Plan `stage5_place_mug_cardbox/0_plan` (Qwen3.8, text only): S1 pick_up mug (L1), then S2 insert into the
+- **Setup.** Plan `mug_cardbox/0_plan` (Qwen3.8, text only): S1 pick_up mug (L1), then S2 insert into the
   box (L3).
   - Every trial: frozen SmolVLA `place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000` (entry frame), the
     gripper-event rule (no VLM), `arm_allocation: perceived_side`, arrival tolerance 10 mm / 0.05 rad.
@@ -1110,8 +1110,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     diffusion model's, not the detector's.
   - Scene 11 predicted trial 0: the mug leaves the gripper near the end of the place transit, then falls during the
     place. The box is not logged as an actor, so whether it hit the box is unconfirmed.
-- **Outputs:** `runs/deploy/stage5_place_mug_cardbox/` (README with the tables, runs `1_`..`7_`, logs), on the server
-  and copied locally. The old run paths `runs/deploy/mug_*` on the server are links into it.
+- **Outputs:** `runs/deploy/mug_cardbox/` (README with the tables, runs `1_`..`7_`, logs, `_dryrun`, `_smoke`), on the
+  server and copied locally. All place_mug_cardbox deploy outputs live there (renamed from `stage5_place_mug_cardbox`
+  2026-11-04; the old `runs/deploy/mug_*` links were removed). Episode JSONs keep the paths they were written under.
 - **Round 2:** done, see the next section.
 
 ## Stage 5 round 2 (2026-11-04, user-approved): entry + pre10 SmolVLA, same 96 trials
@@ -1154,8 +1155,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Latency.**
   - Local: VLA query 0.25-0.34 s mean (p95 <= 0.53 s); entry selection 6.2-8.8 s mean (p95 <= 16 s).
   - Server: q38 detector HTTP 5.0 s mean (p95 5.2 s).
-- **Outputs:** `runs/deploy/stage5_place_mug_cardbox/round2/` (runs `0_handoff_check`, `1_`..`7_` as round 1, logs) and
-  the README round 2 section, on the server and copied locally. The server paths `runs/deploy/mug_v2_*` are links into it.
+- **Outputs:** `runs/deploy/mug_cardbox/round2/` (runs `0_handoff_check`, `1_`..`7_` as round 1, logs) and
+  the README round 2 section, on the server and copied locally.
   SmolVLA servers stopped; Qwen3.8 on GPU 1 untouched.
 
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)

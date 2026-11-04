@@ -407,19 +407,19 @@ thresholds. Fresh seeds are not pre-screened: in collection, 3 of 23 seeds had n
 ```bash
 # 1. Stage 0 plan (Qwen3.8 server already running in window qwen38_srv)
 ~/miniconda3/envs/robotwin/bin/python scripts/deploy/compose_and_execute.py plan --config configs/deploy_place_mug_cardbox.yaml \
-    --task place_mug_cardbox --instruction "Pick up the mug and put it in the box" --out runs/deploy/place_mug_cardbox_plan
+    --task place_mug_cardbox --instruction "Pick up the mug and put it in the box" --out runs/deploy/mug_cardbox/0_plan
 # 2. SmolVLA server (own window, foreground)
-GPU=1 bash scripts/deploy/run_robotwin_deploy.sh smolvla 2>&1 | tee logs/deploy/smolvla_server_mug.log
+GPU=1 bash scripts/deploy/run_robotwin_deploy.sh smolvla 2>&1 | tee runs/deploy/mug_cardbox/logs/smolvla_server_mug.log
 # 3. main run: predicted entries; test episodes, then fresh seeds
-G=runs/deploy/place_mug_cardbox_plan/task_graph.json; C=configs/deploy_place_mug_cardbox.yaml
+G=runs/deploy/mug_cardbox/0_plan/task_graph.json; C=configs/deploy_place_mug_cardbox.yaml
 R="CUDA_VISIBLE_DEVICES=1 PATH=$HOME/miniconda3/envs/robotwin/bin:$PATH $HOME/miniconda3/envs/robotwin/bin/python scripts/deploy/run_robotwin_deploy.py"
-eval $R --graph $G --config $C --out runs/deploy/mug_pred_test   robotwin.trials_per_scene=3 2>&1 | tee logs/deploy/mug_pred_test.log
-eval $R --graph $G --config $C --out runs/deploy/mug_pred_fresh  --seeds 100-119 2>&1 | tee logs/deploy/mug_pred_fresh.log
+eval $R --graph $G --config $C --out runs/deploy/mug_cardbox/mug_pred_test   robotwin.trials_per_scene=3 2>&1 | tee runs/deploy/mug_cardbox/logs/mug_pred_test.log
+eval $R --graph $G --config $C --out runs/deploy/mug_cardbox/mug_pred_fresh  --seeds 100-119 2>&1 | tee runs/deploy/mug_cardbox/logs/mug_pred_fresh.log
 # 4. labelled comparisons, same scenes and seeds
-eval $R --graph $G --config $C --out runs/deploy/mug_gt_test     robotwin.trials_per_scene=3 robotwin.entry.source=dataset
-eval $R --graph $G --config $C --out runs/deploy/mug_nd_test     robotwin.trials_per_scene=3 robotwin.entry.source=nearest_demo
-eval $R --graph $G --config $C --out runs/deploy/mug_nd_fresh    --seeds 100-119 robotwin.entry.source=nearest_demo
+eval $R --graph $G --config $C --out runs/deploy/mug_cardbox/mug_gt_test     robotwin.trials_per_scene=3 robotwin.entry.source=dataset
+eval $R --graph $G --config $C --out runs/deploy/mug_cardbox/mug_nd_test     robotwin.trials_per_scene=3 robotwin.entry.source=nearest_demo
+eval $R --graph $G --config $C --out runs/deploy/mug_cardbox/mug_nd_fresh    --seeds 100-119 robotwin.entry.source=nearest_demo
 # 5. summaries (success with Wilson CI, per seed, time incl. failures, latency, failure categories)
-for d in runs/deploy/mug_{pred,gt,nd}_test runs/deploy/mug_{pred,nd}_fresh; do python3 scripts/deploy/summarize_deploy.py $d; done
+for d in runs/deploy/mug_cardbox/mug_{pred,gt,nd}_test runs/deploy/mug_cardbox/mug_{pred,nd}_fresh; do python3 scripts/deploy/summarize_deploy.py $d; done
 # every run command takes --dry-run first; --smoke-steps 5 repeats the reset check
 ```
