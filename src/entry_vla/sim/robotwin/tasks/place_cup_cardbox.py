@@ -12,6 +12,9 @@ box is loaded here at BOX_SCALE (17.8 x 25.0 x 8.1 cm), root fixed (an articulat
 shoved by the pads), flaps hanging down (open box).
 Subclasses (place_mug_cardbox) swap the object through BOX_SCALE, OBJ_XLIM, load_object(), grasp_kwargs() and
 BOTTOM_FP (the object's functional point at its bottom).
+Both arms start every episode at the fr3 "ready" joints (READY_JOINTS, the same as configs/deploy.yaml
+robotwin.backend.ready_joints), set at reset before the objects load and before the first recorded frame, instead of
+the embodiment homestate (hands hovering over the table, in the head view and in the way of the objects).
 """
 
 from ._base_task import Base_Task
@@ -22,6 +25,7 @@ import sapien
 BOX_BODY_MIN = np.array([-0.513, -0.693, -0.189])   # URDF units, root frame
 BOX_BODY_MAX = np.array([0.474, 0.699, 0.260])
 FLAPS_OPEN = [1.4, 1.4]                             # hanging down the outer walls
+READY_JOINTS = [0.0, -0.785398, 0.0, -2.35619, 0.0, 1.5708, 0.785398]   # fr3 "ready", rad, both arms
 
 
 class place_cup_cardbox(Base_Task):
@@ -38,6 +42,23 @@ class place_cup_cardbox(Base_Task):
 
     def setup_demo(self, **kwags):
         super()._init_task_env_(**kwags)
+
+    def start_at_ready(self):
+        """Put both arms at READY_JOINTS (set, not driven: this is the reset state, nothing is recorded yet) and make
+        it the arms' home (drive targets, homestate, RoboTwin's origin pose used by back_to_origin)."""
+        robot = self.robot
+        for arm in ("left", "right"):
+            entity = getattr(robot, f"{arm}_entity")
+            joints = getattr(robot, f"{arm}_arm_joints")
+            active = entity.get_active_joints()
+            q = entity.get_qpos()
+            for j, v in zip(joints, READY_JOINTS):
+                q[active.index(j)] = v
+                j.set_drive_target(v)
+            entity.set_qpos(q)
+            entity.set_qvel(np.zeros_like(q))
+            setattr(robot, f"{arm}_homestate", list(READY_JOINTS))
+        robot.set_origin_endpose()
 
     def load_cardbox(self, xlim, ylim):
         pose = rand_pose(xlim=xlim, ylim=ylim, zlim=[0.741 - BOX_BODY_MIN[2] * self.box_scale], rotate_rand=False,
@@ -71,6 +92,7 @@ class place_cup_cardbox(Base_Task):
         return {"pre_grasp_dis": 0.1, "contact_point_id": [0, 2][int(arm_tag == "left")]}   # rim, as place_empty_cup
 
     def load_actors(self):
+        self.start_at_ready()
         # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
         self.box_scale = (float(np.random.uniform(*self.BOX_SCALE_RANGE)) if self.BOX_SCALE_RANGE else self.BOX_SCALE)
         self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=self.BOX_YLIM)
