@@ -7,12 +7,13 @@ Contract (docs/IMPLEMENTATION_STATUS.md, place_mug_cardbox SmolVLA):
            resizes to 240 x 320 (INTER_AREA, as the export) and feeds float [0, 1] CHW
   state    (10,) measured TCP [xyz, rot6d = R[:, :2] row-major, gripper] in the checkpoint's frame; gripper per the
            checkpoint's gripper_state: binary (default since 2026-11-04) = 1 (shut) when the measured opening is more
-           than closed_margin_m (5 mm) below the max opening 0.08 m, else 0; continuous (earlier runs) =
+           than closed_margin_m (0.5 mm) below the max opening 0.08 m, else 0; continuous (earlier runs) =
            1 - opening / 0.08 m. Frame:
              entry  the measured TCP at the planner -> VLA handoff (identity pose at the first query; first run)
              world  the world frame (absolute TCP pose; export --frame world)
   prompt   "<left|right> arm: <instruction>"
-  output   (16, 10) absolute next-TCP targets in the same frame + gripper command (trained on binary 0/1 targets;
+  output   (16, 10) absolute next-TCP targets in the same frame + gripper command (trained on binary 0/1 targets:
+           the finger motion direction, inward = close / outward = open, or the demo command for earlier runs;
            > gripper_threshold = close, sent to the robot as binary), 0.06 s per step
 World targets: entry frame T_W = T_W,entry @ T_entry(a) (= pi05_rlbench.from_entry_frame(entry, a)); world frame
 T_W = T(a). The entry frame is the ``entry`` pose the runtime passes to ``act``: the measured TCP after stop, settle

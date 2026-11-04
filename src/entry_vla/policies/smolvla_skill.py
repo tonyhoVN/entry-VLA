@@ -5,8 +5,10 @@ Data contract (one LeRobot episode = one VLA phase of one skill, one arm):
   state  (10,)  measured TCP [xyz (m), rot6d, gripper] in the export's frame: the segment's entry-TCP frame
                 (--frame entry) or the world frame (--frame world); "frame" in <root>_segments.json. The export's
                 gripper slot is continuous closedness 0..1; the trainer maps it to binary 0 / 1 by default
-                (apply_gripper_state: 1 = shut once the opening is > 5 mm below the max opening)
-  actions (10,) derived target: measured TCP at k+1 in the same frame + commanded gripper (binary, 1 = close)
+                (apply_gripper_state: 1 = shut once the opening is > 0.5 mm below the max opening)
+  actions (10,) derived target: measured TCP at k+1 in the same frame + gripper (binary, 1 = close): the export's
+                commanded gripper, which the trainer by default replaces with the finger motion direction k -> k+1
+                (inward = close, outward = open, still = previous; smolvla_io.direction_gripper_command)
   task          "<arm> arm: <vla_instruction>"
 rot6d = the first two columns of R, row-major: [R00, R01, R10, R11, R20, R21] (pi05_rlbench.rot6d_xvla).
 Optional pre-entry rows (export --pre-entry-frames): the first pre_entry_frames rows of a segment precede the
@@ -120,22 +122,35 @@ def split_frame(split: Dict[str, Any]) -> str:
     return f
 
 
-def apply_gripper_state(split: Dict[str, Any], mode: str, max_opening_m: float, margin_m: float) -> Dict[str, Any]:
-    """Set the state's gripper slot (index 9) to ``mode`` in place and check the actions' gripper slot is binary.
+def apply_gripper_state(split: Dict[str, Any], mode: str, max_opening_m: float, margin_m: float,
+                        action_mode: str = "commanded", eps_m: float | None = None) -> Dict[str, Any]:
+    """Set the gripper slot (index 9) of the state to ``mode`` and of the actions to ``action_mode``, in place.
 
-    The export stores continuous closedness 1 - opening / max_opening; "binary" maps it to 1 (shut) where the
-    opening is more than ``margin_m`` below the max opening, else 0 (smolvla_io.binarize_closedness). Raises when an
-    action gripper value is not 0 / 1 (the export writes the commanded gripper, 1 = close)."""
-    from ..deploy.smolvla_io import GRIPPER_STATES, binarize_closedness
+    The export stores continuous closedness 1 - opening / max_opening in the state; "binary" maps it to 1 (shut)
+    where the opening is more than ``margin_m`` below the max opening, else 0 (smolvla_io.binarize_closedness).
+    Actions: "commanded" keeps the export's commanded gripper (raises unless 0 / 1); "direction" replaces it by the
+    finger motion direction from the continuous closedness (smolvla_io.direction_gripper_command; computed before
+    the state is binarized)."""
+    from ..deploy.smolvla_io import (GRIPPER_ACTIONS, GRIPPER_MOTION_EPS_M, GRIPPER_STATES, binarize_closedness,
+                                     direction_gripper_command)
     if mode not in GRIPPER_STATES:
         raise ValueError(f"gripper state must be one of {GRIPPER_STATES}, got {mode!r}")
-    g = np.asarray(split["actions"])[:, 9]
-    if not np.isin(g, (0.0, 1.0)).all():
-        raise ValueError(f"action gripper values not binary: {np.unique(g)[:10]}")
+    if action_mode not in GRIPPER_ACTIONS:
+        raise ValueError(f"gripper action must be one of {GRIPPER_ACTIONS}, got {action_mode!r}")
+    if split.get("gripper_state") is not None:
+        raise ValueError("gripper conversion already applied to this split")
+    state = np.asarray(split["state"], np.float32).copy()
+    actions = np.asarray(split["actions"], np.float32).copy()
+    if action_mode == "commanded":
+        if not np.isin(actions[:, 9], (0.0, 1.0)).all():
+            raise ValueError(f"action gripper values not binary: {np.unique(actions[:, 9])[:10]}")
+    else:
+        actions[:, 9] = direction_gripper_command(state[:, 9], split["episode_index"], max_opening_m, margin_m,
+                                                  GRIPPER_MOTION_EPS_M if eps_m is None else eps_m)
     if mode == "binary":
-        split["state"] = np.asarray(split["state"], np.float32).copy()
-        split["state"][:, 9] = binarize_closedness(split["state"][:, 9], max_opening_m, margin_m)
-    split["gripper_state"] = mode
+        state[:, 9] = binarize_closedness(state[:, 9], max_opening_m, margin_m)
+    split["state"], split["actions"] = state, actions
+    split["gripper_state"], split["gripper_action"] = mode, action_mode
     return split
 
 

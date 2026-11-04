@@ -1,6 +1,7 @@
 # Single-arm SmolVLA on the VLA phases of RoboTwin place_mug_cardbox (fr3-duo-soft), absolute (world-frame) TCP,
-# BINARY gripper state (1 = shut once the opening is > 5 mm below the 0.08 m max, else 0; actions binary as before).
-# Same data as smolvla_place_mug_cardbox_world_pre10.yaml (no re-export: the trainer binarizes the export closedness);
+# BINARY gripper state (1 = shut once the opening is > 0.5 mm below the 0.08 m max, else 0) and DIRECTION gripper
+# actions (1 = close while the fingers move inward, 0 = open while they move outward, else the previous command).
+# Same data as smolvla_place_mug_cardbox_world_pre10.yaml (no re-export: the trainer converts the export closedness);
 # state and actions, segments starting up to 10 frames (0.6 s) before the entry. Hyperparameters identical to
 # smolvla_place_mug_cardbox.yaml (entry-frame run). Same episode split (val 14/16/18, test 11/13/17).
 # Export (server, entry-VLA root, openpi venv), once per split (train | val | test):
@@ -18,7 +19,9 @@ train:            # scripts/smolvla/train_smolvla_skill.py
   cameras: [wrist, head]
   horizon: 16                   # 16 x 0.06 s = 0.96 s, as the pi0.5 skill runs
   gripper_state: binary        # 1 = opening < max - closed_margin_m
-  closed_margin_m: 0.005
+  closed_margin_m: 0.0005
+  gripper_action: direction     # inward = close, outward = open
+  gripper_motion_eps_m: 0.0001  # opening change per 0.06 s step below which the previous command holds
   gripper_max_opening_m: 0.08   # both fingers (2 x export --finger-max-opening 0.04)
   steps: 1000
   batch_size: 8

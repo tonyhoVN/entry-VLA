@@ -7,8 +7,9 @@ segment end excluded). Errors in the export's frame (entry or world; the split's
 position L2 (m), rotation geodesic angle (deg), gripper command accuracy (threshold 0.5). Both are rigid-transform
 invariant, so entry-frame and world-frame checkpoints compare directly. Splits exported with --pre-entry-frames are
 reported over all frames ("all") and over the frames from the entry on ("from_entry", the old protocol). Baseline: hold the current pose (state repeated, gripper = closedness > 0.5).
-The state's gripper slot is converted as the checkpoint was trained (gripper_state binary | continuous, from its
-contract; legacy checkpoints are continuous). Flow-matching noise is seeded, so a rerun gives the same numbers.
+The gripper slots of state and target actions are converted as the checkpoint was trained (gripper_state binary |
+continuous from its contract, gripper_action direction | commanded from train_config.json; legacy checkpoints are
+continuous + commanded). Flow-matching noise is seeded, so a rerun gives the same numbers.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/eval_smolvla_skill_offline.py \\
       --config configs/train/smolvla_place_mug_cardbox.yaml --checkpoint runs/smolvla/<run>/checkpoint_001000
@@ -59,10 +60,13 @@ def main(argv=None):
     ck_frame, ck_src = resolve_checkpoint_frame(a.checkpoint, REPO)
     g_mode, g_margin, g_src = resolve_checkpoint_gripper_state(a.checkpoint)
     g_max = float(tc.get("gripper_max_opening_m", GRIPPER_MAX_OPENING_M))
-    grip = {"gripper_state": g_mode, "closed_margin_m": g_margin, "gripper_state_source": g_src}
+    g_act = tc.get("gripper_action", "commanded")          # runs before the option: the demo's commanded gripper
+    g_eps = tc.get("gripper_motion_eps_m")
+    grip = {"gripper_state": g_mode, "closed_margin_m": g_margin, "gripper_state_source": g_src,
+            "gripper_action": g_act, "gripper_motion_eps_m": g_eps}
 
     def load(root, decode_images=True):
-        return apply_gripper_state(load_split(root, decode_images=decode_images), g_mode, g_max, g_margin)
+        return apply_gripper_state(load_split(root, decode_images=decode_images), g_mode, g_max, g_margin, g_act, g_eps)
 
     metas = {k: load(v, decode_images=False) for k, v in splits.items()}
     for k, d in metas.items():

@@ -1158,28 +1158,37 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   the README round 2 section, on the server and copied locally. The server paths `runs/deploy/mug_v2_*` are links into it.
   SmolVLA servers stopped; Qwen3.8 on GPU 1 untouched.
 
-## SmolVLA binary gripper state (2026-11-04)
+## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
-- **Decision:** the gripper slot (index 9) of the SmolVLA state is now binary. 1 (shut) when the measured opening is
-  more than 5 mm below the max opening (opening < 0.075 m of 0.08 m), else 0 (open). Grasps on an object never close the
-  fingers fully, so "any closing beyond 5 mm" is the shut test. Action gripper targets were already binary (commanded
-  gripper, 1 = close); the trainer now checks this.
-- **No re-export needed:** the trainer maps the export's continuous closedness c = 1 - opening / 0.08 to c > 0.0625.
-  New exports also record `finger_max_opening` in the index; the trainer checks it against `--gripper-max-opening-m`.
-- **Contract:** `train_smolvla_skill.py --gripper-state binary|continuous` (default binary), `--closed-margin-m 0.005`,
-  `--gripper-max-opening-m 0.08`. These are written to `train_config.json` and `entry_vla_contract.json`.
-  `smolvla_io.resolve_checkpoint_gripper_state` reads them back; checkpoints without them are legacy continuous. The
-  policy server reports `gripper_state` in `info` (and `--gripper-state` must agree). The client takes
-  `robotwin.policy.gripper_state` and the server value (they must agree). The offline eval converts the split states
-  as the checkpoint was trained.
-- **Configs:** the three finished train configs pin `gripper_state: continuous`, and so does the deploy config
-  (its checkpoint is the first continuous run). New `configs/train/smolvla_place_mug_cardbox_world_pre10_bingrip.yaml`
-  uses the world_pre10 data, binary state and run dir `..._world_pre10_bingrip_h16_s1000_seed0`.
-- **Changed:** `deploy/smolvla_io.py`, `deploy/smolvla_skill_client.py`, `policies/smolvla_skill.py`
-  (`apply_gripper_state`), `scripts/smolvla/{train_smolvla_skill,eval_smolvla_skill_offline,smolvla_policy_server}.py`,
+- **State:** the gripper slot (index 9) of the SmolVLA state is binary. It is 1 (closed) when the measured opening is
+  more than 0.5 mm below the max opening (opening < 0.0795 m of 0.08 m), else 0 (open).
+- **Action:** the gripper slot of the targets is the direction the fingers move from step k to k + 1. Inward
+  (closing by > 0.1 mm per 0.06 s step) gives 1 = close; outward gives 0 = open. Below that deadband the previous
+  command holds, so a held grasp stays "close". A segment's first row starts from its binary state. This replaces
+  the demo's recorded gripper command, which can lead the finger motion.
+- **No re-export needed:** the trainer derives both from the export's continuous closedness c = 1 - opening / 0.08,
+  consecutive rows of one segment (`smolvla_io.direction_gripper_command`, `smolvla_skill.apply_gripper_state`).
+  New exports also record `finger_max_opening` in the index, checked against `--gripper-max-opening-m`.
+- **Contract:** `train_smolvla_skill.py --gripper-state binary|continuous` (default binary), `--closed-margin-m 0.0005`,
+  `--gripper-action direction|commanded` (default direction), `--gripper-motion-eps-m 0.0001`,
+  `--gripper-max-opening-m 0.08`. These go to `train_config.json` and `entry_vla_contract.json`.
+  `smolvla_io.resolve_checkpoint_gripper_state` reads the state mode back; checkpoints without it are legacy
+  continuous. The policy server reports `gripper_state` in `info` (`--gripper-state` must agree); the client takes
+  `robotwin.policy.gripper_state` and the server value (must agree). The offline eval converts state and target
+  actions as the checkpoint was trained (legacy: continuous + commanded). The client and server need no action-mode
+  setting: the output gripper is thresholded at 0.5 as before.
+- **Configs:** the three finished train configs pin `gripper_state: continuous`, `gripper_action: commanded`, and the
+  deploy config pins `gripper_state: continuous` (its checkpoint is the first run). New
+  `configs/train/smolvla_place_mug_cardbox_world_pre10_bingrip.yaml`: world_pre10 data, binary state, direction
+  action, run dir `..._world_pre10_bingrip_h16_s1000_seed0`.
+- **Unverified on real data:** the 0.5 mm margin assumes the sim reports the open gripper within 0.5 mm of 0.08 m,
+  and the 0.1 mm deadband assumes still fingers jitter less than that. Check `state_gripper_closed_fraction` and
+  `action_gripper_close_fraction` in the trainer's `--dry-run` report before training.
+- **Changed:** `deploy/smolvla_io.py`, `deploy/smolvla_skill_client.py`, `policies/smolvla_skill.py`,
+  `scripts/smolvla/{train_smolvla_skill,eval_smolvla_skill_offline,smolvla_policy_server}.py`,
   `scripts/pi05/export_pi05_skill_lerobot.py` (index field only), `scripts/deploy/run_robotwin_deploy.py`, tests.
-- **Verified (local, mocked / synthetic fixtures):** `pytest tests` 333 passed, 16 skipped (entryvla env). Not run:
-  training, server, offline eval and deploy with a binary checkpoint.
+- **Verified (local, synthetic fixtures / fake transports):** `pytest tests` 334 passed, 16 skipped (entryvla env).
+  Not run: training, server, offline eval and deploy with a binary checkpoint.
 - **Pending user commands (server, entry-VLA root, after syncing these files):**
   `~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py --config configs/train/smolvla_place_mug_cardbox_world_pre10_bingrip.yaml --dry-run`,
   then the same without `--dry-run`, then `eval_smolvla_skill_offline.py` with that config and

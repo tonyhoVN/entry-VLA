@@ -143,7 +143,7 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     frame: entry              # state / action frame of that checkpoint: entry (relative to the handoff TCP) | world
                               # (absolute; ..._world_pre10_... run). Checked against the checkpoint metadata.
     gripper_state: continuous # state gripper slot of that checkpoint: continuous (runs before 2026-11-04) | binary
-                              # (1 = opening > 5 mm below max; default of new runs). Checked against the checkpoint.
+                              # (1 = opening > 0.5 mm below max; default of new runs). Checked against the checkpoint.
     gripper_threshold: 0.5    # predicted gripper above this closes (trained on binary targets, 1 = close)
     seed: 0                   # flow-matching noise seed at every handoff (+ trial index)
     timeout_s: 120

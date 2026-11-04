@@ -478,10 +478,10 @@ def test_smolvla_client_binary_gripper_state():
         return {"actions": np.tile(entry_state10(np.eye(4), np.eye(4), 0.0), (16, 1)), "latency_s": 0.01}
 
     pol = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry",
-                                server_info={"frame": "entry", "gripper_state": "binary", "closed_margin_m": 0.005})
+                                server_info={"frame": "entry", "gripper_state": "binary", "closed_margin_m": 0.0005})
     assert pol.gripper_state == "binary" and pol.describe()["gripper_state"] == "binary"
     pol.reset("left")
-    for width, want in ((0.08, 0.0), (0.076, 0.0), (0.074, 1.0), (0.02, 1.0)):
+    for width, want in ((0.08, 0.0), (0.0796, 0.0), (0.0794, 1.0), (0.02, 1.0)):
         pol.act(_obs(Te, width=width), "left", "pick up the mug", Te)
         assert sent[-1]["state"][9] == want
     legacy = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry", server_info={"frame": "entry"})

@@ -147,12 +147,28 @@ def test_train_dry_run_records_frame_and_refuses_unknown_frame(tmp_path, capsys)
         tr.main(["--train-root", nof, "--run-dir", "r", "--dry-run", "--device", "cpu"])
 
 
-def test_binary_gripper_state_threshold_is_5mm_below_max_opening():
+def test_binary_gripper_state_threshold_is_half_mm_below_max_opening():
     from entry_vla.deploy.smolvla_io import binarize_closedness, gripper_state_value
-    for opening, want in ((0.08, 0.0), (0.0751, 0.0), (0.0749, 1.0), (0.03, 1.0), (0.0, 1.0)):
+    for opening, want in ((0.08, 0.0), (0.0796, 0.0), (0.0794, 1.0), (0.03, 1.0), (0.0, 1.0)):
         assert gripper_state_value(opening, "binary") == want
     assert gripper_state_value(0.04, "continuous") == pytest.approx(0.5)
-    np.testing.assert_array_equal(binarize_closedness([0.0, 0.05, 0.10, 1.0]), [0, 0, 1, 1])
+    np.testing.assert_array_equal(binarize_closedness([0.0, 0.005, 0.0075, 1.0]), [0, 0, 1, 1])
+
+
+def test_direction_gripper_command_follows_finger_motion():
+    from entry_vla.deploy.smolvla_io import binarize_closedness, direction_gripper_command, gripper_state_value
+    W = 0.08
+    # episode 0: open & still, closes onto an object (stops at 50 mm), holds, then opens again
+    op0 = np.array([0.080, 0.080, 0.070, 0.055, 0.050, 0.050, 0.050, 0.060, 0.075, 0.080])
+    # episode 1: starts holding (shut, still), sensor jitter below eps, then opens
+    op1 = np.array([0.040, 0.04005, 0.040, 0.050, 0.050])
+    c = np.r_[1 - op0 / W, 1 - op1 / W]
+    ep = np.r_[np.zeros(len(op0), int), np.ones(len(op1), int)]
+    cmd = direction_gripper_command(c, ep, W)
+    np.testing.assert_array_equal(cmd[:10], [0, 1, 1, 1, 1, 1, 0, 0, 0, 0])
+    np.testing.assert_array_equal(cmd[10:], [1, 1, 0, 0, 0])
+    with pytest.raises(ValueError):
+        direction_gripper_command(c, np.r_[ep[1:], 0], W)          # episode rows not contiguous
     with pytest.raises(ValueError):
         gripper_state_value(0.04, "ternary")
     with pytest.raises(ValueError):
@@ -162,14 +178,21 @@ def test_binary_gripper_state_threshold_is_5mm_below_max_opening():
 def test_apply_gripper_state_binarizes_state_and_checks_actions(tmp_path):
     root = str(tmp_path / "ds_train")
     _write_fixture(root)
-    d = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "binary", 0.08, 0.005)
-    np.testing.assert_array_equal(d["state"][:, 9], [0, 0, 1, 1, 0, 0, 1])
-    c = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "continuous", 0.08, 0.005)
+    d = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "binary", 0.08, 0.0005)
+    np.testing.assert_array_equal(d["state"][:, 9], [0, 1, 1, 1, 0, 1, 1])
+    np.testing.assert_array_equal(d["actions"][:, 9], [0, 0, 1, 1, 0, 0, 1])      # commanded kept
+    c = sk.apply_gripper_state(sk.load_split(root, decode_images=False), "continuous", 0.08, 0.0005)
     np.testing.assert_allclose(c["state"][:, 9], [0, 0.05, 0.1, 0.15, 0, 0.05, 0.1], atol=1e-6)
+    with pytest.raises(ValueError):                             # never converted twice
+        sk.apply_gripper_state(c, "binary", 0.08, 0.0005)
     bad = str(tmp_path / "bad_train")
     _write_fixture(bad, binary_actions=False)
     with pytest.raises(ValueError):
-        sk.apply_gripper_state(sk.load_split(bad, decode_images=False), "binary", 0.08, 0.005)
+        sk.apply_gripper_state(sk.load_split(bad, decode_images=False), "binary", 0.08, 0.0005)
+    # direction: the fixture fingers close by 4 mm every step -> close on every row (last row holds)
+    dr = sk.apply_gripper_state(sk.load_split(bad, decode_images=False), "binary", 0.08, 0.0005, "direction")
+    np.testing.assert_array_equal(dr["actions"][:, 9], [1, 1, 1, 1, 1, 1, 1])
+    np.testing.assert_array_equal(dr["state"][:, 9], [0, 1, 1, 1, 0, 1, 1])
 
 
 def test_train_dry_run_records_gripper_state(tmp_path, capsys):
@@ -178,18 +201,21 @@ def test_train_dry_run_records_gripper_state(tmp_path, capsys):
     _write_fixture(root)
     assert tr.main(["--train-root", root, "--run-dir", str(tmp_path / "run"), "--dry-run", "--device", "cpu"]) == 0
     rep = json.loads(capsys.readouterr().out)
-    assert rep["data_contract"]["gripper_state"] == "binary" and rep["data_contract"]["closed_margin_m"] == 0.005
-    assert rep["state_gripper_closed_fraction"] == pytest.approx(3 / 7, abs=1e-4)
-    assert rep["stats_preview"]["observation.state"]["mean"][9] == pytest.approx(3 / 7, abs=1e-4)
+    dc = rep["data_contract"]
+    assert dc["gripper_state"] == "binary" and dc["closed_margin_m"] == 0.0005 and dc["gripper_action"] == "direction"
+    assert rep["state_gripper_closed_fraction"] == pytest.approx(5 / 7, abs=1e-4)
+    assert rep["action_gripper_close_fraction"] == 1.0                     # fixture fingers always move inward
+    assert rep["stats_preview"]["observation.state"]["mean"][9] == pytest.approx(5 / 7, abs=1e-4)
     assert tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu",
-                    "--gripper-state", "continuous"]) == 0
+                    "--gripper-state", "continuous", "--gripper-action", "commanded"]) == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["data_contract"]["gripper_state"] == "continuous"
     assert rep["stats_preview"]["observation.state"]["mean"][9] == pytest.approx(0.45 / 7, abs=1e-4)
+    assert rep["action_gripper_close_fraction"] == pytest.approx(3 / 7, abs=1e-4)
     bad = str(tmp_path / "bad_train")
     _write_fixture(bad, binary_actions=False)
-    with pytest.raises(SystemExit):
-        tr.main(["--train-root", bad, "--run-dir", "r", "--dry-run", "--device", "cpu"])
+    with pytest.raises(SystemExit):                             # commanded gripper must be binary
+        tr.main(["--train-root", bad, "--run-dir", "r", "--dry-run", "--device", "cpu", "--gripper-action", "commanded"])
     with pytest.raises(SystemExit):
         tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu", "--closed-margin-m", "0.1"])
 

@@ -9,10 +9,13 @@ Normalisation: mean/std of state and actions over the TRAIN split only, applied 
 the pre/post-processors are saved with each checkpoint, so deployment loads the same statistics.
 The frame (and pre-entry setting) of the export is recorded in train_config.json and in each checkpoint's
 entry_vla_contract.json; the policy server / deploy client pick the matching state and action transform from it.
-Gripper (--gripper-state, default binary): the state's gripper slot is 1 (shut) once the measured opening is more than
---closed-margin-m (5 mm) below the max opening (0.08 m), else 0; "continuous" keeps the export's 1 - opening / 0.08
-(runs before 2026-11-04). Action gripper targets are binary in the export (commanded, 1 = close) and checked here.
-Recorded as gripper_state / closed_margin_m in train_config.json and entry_vla_contract.json.
+Gripper state (--gripper-state, default binary): 1 (shut) once the measured opening is more than --closed-margin-m
+(0.5 mm) below the max opening (0.08 m), else 0; "continuous" keeps the export's 1 - opening / 0.08 (runs before
+2026-11-04). Gripper action (--gripper-action, default direction): 1 = close when the fingers move inward from step k
+to k + 1, 0 = open when they move outward, the previous command while they move less than --gripper-motion-eps-m
+(the segment's first row starts from its binary state); "commanded" keeps the demo's gripper command (earlier runs).
+Recorded as gripper_state / gripper_action / closed_margin_m / gripper_motion_eps_m in train_config.json and
+entry_vla_contract.json.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py \\
       --config configs/train/smolvla_place_mug_cardbox.yaml --dry-run      # config + data check, no weights / GPU
@@ -30,8 +33,8 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.deploy.smolvla_io import (CLOSED_MARGIN_M, CONTRACT_FILE, GRIPPER_MAX_OPENING_M,  # noqa: E402
-                                         GRIPPER_STATES)
+from entry_vla.deploy.smolvla_io import (CLOSED_MARGIN_M, CONTRACT_FILE, GRIPPER_ACTIONS,  # noqa: E402
+                                         GRIPPER_MAX_OPENING_M, GRIPPER_MOTION_EPS_M, GRIPPER_STATES)
 from entry_vla.policies.smolvla_skill import (ACTION_DIM, STATE_DIM, apply_gripper_state, fit_stats,  # noqa: E402
                                               load_split, make_torch_dataset, pre_entry_mask, split_frame)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
@@ -62,6 +65,10 @@ def build_parser():
                     help="state gripper slot: binary 0/1 (1 = opening > margin below max) or continuous closedness")
     ap.add_argument("--closed-margin-m", type=float, default=CLOSED_MARGIN_M,
                     help="binary: shut once the opening is this far below the max opening (m)")
+    ap.add_argument("--gripper-action", choices=GRIPPER_ACTIONS, default="direction",
+                    help="action gripper: finger motion direction (inward = close) or the demo's commanded gripper")
+    ap.add_argument("--gripper-motion-eps-m", type=float, default=GRIPPER_MOTION_EPS_M,
+                    help="direction: opening change per step below which the previous command holds (m)")
     ap.add_argument("--gripper-max-opening-m", type=float, default=GRIPPER_MAX_OPENING_M,
                     help="both fingers (m); must match the export's 2 x --finger-max-opening")
     ap.add_argument("--device", default="cuda:1")
@@ -84,6 +91,8 @@ def validate(a):
         problems.append("device must be cuda:N or cpu")
     if not 0.0 < a.closed_margin_m < a.gripper_max_opening_m <= 0.2:
         problems.append("need 0 < closed_margin_m < gripper_max_opening_m <= 0.2 m")
+    if not 0.0 <= a.gripper_motion_eps_m < 0.01:
+        problems.append("gripper_motion_eps_m must be in [0, 0.01) m")
     if not set(a.cameras) <= {"wrist", "head"} or not a.cameras:
         problems.append("cameras must be a non-empty subset of wrist, head")
     for k in ("train_root", "run_dir"):
@@ -106,16 +115,18 @@ def stats_dict(train):
 
 def gripper_contract(a):
     return {"gripper_state": a.gripper_state, "closed_margin_m": a.closed_margin_m,
+            "gripper_action": a.gripper_action, "gripper_motion_eps_m": a.gripper_motion_eps_m,
             "gripper_max_opening_m": a.gripper_max_opening_m}
 
 
 def load_train_split(a, root, decode_images=True):
-    """Exported split with the state's gripper slot set to --gripper-state (raises on non-binary action grippers)."""
+    """Exported split with the gripper slots set to --gripper-state / --gripper-action."""
     d = load_split(root, decode_images=decode_images)
     fm = d.get("meta", {}).get("finger_max_opening")
     if fm is not None and abs(2 * float(fm) - a.gripper_max_opening_m) > 1e-9:
         raise ValueError(f"{root}: export finger_max_opening {fm} x 2 != --gripper-max-opening-m {a.gripper_max_opening_m}")
-    return apply_gripper_state(d, a.gripper_state, a.gripper_max_opening_m, a.closed_margin_m)
+    return apply_gripper_state(d, a.gripper_state, a.gripper_max_opening_m, a.closed_margin_m, a.gripper_action,
+                               a.gripper_motion_eps_m)
 
 
 def data_contract(tr):
@@ -162,6 +173,7 @@ def main(argv=None):
             tr = load_train_split(a, a.train_root, decode_images=False)
             report["data_contract"] = {**data_contract(tr), **gripper_contract(a)}
             report["state_gripper_closed_fraction"] = round(float(np.mean(tr["state"][:, 9] > 0.5)), 4)
+            report["action_gripper_close_fraction"] = round(float(np.mean(tr["actions"][:, 9] > 0.5)), 4)
         except ValueError as e:
             problems.append(f"train export: {e}")
             print(json.dumps(report, indent=1, default=str))
@@ -199,7 +211,9 @@ def main(argv=None):
                 "state": ("measured TCP [xyz, rot6d (R[:, :2] row-major), gripper] in `frame`; gripper binary: 1 = "
                           "opening < max - closed_margin_m, else 0" if a.gripper_state == "binary" else
                           "measured TCP [xyz, rot6d (R[:, :2] row-major), closedness = 1 - opening / max] in `frame`"),
-                "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close)",
+                "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close); " + (
+                    "gripper = finger motion direction k -> k+1 (inward = close, outward = open, still = previous)"
+                    if a.gripper_action == "direction" else "gripper = the demo's commanded gripper"),
                 "prompt": "<left|right> arm: <instruction>"}
     image_hw = train["images"][a.cameras[0]].shape[1:3]
     stats = stats_dict(train)

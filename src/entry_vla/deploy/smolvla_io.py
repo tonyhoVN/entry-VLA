@@ -77,10 +77,14 @@ def check_frame(declared: Optional[str], resolved: Optional[str], what: str = "S
 
 # Gripper slot (index 9) of the 10D state. "continuous": closedness = 1 - opening / max opening (the export, first
 # runs). "binary": 1 (shut) as soon as the opening is more than CLOSED_MARGIN_M below the max opening, else 0 (open);
-# a grasp on an object never closes the fingers fully, so any opening below max - margin counts as shut. Actions'
-# gripper slot is binary in every export (commanded gripper, 1 = close).
+# a grasp on an object never closes the fingers fully, so any opening below max - margin counts as shut.
+# Gripper slot of the actions (always binary, 1 = close): "commanded" = the demo's gripper command (export, first
+# runs); "direction" = the direction the fingers move from step k to k + 1 (inward = close, outward = open; within
+# GRIPPER_MOTION_EPS_M the previous command holds; the first row of a segment starts from its binary state).
 GRIPPER_STATES = ("continuous", "binary")
-CLOSED_MARGIN_M = 0.005
+GRIPPER_ACTIONS = ("commanded", "direction")
+CLOSED_MARGIN_M = 0.0005
+GRIPPER_MOTION_EPS_M = 0.0001         # opening change per step (0.06 s) below which the fingers count as still
 GRIPPER_MAX_OPENING_M = 0.08          # both fingers (2 x 0.04 m, export --finger-max-opening)
 
 
@@ -91,6 +95,32 @@ def binarize_closedness(closedness, max_opening_m: float = GRIPPER_MAX_OPENING_M
     if not 0.0 < margin_m < max_opening_m:
         raise ValueError(f"need 0 < margin ({margin_m}) < max opening ({max_opening_m})")
     return (np.asarray(closedness, np.float64) > margin_m / max_opening_m).astype(np.float32)
+
+
+def direction_gripper_command(closedness, episode_index, max_opening_m: float = GRIPPER_MAX_OPENING_M,
+                              margin_m: float = CLOSED_MARGIN_M,
+                              eps_m: float = GRIPPER_MOTION_EPS_M) -> np.ndarray:
+    """(N,) continuous closedness rows (contiguous per episode) -> (N,) gripper command, 1 = close, 0 = open.
+
+    Row k uses the opening change from row k to row k + 1 of the same episode: closing by more than eps_m (inward) ->
+    1, opening by more than eps_m (outward) -> 0, otherwise (and on the episode's last row) the previous command. The
+    first row's previous command is its binary state (shut -> 1)."""
+    c = np.asarray(closedness, np.float64)
+    ep = np.asarray(episode_index)
+    out = np.empty(len(c), np.float32)
+    for e in np.unique(ep):
+        rows = np.flatnonzero(ep == e)
+        if np.any(np.diff(rows) != 1):
+            raise ValueError(f"episode {e} rows are not contiguous")
+        closing_m = np.r_[np.diff(c[rows]), 0.0] * max_opening_m      # > 0: fingers move inward
+        prev = float(binarize_closedness(c[rows[0]], max_opening_m, margin_m))
+        for i, r in enumerate(rows):
+            if closing_m[i] > eps_m:
+                prev = 1.0
+            elif closing_m[i] < -eps_m:
+                prev = 0.0
+            out[r] = prev
+    return out
 
 
 def gripper_state_value(opening_m: float, mode: str, max_opening_m: float = GRIPPER_MAX_OPENING_M,
