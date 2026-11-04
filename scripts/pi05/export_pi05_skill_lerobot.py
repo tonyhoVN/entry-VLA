@@ -24,7 +24,9 @@ Per step k of a segment:
             drops the prefix
 --frame entry (default): positions and rotations in the frame of the segment's first TCP (the entry / handoff pose,
 pi05_rlbench.to_entry_frame), so left and right arm data look alike; --frame world keeps the world frame.
-Split by RoboTwin episode (scene seed), never by frame: --split val takes --val-eps, train the rest.
+Split by RoboTwin episode (scene seed), never by frame: --split val takes --val-eps, --split test takes --test-eps
+(default none), train the rest. --skill-alias renames skill labels in the index (e.g. insert=place).
+Other robots / libraries: --libraries, --states, --labels (e.g. grounded for the fr3-duo-soft s2gt libraries).
 Skills come from the simulator-contact decomposition (Stage 2 on simulator contacts; Stage 3 label kept in the index).
 A segment index (task, episode, seed, skill id, arm, label, coordination, frames) is written to
 <HF_LEROBOT_HOME>/<repo-id>_segments.json.
@@ -97,9 +99,21 @@ def segment_arrays(S, arm, s, e, finger_max, frame="entry"):
     return state, target
 
 
+def split_of(i, val_eps, test_eps):
+    """'val' | 'test' | 'train' for RoboTwin episode index i (val and test must not overlap)."""
+    if val_eps & test_eps:
+        raise ValueError(f"val and test episodes overlap: {sorted(val_eps & test_eps)}")
+    return "val" if i in val_eps else "test" if i in test_eps else "train"
+
+
+def parse_alias(s):
+    return dict(kv.split("=", 1) for kv in s.split(",") if kv)
+
+
 def collect(a):
     """Segments of the requested split, without reading images."""
-    evalset = eps_range(a.val_eps)
+    val_eps, test_eps = eps_range(a.val_eps), eps_range(a.test_eps) if a.test_eps else set()
+    alias = parse_alias(a.skill_alias)
     labels = set(a.labels.split(","))
     coords = set(a.coordination.split(","))
     segs, skipped = [], collections.Counter()
@@ -109,7 +123,7 @@ def collect(a):
         if a.tasks and task not in a.tasks.split(","):
             continue
         i = int(ep.split("_")[-1])
-        if (i in evalset) != (a.split == "val"):
+        if split_of(i, val_eps, test_eps) != a.split:
             continue
         st = os.path.join(a.states, task, ep)
         if not os.path.exists(os.path.join(st, "states.npz")):
@@ -129,7 +143,7 @@ def collect(a):
                 continue
             for r, (s, e) in enumerate(runs):
                 segs.append({"task": task, "episode": ep, "episode_index": i, "states": st, "skill_id": sk["id"],
-                             "run": r, "skill": sk["skill"], "arm": sk["arm"], "label": sk.get("label"),
+                             "run": r, "skill": alias.get(sk["skill"], sk["skill"]), "arm": sk["arm"], "label": sk.get("label"),
                              "coordination": sk.get("coordination"), "prompt": sk.get("vla_instruction") or sk["skill"],
                              "start_frame": int(s), "end_frame": int(e)})
     return segs, skipped
@@ -148,8 +162,10 @@ def main():
     ap.add_argument("--states", default="data/entry_process/robotwin_states")
     ap.add_argument("--raw", default="data/raw/robotwin/demo_robodojo_fr3duo")
     ap.add_argument("--tasks", default="", help="comma-separated RoboTwin tasks (default: all with a library)")
-    ap.add_argument("--split", choices=("train", "val"), required=True)
+    ap.add_argument("--split", choices=("train", "val", "test"), required=True)
     ap.add_argument("--val-eps", default="18-19", help="RoboTwin episode indices held out as val (scene seeds)")
+    ap.add_argument("--test-eps", default="", help="RoboTwin episode indices held out as test (default none)")
+    ap.add_argument("--skill-alias", default="", help="index skill renames, e.g. insert=place")
     ap.add_argument("--labels", default="accepted,needs_review",
                     help="skill labels to keep (both are grounded on simulator contacts; needs_review = Stage 3 "
                          "did not confirm it)")
@@ -228,7 +244,7 @@ def main():
                               "lerobot_episode": len(index), "frames": e - s["start_frame"] + 1})
                 n_frames += e - s["start_frame"] + 1
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
-    meta = {"split": a.split, "val_eps": a.val_eps, "frame": a.frame, "libraries": a.libraries, "tag": a.tag,
+    meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "libraries": a.libraries, "tag": a.tag,
             "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,

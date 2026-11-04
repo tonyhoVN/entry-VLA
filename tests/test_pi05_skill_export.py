@@ -108,3 +108,39 @@ def test_offline_eval_chunks_and_metrics():
                                     {"task": "b", "skill": "pick_up", "arm": "right", "coordination": "single"}])
     assert r["n"] == 2 and r["pos_m_mean"] == pytest.approx(0.01) and r["grip_acc"] == pytest.approx(0.5)
     assert r["per_task"]["a"]["pos_m_mean"] == pytest.approx(0.02) and r["per_arm"]["right"]["grip_acc"] == 1.0
+
+
+def test_split_of_and_overlap():
+    assert [ex.split_of(i, {14, 16, 18}, {11, 13, 17}) for i in (14, 11, 0)] == ["val", "test", "train"]
+    with pytest.raises(ValueError):
+        ex.split_of(0, {1, 2}, {2})
+
+
+def test_collect_test_split_alias_and_grounded_label(tmp_path):
+    import argparse
+    import json
+    lib, st = tmp_path / "lib", tmp_path / "states"
+    for i, sk2 in ((11, "insert"), (12, "place")):
+        ep = f"episode_{i:07d}"
+        d = lib / "place_mug_cardbox" / ep / "tag"
+        d.mkdir(parents=True)
+        skills = [{"id": "S1", "skill": "pick_up", "arm": "left", "label": "grounded", "coordination": "single",
+                   "vla_instruction": "pick up the mug",
+                   "phases": [{"executor": "motion_planner", "start_frame": 0, "end_frame": 9},
+                              {"executor": "vla", "start_frame": 10, "end_frame": 30}]},
+                  {"id": "S2", "skill": sk2, "arm": "left", "label": "grounded", "coordination": "single",
+                   "vla_instruction": "put the mug in the box",
+                   "phases": [{"executor": "vla", "start_frame": 40, "end_frame": 60}]}]
+        (d / "skill_library.json").write_text(json.dumps({"skills": skills}))
+        (st / "place_mug_cardbox" / ep).mkdir(parents=True)
+        (st / "place_mug_cardbox" / ep / "states.npz").write_bytes(b"")
+    a = argparse.Namespace(val_eps="14,16,18", test_eps="11,13,17", skill_alias="insert=place", labels="grounded",
+                           coordination="single", libraries=str(lib), states=str(st), tag="tag", tasks="",
+                           split="test")
+    segs, _ = ex.collect(a)
+    assert [(s["episode_index"], s["skill"], s["start_frame"], s["end_frame"]) for s in segs] == \
+        [(11, "pick_up", 10, 30), (11, "place", 40, 60)]
+    a.split = "train"
+    assert {s["episode_index"] for s in ex.collect(a)[0]} == {12}
+    a.labels = "accepted"
+    assert ex.collect(a)[0] == []
