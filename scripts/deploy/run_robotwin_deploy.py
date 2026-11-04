@@ -349,7 +349,7 @@ def make_policy(cfg, mon):
             raise SystemExit(f"SmolVLA server serves {info.get('checkpoint')}, config asks for {want}")
         return SmolVLASkillArmPolicy(call, pol["checkpoint"], head_camera=mon["views"]["ego"][0],
                                      wrist_cameras=mon["views"]["wrist"], gripper_threshold=pol["gripper_threshold"],
-                                     timeout_s=pol["timeout_s"], server_info=info)
+                                     timeout_s=pol["timeout_s"], server_info=info, frame=pol.get("frame"))
     from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
     return Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"], head_camera=mon["views"]["ego"][0],
                               wrist_cameras=mon["views"]["wrist"], gripper_threshold=pol["gripper_threshold"],

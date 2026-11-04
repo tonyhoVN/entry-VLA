@@ -23,7 +23,15 @@ Per step k of a segment:
             policy knows which arm in the head view it drives (arm allocation sets it at run time); --no-arm-prompt
             drops the prefix
 --frame entry (default): positions and rotations in the frame of the segment's first TCP (the entry / handoff pose,
-pi05_rlbench.to_entry_frame), so left and right arm data look alike; --frame world keeps the world frame.
+pi05_rlbench.to_entry_frame), so left and right arm data look alike; --frame world keeps the world frame (absolute
+TCP poses; the arm prefix of the prompt then tells left from right). The frame is written to the index ("frame").
+--pre-entry-frames K (default 0): each segment starts K frames before its entry frame, clamped at the start of the
+phase just before the entry (the planner transit), at the end of the arm's previous VLA run + 1 and at frame 0, so the
+policy also sees states approaching the entry. Those frames keep the recorded gripper command (open before a grasp);
+in --frame entry the reference stays the entry TCP (not the first exported frame). The index records per segment
+entry_frame (the handoff) and pre_entry_frames (rows 0..pre_entry_frames-1 of the LeRobot episode are pre-entry),
+so evaluations can drop them. --min/--max-frames act on the entry..end length, so K does not change which segments
+are kept.
 Split by RoboTwin episode (scene seed), never by frame: --split val takes --val-eps, --split test takes --test-eps
 (default none), train the rest. --skill-alias renames skill labels in the index (e.g. insert=place).
 Other robots / libraries: --libraries, --states, --labels (e.g. grounded for the fr3-duo-soft s2gt libraries).
@@ -85,8 +93,13 @@ def tcp10(tcp_wxyz, closed):
                           1).astype(np.float32)
 
 
-def segment_arrays(S, arm, s, e, finger_max, frame="entry"):
-    """state (n, 10), actions (n, 10) for frames s..e (inclusive) of one arm from a states.npz mapping."""
+def segment_arrays(S, arm, s, e, finger_max, frame="entry", entry_k=0):
+    """state (n, 10), actions (n, 10) for frames s..e (inclusive) of one arm from a states.npz mapping.
+    frame "entry": expressed in the TCP of row entry_k (frame s + entry_k, the handoff); "world": unchanged."""
+    if frame not in ("entry", "world"):
+        raise ValueError(f"frame must be entry or world, got {frame!r}")
+    if not 0 <= entry_k <= e - s:
+        raise ValueError(f"entry_k {entry_k} outside the segment {s}..{e}")
     tcp = S[f"tcp_pose/{arm}"][s:e + 1]
     opening = np.asarray(S[f"finger_qpos/{arm}"][s:e + 1]).sum(1)
     closedness = np.clip(1.0 - opening / (2 * finger_max), 0.0, 1.0)
@@ -94,9 +107,35 @@ def segment_arrays(S, arm, s, e, finger_max, frame="entry"):
     state = tcp10(tcp, closedness)
     target = tcp10(np.r_[tcp[1:], tcp[-1:]], np.r_[cmd_closed[1:], cmd_closed[-1:]])
     if frame == "entry":
-        entry = state[0].copy()
+        entry = state[entry_k].copy()
         state, target = to_entry_frame(entry, state), to_entry_frame(entry, target)
     return state, target
+
+
+def arm_vla_runs(lib):
+    """{arm: sorted [(start, end)]} of the VLA runs of every skill record in a library (any label)."""
+    out = collections.defaultdict(list)
+    for sk in lib.get("skills", []):
+        out[sk.get("arm")] += vla_runs(sk)
+    return {a: sorted(r) for a, r in out.items()}
+
+
+def pre_entry_start(entry, skill, arm_runs, k):
+    """First exported frame for a VLA run entered at frame ``entry`` with up to ``k`` pre-entry frames.
+
+    Lower bounds: frame 0, the start of the skill phase that ends right before the entry (the transit), and the
+    frame after the end of the same arm's previous VLA run (any skill). Returns (start, lower bound, phase name)."""
+    lo, prev_phase = 0, None
+    for p in skill.get("phases", []):
+        if p["end_frame"] < entry and (prev_phase is None or p["end_frame"] > prev_phase["end_frame"]):
+            prev_phase = p
+    if prev_phase is not None:
+        lo = max(lo, int(prev_phase["start_frame"]))
+    for s, e in arm_runs:
+        if e < entry:
+            lo = max(lo, int(e) + 1)
+    name = prev_phase.get("name", prev_phase.get("phase")) if prev_phase is not None else None
+    return max(lo, entry - int(k)), lo, name
 
 
 def split_of(i, val_eps, test_eps):
@@ -130,6 +169,7 @@ def collect(a):
             skipped["no_states"] += 1
             continue
         lib = json.load(open(path))
+        runs_of_arm = arm_vla_runs(lib)
         for sk in lib["skills"]:
             runs = vla_runs(sk)
             if not runs:
@@ -142,10 +182,13 @@ def collect(a):
                 skipped[f"coordination_{sk.get('coordination')}"] += 1
                 continue
             for r, (s, e) in enumerate(runs):
+                s0, lo, prev = pre_entry_start(s, sk, runs_of_arm.get(sk["arm"], []), getattr(a, "pre_entry_frames", 0))
                 segs.append({"task": task, "episode": ep, "episode_index": i, "states": st, "skill_id": sk["id"],
                              "run": r, "skill": alias.get(sk["skill"], sk["skill"]), "arm": sk["arm"], "label": sk.get("label"),
                              "coordination": sk.get("coordination"), "prompt": sk.get("vla_instruction") or sk["skill"],
-                             "start_frame": int(s), "end_frame": int(e)})
+                             "start_frame": int(s0), "end_frame": int(e), "entry_frame": int(s),
+                             "pre_entry_frames": int(s - s0), "pre_entry_lower_bound": int(lo),
+                             "pre_entry_phase": prev})
     return segs, skipped
 
 
@@ -170,7 +213,10 @@ def main():
                     help="skill labels to keep (both are grounded on simulator contacts; needs_review = Stage 3 "
                          "did not confirm it)")
     ap.add_argument("--coordination", default="single,dual_parallel,dual_same_object")
-    ap.add_argument("--frame", choices=("entry", "world"), default="entry")
+    ap.add_argument("--frame", choices=("entry", "world"), default="entry",
+                    help="entry: the segment's entry TCP frame (relative); world: absolute world-frame TCP")
+    ap.add_argument("--pre-entry-frames", type=int, default=0,
+                    help="start segments up to this many frames before the entry (0 = at the entry)")
     ap.add_argument("--cameras", default="wrist,head", help="wrist (skill arm) and/or head (egocentric)")
     ap.add_argument("--no-arm-prompt", action="store_true", help="prompt without the 'left arm: ' prefix")
     ap.add_argument("--image-hw", type=int, nargs=2, default=[240, 320], metavar=("H", "W"))
@@ -184,17 +230,25 @@ def main():
     ap.add_argument("--repo-id", default=None, help="local LeRobot repo id under $HF_LEROBOT_HOME")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if not 0 <= a.pre_entry_frames <= 100:
+        ap.error("--pre-entry-frames must be in [0, 100]")
     segs, skipped = collect(a)
-    n = lambda s: s["end_frame"] - s["start_frame"] + 1  # noqa: E731
+    n = lambda s: s["end_frame"] - s["entry_frame"] + 1  # noqa: E731   entry..end, independent of the pre-entry option
     short = [s for s in segs if n(s) < a.min_frames]
     long_ = [s for s in segs if a.max_frames and n(s) > a.max_frames]
     segs = [s for s in segs if n(s) >= a.min_frames and not (a.max_frames and n(s) > a.max_frames)]
     if a.max_segments:
         segs = segs[:a.max_segments]
     lens = np.array([s["end_frame"] - s["start_frame"] + 1 for s in segs])
+    pre = np.array([s["pre_entry_frames"] for s in segs])
     count = lambda k: dict(collections.Counter(s[k] for s in segs).most_common())  # noqa: E731
     print(json.dumps({"split": a.split, "segments": len(segs), "frames": int(lens.sum()) if len(segs) else 0,
                       "len_min_med_max": [int(lens.min()), int(np.median(lens)), int(lens.max())] if len(segs) else [],
+                      "frame": a.frame, "pre_entry_frames_requested": a.pre_entry_frames,
+                      "pre_entry_added": {"total": int(pre.sum()) if len(segs) else 0,
+                                          "per_segment": dict(sorted(collections.Counter(pre.tolist()).items())),
+                                          "clamped_segments": int((pre < a.pre_entry_frames).sum()) if len(segs) else 0,
+                                          "phase_before_entry": count("pre_entry_phase")},
                       "episodes": len({(s["task"], s["episode"]) for s in segs}), "dropped_short": len(short),
                       "dropped_long": dict(collections.Counter(s["task"] for s in long_)),
                       "skipped": dict(skipped), "arm": count("arm"), "skill": count("skill"), "label": count("label"),
@@ -230,7 +284,8 @@ def main():
                 colors = {c: f[f"vision/cam_{arm}_wrist/colors" if c == "wrist" else "vision/cam_head/colors"]
                           for c in cams}
                 e = min(s["end_frame"], min(len(v) for v in colors.values()) - 1)   # the HDF5 drops the last frame
-                state, actions = segment_arrays(S, arm, s["start_frame"], e, a.finger_max_opening, a.frame)
+                state, actions = segment_arrays(S, arm, s["start_frame"], e, a.finger_max_opening, a.frame,
+                                                s["pre_entry_frames"])
                 prompt = s["prompt"] if a.no_arm_prompt else f"{arm} arm: {s['prompt']}"
                 for k, fi in enumerate(range(s["start_frame"], e + 1)):
                     frame = {"state": state[k], "actions": actions[k], "task": prompt}
@@ -244,12 +299,15 @@ def main():
                               "lerobot_episode": len(index), "frames": e - s["start_frame"] + 1})
                 n_frames += e - s["start_frame"] + 1
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
-    meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "libraries": a.libraries, "tag": a.tag,
+    meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "pre_entry_frames": a.pre_entry_frames, "libraries": a.libraries, "tag": a.tag,
             "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,
             "step_s": 0.06, "state": "measured TCP [xyz, rot6d, gripper closedness]",
-            "actions": "derived: measured TCP at k+1 + commanded gripper (1 = close)", "segments": index}
+            "actions": "derived: measured TCP at k+1 + commanded gripper (1 = close)",
+            "frame_note": "entry: poses in the segment's entry (handoff) TCP frame; world: absolute world-frame TCP",
+            "pre_entry_note": "rows 0..pre_entry_frames-1 of each LeRobot episode precede the entry (transit)",
+            "segments": index}
     with open(f"{out}_segments.json", "w") as fh:
         json.dump(meta, fh, indent=1)
     print(f"done: {len(index)} segments, {n_frames} frames -> {out} (index {out}_segments.json)")

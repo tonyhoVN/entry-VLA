@@ -1,8 +1,10 @@
-"""Image preprocessing shared by the SmolVLA skill client and server (numpy + OpenCV only, no scipy / torch, so the
-server's ``smolvla`` env can import it)."""
+"""Image preprocessing and the checkpoint frame contract shared by the SmolVLA skill client and server (numpy +
+OpenCV only, no scipy / torch, so the server's ``smolvla`` env can import it)."""
 
 from __future__ import annotations
 
+import json
+import os
 from typing import Optional, Tuple
 
 import numpy as np
@@ -23,3 +25,51 @@ def prepare_image(img: np.ndarray, hw: Tuple[int, int] = IMAGE_HW, jpeg_quality:
     if img.shape[:2] != tuple(hw):
         img = cv2.resize(img, (hw[1], hw[0]), interpolation=cv2.INTER_AREA)
     return (img.astype(np.float32) / 255.0).transpose(2, 0, 1)
+
+
+FRAMES = ("entry", "world")
+CONTRACT_FILE = "entry_vla_contract.json"      # written into each checkpoint by train_smolvla_skill.py
+
+
+def resolve_checkpoint_frame(ckpt: str, repo_root: Optional[str] = None) -> Tuple[Optional[str], str]:
+    """State / action frame of a SmolVLA skill checkpoint: (``"entry"`` | ``"world"`` | None, where it came from).
+
+    Looked up in order: <ckpt>/entry_vla_contract.json, <ckpt>/../train_config.json "frame", and the "frame" of the
+    export index of train_config.json's train_root (checkpoints trained before the contract file existed; the old
+    place_mug_cardbox run resolves to "entry" this way). None when nothing states it: callers must then get the
+    frame explicitly (never assumed)."""
+    def _load(p):
+        try:
+            with open(p) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+
+    c = _load(os.path.join(ckpt, CONTRACT_FILE))
+    if c and c.get("frame") in FRAMES:
+        return c["frame"], CONTRACT_FILE
+    tc_path = os.path.join(ckpt, "..", "train_config.json")
+    tc = _load(tc_path)
+    if tc and tc.get("frame") in FRAMES:
+        return tc["frame"], "train_config.json"
+    if tc and tc.get("train_root"):
+        root = tc["train_root"].rstrip("/")
+        cands = [root] if os.path.isabs(root) else [os.path.join(repo_root or os.getcwd(), root)]
+        for r in cands:
+            idx = _load(f"{r}_segments.json")
+            if idx and idx.get("frame") in FRAMES:
+                return idx["frame"], f"{os.path.basename(r)}_segments.json (train_root of train_config.json)"
+    return None, "no frame in the checkpoint contract, train_config.json or the train export index"
+
+
+def check_frame(declared: Optional[str], resolved: Optional[str], what: str = "SmolVLA checkpoint") -> str:
+    """One explicit frame from a declared value (config / flag) and a resolved one (metadata): they must agree,
+    and at least one must exist."""
+    for f in (declared, resolved):
+        if f is not None and f not in FRAMES:
+            raise ValueError(f"frame must be one of {FRAMES}, got {f!r}")
+    if declared and resolved and declared != resolved:
+        raise ValueError(f"{what}: frame {declared!r} declared but the checkpoint metadata says {resolved!r}")
+    if not (declared or resolved):
+        raise ValueError(f"{what}: frame unknown; set it explicitly (entry | world)")
+    return declared or resolved

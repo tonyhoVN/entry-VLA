@@ -49,7 +49,7 @@ def test_fit_stats_floors_std():
     np.testing.assert_allclose(s["std"], [1e-6, 1])
 
 
-def _write_fixture(root, lens=(4, 3), hw=(6, 8)):
+def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0)):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")
     from PIL import Image
@@ -72,8 +72,14 @@ def _write_fixture(root, lens=(4, 3), hw=(6, 8)):
         fh.write(json.dumps({"task_index": 0, "task": "right arm: pick up the mug"}) + "\n")
         fh.write(json.dumps({"task_index": 1, "task": "left arm: place the mug in the box"}) + "\n")
     with open(root + "_segments.json", "w") as fh:
-        json.dump({"segments": [{"lerobot_episode": 0, "episode_index": 3, "arm": "right", "skill": "pick_up"},
-                                {"lerobot_episode": 1, "episode_index": 5, "arm": "left", "skill": "place"}]}, fh)
+        meta = {"frame": frame, "arm_prompt": True, "pre_entry_frames": max(pre),
+                "segments": [{"lerobot_episode": 0, "episode_index": 3, "arm": "right", "skill": "pick_up",
+                              "pre_entry_frames": pre[0]},
+                             {"lerobot_episode": 1, "episode_index": 5, "arm": "left", "skill": "place",
+                              "pre_entry_frames": pre[1]}]}
+        if frame is None:
+            meta.pop("frame")
+        json.dump(meta, fh)
 
 
 def test_load_split_and_torch_dataset(tmp_path):
@@ -104,3 +110,35 @@ def test_train_dry_run_and_lr(tmp_path, capsys):
     a = tr.build_parser().parse_args(["--steps", "1000", "--warmup-steps", "100"])
     assert tr.lr_at(0, a) == pytest.approx(1e-6) and tr.lr_at(99, a) == pytest.approx(1e-4)
     assert tr.lr_at(999, a) == pytest.approx(2.5e-6, rel=1e-3)
+
+
+def test_split_frame_and_pre_entry_mask(tmp_path):
+    root = str(tmp_path / "ds_train")
+    _write_fixture(root, frame="world", pre=(2, 1))
+    d = sk.load_split(root, decode_images=False)
+    assert sk.split_frame(d) == "world" and d["meta"]["pre_entry_frames"] == 2
+    np.testing.assert_array_equal(sk.pre_entry_mask(d), [1, 1, 0, 0, 1, 0, 0])
+    d["meta"].pop("frame")
+    with pytest.raises(ValueError):                            # never guessed
+        sk.split_frame(d)
+    d["segments"] = d["segments"][:1]
+    with pytest.raises(ValueError):                            # pre-entry export with a missing index record
+        sk.pre_entry_mask(d)
+    d["segments"] = []
+    assert not sk.pre_entry_mask(d).any()                       # old exports: no pre-entry rows
+
+
+def test_train_dry_run_records_frame_and_refuses_unknown_frame(tmp_path, capsys):
+    import train_smolvla_skill as tr
+    root, val = str(tmp_path / "w_train"), str(tmp_path / "e_val")
+    _write_fixture(root, frame="world", pre=(2, 1))
+    assert tr.main(["--train-root", root, "--run-dir", str(tmp_path / "run"), "--dry-run", "--device", "cpu"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["data_contract"]["frame"] == "world" and rep["data_contract"]["pre_entry_rows"] == 3
+    _write_fixture(val, frame="entry")
+    with pytest.raises(SystemExit):                            # val exported in another frame
+        tr.main(["--train-root", root, "--val-root", val, "--run-dir", "r", "--dry-run", "--device", "cpu"])
+    nof = str(tmp_path / "n_train")
+    _write_fixture(nof, frame=None)
+    with pytest.raises(SystemExit):
+        tr.main(["--train-root", nof, "--run-dir", "r", "--dry-run", "--device", "cpu"])

@@ -18,7 +18,9 @@ from entry_vla.deploy.entry_selectors import (NearestDemoEntryPredictor, Predict
                                               perceived_side, side_of_point)
 from entry_vla.deploy.monitor import GripperEventMonitor, MonitorDecision, SkillMonitor
 from entry_vla.deploy.runtime import ExecConfig, Scheduler
-from entry_vla.deploy.smolvla_skill_client import SmolVLASkillArmPolicy, actions_to_world, entry_state10
+from entry_vla.deploy.smolvla_io import check_frame, resolve_checkpoint_frame
+from entry_vla.deploy.smolvla_skill_client import (SmolVLASkillArmPolicy, actions_to_world, entry_state10,
+                                                   policy_actions_to_world, policy_state10)
 from entry_vla.evaluation.deploy_metrics import failure_category, summarize, wilson
 from entry_vla.geometry.rotations import matrix_to_quat, random_rotation
 from entry_vla.sim.contracts import ARMS, ArmState, CameraFrame, Observation
@@ -113,7 +115,7 @@ def test_smolvla_client_resets_with_the_trial_seed_and_returns_world_targets():
         A[8:, 9] = 1.0                                       # close in the second half
         return {"actions": A, "latency_s": 0.01}
 
-    pol = SmolVLASkillArmPolicy(transport, "ckpt")
+    pol = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry")
     pol.trial_seed = 7
     pol.reset("left")
     T, g = pol.act(_obs(Te, width=0.08), "left", "pick up the mug", Te)
@@ -123,6 +125,66 @@ def test_smolvla_client_resets_with_the_trial_seed_and_returns_world_targets():
     assert np.allclose(T[5, :3, 3], Te[:3, 3] + 0.05 * Te[:3, 0]) and g[:8].all() and not g[8:].any()
     pol.act(_obs(Te), "left", "x", Te)
     assert pol.log[0]["state0_pos_m"] < 1e-6 and "state0_pos_m" not in pol.log[1]   # checked once per handoff
+
+
+def test_smolvla_world_frame_contract_uses_absolute_poses():
+    from entry_vla.deploy.pi05_skill_client import tcp10
+    rng = np.random.default_rng(3)
+    Te, Tn = _T(rng), _T(rng)
+    assert np.allclose(policy_state10("world", Te, Tn, 0.2), tcp10(Tn, 0.2))         # entry pose not used
+    assert np.allclose(policy_state10("entry", Te, Tn, 0.2), entry_state10(Te, Tn, 0.2))
+    A = np.stack([tcp10(_T(rng), g) for g in (0.1, 0.9)])
+    T, g = policy_actions_to_world("world", Te, A)
+    assert np.allclose(T[:, :3, 3], A[:, :3], atol=1e-6) and np.allclose(T[:, :3, :2].reshape(2, 6), A[:, 3:9], atol=1e-6)
+    assert g.tolist() == [1.0, 0.0]
+    with pytest.raises(ValueError):
+        policy_state10("base", Te, Tn, 0.0)
+
+
+def test_smolvla_client_world_frame_from_server_metadata():
+    rng = np.random.default_rng(4)
+    Te, Tn = _T(rng), _T(rng)
+    from entry_vla.deploy.pi05_skill_client import tcp10
+    sent = []
+
+    def transport(req, timeout=None):
+        sent.append(req)
+        if req["cmd"] == "reset":
+            return {"ok": True}
+        return {"actions": np.tile(tcp10(Tn, 1.0), (16, 1)), "latency_s": 0.01}
+
+    pol = SmolVLASkillArmPolicy(transport, "ckpt", server_info={"frame": "world"})
+    assert pol.frame == "world" and pol.describe()["frame"] == "world"
+    pol.reset("right")
+    T, g = pol.act(_obs(Te), "right", "pick up the mug", Te)
+    assert np.allclose(sent[1]["state"][:9], tcp10(Te, 0)[:9], atol=1e-6)            # absolute state
+    assert np.allclose(T[0], Tn, atol=1e-6) and not g.any()                            # absolute targets, close
+    assert pol.log[0]["state0_pos_m"] < 1e-6                                           # still at the entry pose
+    with pytest.raises(ValueError):                                                    # config vs metadata conflict
+        SmolVLASkillArmPolicy(transport, "ckpt", server_info={"frame": "world"}, frame="entry")
+    with pytest.raises(ValueError):                                                    # nothing states the frame
+        SmolVLASkillArmPolicy(transport, "ckpt", server_info={"frame": None})
+    legacy = SmolVLASkillArmPolicy(transport, "ckpt", server_info={"checkpoint": "old"})   # server predates metadata
+    assert legacy.frame == "entry" and "legacy" in legacy.frame_source
+
+
+def test_resolve_checkpoint_frame_sources(tmp_path):
+    run = tmp_path / "run"
+    ck = run / "checkpoint_001000"
+    ck.mkdir(parents=True)
+    assert resolve_checkpoint_frame(str(ck))[0] is None
+    (tmp_path / "data_train_segments.json").write_text(json.dumps({"frame": "entry", "segments": []}))
+    (run / "train_config.json").write_text(json.dumps({"train_root": "data_train"}))   # old run: frame via its export
+    f, src = resolve_checkpoint_frame(str(ck), str(tmp_path))
+    assert f == "entry" and "segments.json" in src
+    (run / "train_config.json").write_text(json.dumps({"train_root": "data_train", "frame": "world"}))
+    assert resolve_checkpoint_frame(str(ck), str(tmp_path))[0] == "world"
+    (ck / "entry_vla_contract.json").write_text(json.dumps({"frame": "entry"}))
+    assert resolve_checkpoint_frame(str(ck), str(tmp_path)) == ("entry", "entry_vla_contract.json")
+    assert check_frame("world", None) == "world" and check_frame(None, "entry") == "entry"
+    for bad in (("world", "entry"), (None, None), ("base", None)):
+        with pytest.raises(ValueError):
+            check_frame(*bad)
 
 
 # ---------------------------------------------------------------------------------------------- ranked candidates

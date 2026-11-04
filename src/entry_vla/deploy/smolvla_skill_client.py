@@ -5,12 +5,17 @@ runs in another env.
 Contract (docs/IMPLEMENTATION_STATUS.md, place_mug_cardbox SmolVLA):
   images   observation.images.wrist = the skill arm's wrist RGB, observation.images.head = head RGB; the server
            resizes to 240 x 320 (INTER_AREA, as the export) and feeds float [0, 1] CHW
-  state    (10,) measured TCP [xyz, rot6d = R[:, :2] row-major, closedness = 1 - opening / 0.08 m] in the frame of the
-           measured TCP at the planner -> VLA handoff (identity pose at the first query)
+  state    (10,) measured TCP [xyz, rot6d = R[:, :2] row-major, closedness = 1 - opening / 0.08 m] in the checkpoint's
+           frame:
+             entry  the measured TCP at the planner -> VLA handoff (identity pose at the first query; first run)
+             world  the world frame (absolute TCP pose; export --frame world)
   prompt   "<left|right> arm: <instruction>"
-  output   (16, 10) absolute next-TCP targets in that entry frame + gripper command (> 0.5 = close), 0.06 s per step
-World targets: T_W = T_W,entry @ T_entry(a) (= pi05_rlbench.from_entry_frame(entry, a)). The entry frame is the
-``entry`` pose the runtime passes to ``act``: the measured TCP after stop, settle and flush (runtime.SkillRun).
+  output   (16, 10) absolute next-TCP targets in the same frame + gripper command (> 0.5 = close), 0.06 s per step
+World targets: entry frame T_W = T_W,entry @ T_entry(a) (= pi05_rlbench.from_entry_frame(entry, a)); world frame
+T_W = T(a). The entry frame is the ``entry`` pose the runtime passes to ``act``: the measured TCP after stop, settle
+and flush (runtime.SkillRun); a world-frame policy ignores it for the transform (the handoff still happens there).
+The frame comes from the checkpoint metadata reported by the server (smolvla_io.resolve_checkpoint_frame) and/or the
+deploy config (robotwin.policy.frame); both are checked against each other and one of them is required.
 ``reset(arm)`` (called by the runtime at every handoff) clears the server policy's history (policy.reset()).
 
 The state / action conversions are numpy only (unit-tested offline); the transport is a multiprocessing connection
@@ -27,7 +32,7 @@ import numpy as np
 from ..sim.contracts import Observation
 from .components import ArmPolicy
 from .pi05_skill_client import T_from10, tcp10
-from .smolvla_io import IMAGE_HW, prepare_image  # noqa: F401  (re-exported; the server imports smolvla_io only)
+from .smolvla_io import IMAGE_HW, check_frame, prepare_image  # noqa: F401  (re-exported; the server imports smolvla_io only)
 
 FINGER_MAX_OPENING_M = 0.04          # per finger; closedness = 1 - opening / (2 * this), as the export
 
@@ -35,6 +40,25 @@ FINGER_MAX_OPENING_M = 0.04          # per finger; closedness = 1 - opening / (2
 def entry_state10(T_entry: np.ndarray, T_now: np.ndarray, closedness: float) -> np.ndarray:
     """(10,) state in the entry frame: tcp10(inv(T_entry) @ T_now)."""
     return tcp10(np.linalg.inv(np.asarray(T_entry, np.float64)) @ np.asarray(T_now, np.float64), closedness)
+
+
+def policy_state10(frame: str, T_entry: np.ndarray, T_now: np.ndarray, closedness: float) -> np.ndarray:
+    """(10,) state for a checkpoint trained in ``frame`` ("entry" | "world")."""
+    if frame == "entry":
+        return entry_state10(T_entry, T_now, closedness)
+    if frame == "world":
+        return tcp10(np.asarray(T_now, np.float64), closedness)
+    raise ValueError(f"frame must be entry or world, got {frame!r}")
+
+
+def policy_actions_to_world(frame: str, T_entry: np.ndarray, A: np.ndarray,
+                            threshold: float = 0.5) -> Tuple[np.ndarray, np.ndarray]:
+    """(H, 10) actions in ``frame`` -> world TCP targets (H, 4, 4) and gripper commands (H,) with 1 = open."""
+    if frame == "entry":
+        return actions_to_world(T_entry, A, threshold)
+    if frame == "world":
+        return actions_to_world(np.eye(4), A, threshold)
+    raise ValueError(f"frame must be entry or world, got {frame!r}")
 
 
 def actions_to_world(T_entry: np.ndarray, A: np.ndarray, threshold: float = 0.5) -> Tuple[np.ndarray, np.ndarray]:
@@ -70,11 +94,20 @@ class SmolVLASkillArmPolicy(ArmPolicy):
 
     def __init__(self, transport: Callable[..., Dict[str, Any]], checkpoint_id: str, head_camera: str = "head_camera",
                  wrist_cameras: Optional[Dict[str, str]] = None, finger_max_opening: float = FINGER_MAX_OPENING_M,
-                 gripper_threshold: float = 0.5, timeout_s: float = 120.0, server_info: Optional[Dict] = None):
+                 gripper_threshold: float = 0.5, timeout_s: float = 120.0, server_info: Optional[Dict] = None,
+                 frame: Optional[str] = None):
         self.call, self.checkpoint_id, self.head = transport, checkpoint_id, head_camera
         self.wrist = wrist_cameras or {"left": "left_camera", "right": "right_camera"}
         self.max_width, self.thr, self.timeout = 2.0 * finger_max_opening, float(gripper_threshold), float(timeout_s)
         self.server_info = server_info or {}
+        # declared (config) vs the checkpoint metadata the server resolved; must agree. A server that predates the
+        # frame metadata (no "frame" key in its info) only served entry-frame checkpoints: entry, recorded as such.
+        if frame is None and server_info is not None and "frame" not in self.server_info:
+            self.frame, self.frame_source = "entry", "legacy server without frame metadata (entry-frame only)"
+        else:
+            self.frame = check_frame(frame, self.server_info.get("frame"), f"SmolVLA checkpoint {checkpoint_id}")
+            self.frame_source = "config+server" if frame and self.server_info.get("frame") else \
+                "config" if frame else "server checkpoint metadata"
         self.latency: list = []
         self.log: list = []           # per query: step, arm, closedness now / predicted (diagnostics)
         self.resets: list = []
@@ -94,7 +127,7 @@ class SmolVLASkillArmPolicy(ArmPolicy):
 
     def act(self, obs: Observation, arm: str, instruction: str, entry: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         c = self.closedness(obs, arm)
-        state = entry_state10(entry, obs.arms[arm].T_WE, c)
+        state = policy_state10(self.frame, entry, obs.arms[arm].T_WE, c)
         req = {"cmd": "act", "images": {"wrist": obs.cameras[self.wrist[arm]].rgb, "head": obs.cameras[self.head].rgb},
                "state": state, "task": f"{arm} arm: {instruction}"}
         t0 = time.perf_counter()
@@ -103,16 +136,19 @@ class SmolVLASkillArmPolicy(ArmPolicy):
         A = np.asarray(rep["actions"], np.float64).reshape(-1, 10)
         row = {"step": obs.step, "arm": arm, "closedness_now": round(c, 3),
                "closedness_pred": np.round(A[:, 9], 3).tolist(), "server_latency_s": rep.get("latency_s")}
-        if self._first.pop(arm, False):         # first query after the handoff: state must be the identity pose
-            row["state0_pos_m"] = float(np.linalg.norm(state[:3]))
-            row["state0_rot6d_err"] = float(np.abs(state[3:9] - np.array([1, 0, 0, 1, 0, 0])).max())
+        if self._first.pop(arm, False):         # first query after the handoff: TCP still at the entry pose
+            s_rel = entry_state10(entry, obs.arms[arm].T_WE, c)
+            row["state0_pos_m"] = float(np.linalg.norm(s_rel[:3]))
+            row["state0_rot6d_err"] = float(np.abs(s_rel[3:9] - np.array([1, 0, 0, 1, 0, 0])).max())
         self.log.append(row)
-        return actions_to_world(entry, A, self.thr)
+        return policy_actions_to_world(self.frame, entry, A, self.thr)
 
     def describe(self) -> Dict[str, Any]:
         lat = np.asarray(self.latency, float)
         return {"name": self.name, "checkpoint_id": self.checkpoint_id, "is_vla": True, "head": self.head,
-                "wrist": self.wrist, "gripper_threshold": self.thr, "frame": "measured TCP at the handoff",
+                "wrist": self.wrist, "gripper_threshold": self.thr,
+                "frame": {"entry": "measured TCP at the handoff", "world": "world"}[self.frame],
+                "frame_source": self.frame_source,
                 "server": self.server_info, "queries": int(len(lat)),
                 "mean_latency_s": float(lat.mean()) if len(lat) else None,
                 "p95_latency_s": float(np.percentile(lat, 95)) if len(lat) else None}

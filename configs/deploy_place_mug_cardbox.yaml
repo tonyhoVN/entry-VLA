@@ -140,6 +140,8 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     port: 6030
     authkey: entry-vla-smolvla
     checkpoint: runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000
+    frame: entry              # state / action frame of that checkpoint: entry (relative to the handoff TCP) | world
+                              # (absolute; ..._world_pre10_... run). Checked against the checkpoint metadata.
     gripper_threshold: 0.5    # predicted gripper above this closes (trained on binary targets, 1 = close)
     seed: 0                   # flow-matching noise seed at every handoff (+ trial index)
     timeout_s: 120

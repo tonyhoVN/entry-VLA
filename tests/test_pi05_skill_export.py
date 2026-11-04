@@ -144,3 +144,59 @@ def test_collect_test_split_alias_and_grounded_label(tmp_path):
     assert {s["episode_index"] for s in ex.collect(a)[0]} == {12}
     a.labels = "accepted"
     assert ex.collect(a)[0] == []
+
+
+def test_segment_entry_frame_with_pre_entry_rows_keeps_the_entry_reference():
+    S = _states()
+    w_state, w_act = ex.segment_arrays(S, "right", 0, 4, 0.04, frame="world")
+    state, act = ex.segment_arrays(S, "right", 0, 4, 0.04, frame="entry", entry_k=2)
+    np.testing.assert_allclose(state[2, :9], [0, 0, 0, 1, 0, 0, 1, 0, 0], atol=1e-6)    # identity at the handoff row
+    np.testing.assert_allclose(pi05_rlbench.from_entry_frame(w_state[2], act), w_act, atol=1e-5)
+    np.testing.assert_allclose(act[:2, 9], w_act[:2, 9])                                 # recorded gripper command
+    with pytest.raises(ValueError):
+        ex.segment_arrays(S, "right", 0, 4, 0.04, frame="entry", entry_k=5)
+    with pytest.raises(ValueError):
+        ex.segment_arrays(S, "right", 0, 4, 0.04, frame="base")
+
+
+def test_pre_entry_start_clamps_at_transit_previous_run_and_zero():
+    pick = {"phases": [{"name": "wait", "executor": "none", "start_frame": 0, "end_frame": 23},
+                       {"name": "travel", "executor": "motion_planner", "start_frame": 24, "end_frame": 36},
+                       {"name": "grasp", "executor": "vla", "start_frame": 37, "end_frame": 87}]}
+    place = {"phases": [{"name": "carry", "executor": "motion_planner", "start_frame": 88, "end_frame": 125},
+                        {"name": "place", "executor": "vla", "start_frame": 126, "end_frame": 161}]}
+    runs = ex.arm_vla_runs({"skills": [dict(pick, arm="right"), dict(place, arm="right")]})
+    assert runs == {"right": [(37, 87), (126, 161)]}
+    assert ex.pre_entry_start(37, pick, runs["right"], 10) == (27, 24, "travel")
+    assert ex.pre_entry_start(37, pick, runs["right"], 20) == (24, 24, "travel")       # transit shorter than K
+    assert ex.pre_entry_start(126, place, runs["right"], 10) == (116, 88, "carry")
+    bare = {"phases": [{"executor": "vla", "start_frame": 95, "end_frame": 120}]}      # no phase before the entry
+    assert ex.pre_entry_start(95, bare, runs["right"], 10)[0] == 88                    # previous run end + 1
+    early = {"phases": [{"executor": "vla", "start_frame": 3, "end_frame": 20}]}
+    assert ex.pre_entry_start(3, early, [], 10) == (0, 0, None)
+    assert ex.pre_entry_start(37, pick, runs["right"], 0)[0] == 37                    # K = 0: unchanged
+
+
+def test_collect_records_pre_entry_frames(tmp_path):
+    import argparse
+    import json
+    lib, st = tmp_path / "lib", tmp_path / "states"
+    ep = "episode_0000000"
+    d = lib / "place_mug_cardbox" / ep / "tag"
+    d.mkdir(parents=True)
+    skills = [{"id": "S1", "skill": "pick_up", "arm": "left", "label": "grounded", "coordination": "single",
+               "phases": [{"name": "travel", "executor": "motion_planner", "start_frame": 4, "end_frame": 9},
+                          {"executor": "vla", "start_frame": 10, "end_frame": 30}]},
+              {"id": "S2", "skill": "place", "arm": "left", "label": "grounded", "coordination": "single",
+               "phases": [{"name": "carry", "executor": "motion_planner", "start_frame": 31, "end_frame": 59},
+                          {"executor": "vla", "start_frame": 60, "end_frame": 70}]}]
+    (d / "skill_library.json").write_text(json.dumps({"skills": skills}))
+    (st / "place_mug_cardbox" / ep).mkdir(parents=True)
+    (st / "place_mug_cardbox" / ep / "states.npz").write_bytes(b"")
+    a = argparse.Namespace(val_eps="14", test_eps="", skill_alias="", labels="grounded", coordination="single",
+                           libraries=str(lib), states=str(st), tag="tag", tasks="", split="train", pre_entry_frames=10)
+    segs, _ = ex.collect(a)
+    assert [(s["start_frame"], s["entry_frame"], s["pre_entry_frames"], s["pre_entry_phase"]) for s in segs] == \
+        [(4, 10, 6, "travel"), (50, 60, 10, "carry")]
+    a.pre_entry_frames = 0
+    assert [(s["start_frame"], s["pre_entry_frames"]) for s in ex.collect(a)[0]] == [(10, 0), (60, 0)]

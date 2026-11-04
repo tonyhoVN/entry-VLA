@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fine-tune SmolVLA (lerobot 0.6.1, lerobot/smolvla_base) on a single-arm RoboTwin skill-phase dataset.
 
-Data: the train split written by scripts/pi05/export_pi05_skill_lerobot.py (10D entry-frame TCP state, 10D derived
-next-TCP actions, skill wrist + head RGB, "<arm> arm: <instruction>" prompts); contract in
+Data: the train split written by scripts/pi05/export_pi05_skill_lerobot.py (10D TCP state in the export's frame,
+entry or world, read from the export index; 10D derived next-TCP actions, skill wrist + head RGB, "<arm> arm: <instruction>" prompts); contract in
 src/entry_vla/policies/smolvla_skill.py. The parquet is read directly (no lerobot dataset conversion).
 Action chunk = actions[k:k+H] of the same segment, past-the-end steps padded and masked out of the loss.
 Normalisation: mean/std of state and actions over the TRAIN split only, applied by the SmolVLA pre-processor;
 the pre/post-processors are saved with each checkpoint, so deployment loads the same statistics.
+The frame (and pre-entry setting) of the export is recorded in train_config.json and in each checkpoint's
+entry_vla_contract.json; the policy server / deploy client pick the matching state and action transform from it.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py \\
       --config configs/train/smolvla_place_mug_cardbox.yaml --dry-run      # config + data check, no weights / GPU
@@ -24,7 +26,9 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.policies.smolvla_skill import ACTION_DIM, STATE_DIM, fit_stats, load_split, make_torch_dataset  # noqa: E402
+from entry_vla.deploy.smolvla_io import CONTRACT_FILE  # noqa: E402
+from entry_vla.policies.smolvla_skill import (ACTION_DIM, STATE_DIM, fit_stats, load_split, make_torch_dataset,  # noqa: E402
+                                              pre_entry_mask, split_frame)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 MAX_STEPS = 50_000
@@ -87,6 +91,14 @@ def stats_dict(train):
     return {"observation.state": fit_stats(train["state"]), "action": fit_stats(train["actions"])}
 
 
+def data_contract(tr):
+    """Frame and pre-entry facts of the train export (raises when the index has no frame)."""
+    m = tr.get("meta", {})
+    return {"frame": split_frame(tr), "pre_entry_frames": int(m.get("pre_entry_frames", 0)),
+            "pre_entry_rows": int(pre_entry_mask(tr).sum()), "arm_prompt": m.get("arm_prompt"),
+            "cameras_exported": m.get("cameras"), "image_hw_exported": m.get("image_hw")}
+
+
 def build_policy(a, stats, image_hw):
     import torch
     from lerobot.configs import FeatureType, PolicyFeature, PreTrainedConfig
@@ -120,13 +132,22 @@ def main(argv=None):
     report = {"config": vars(a), "problems": problems, "effective_batch": a.batch_size * a.grad_accum}
     if not problems:
         tr = load_split(a.train_root, decode_images=False)
+        try:
+            report["data_contract"] = data_contract(tr)
+        except ValueError as e:
+            problems.append(f"train export: {e}")
+        if tr["meta"].get("arm_prompt") is False:
+            problems.append("train export has no arm prefix in the prompt; left / right need it")
         report["train"] = {"frames": len(tr["state"]), "segments": len(set(tr["episode_index"].tolist())),
                            "arms": {arm: sum(s["arm"] == arm for s in tr["segments"]) for arm in ("left", "right")},
                            "source_episodes": sorted({s["episode_index"] for s in tr["segments"]})}
         if a.val_root:
             va = load_split(a.val_root, decode_images=False)
             overlap = set(report["train"]["source_episodes"]) & {s["episode_index"] for s in va["segments"]}
-            report["val"] = {"frames": len(va["state"]), "overlap_with_train": sorted(overlap)}
+            report["val"] = {"frames": len(va["state"]), "overlap_with_train": sorted(overlap),
+                             "frame": va["meta"].get("frame"), "pre_entry_rows": int(pre_entry_mask(va).sum())}
+            if "data_contract" in report and va["meta"].get("frame") != report["data_contract"]["frame"]:
+                problems.append(f"val frame {va['meta'].get('frame')!r} != train frame {report['data_contract']['frame']!r}")
             if overlap:
                 problems.append(f"train and val share RoboTwin episodes {sorted(overlap)}")
         st = stats_dict(tr)
@@ -143,12 +164,18 @@ def main(argv=None):
     np.random.seed(a.seed)
     os.makedirs(a.run_dir, exist_ok=True)
     train = load_split(a.train_root)
+    contract = {**data_contract(train), "train_root": a.train_root, "horizon": a.horizon, "cameras": a.cameras,
+                "state": "measured TCP [xyz, rot6d (R[:, :2] row-major), closedness] in `frame`",
+                "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close)",
+                "prompt": "<left|right> arm: <instruction>"}
     image_hw = train["images"][a.cameras[0]].shape[1:3]
     stats = stats_dict(train)
     with open(os.path.join(a.run_dir, "train_stats.json"), "w") as fh:
         json.dump({k: {s: v.tolist() for s, v in d.items()} for k, d in stats.items()}, fh, indent=1)
     with open(os.path.join(a.run_dir, "train_config.json"), "w") as fh:
-        json.dump({**vars(a), "image_hw": list(image_hw), "train_frames": len(train["state"])}, fh, indent=1)
+        json.dump({**vars(a), "image_hw": list(image_hw), "train_frames": len(train["state"]),
+                   "frame": contract["frame"], "pre_entry_frames": contract["pre_entry_frames"],
+                   "pre_entry_rows": contract["pre_entry_rows"]}, fh, indent=1)
     policy, pre, post, cfg = build_policy(a, stats, image_hw)
     ds, _, _ = make_torch_dataset(train, a.horizon, a.cameras)
     g = torch.Generator().manual_seed(a.seed)
@@ -203,6 +230,8 @@ def main(argv=None):
             policy.config.device = a.device
             pre.save_pretrained(out)
             post.save_pretrained(out)
+            with open(os.path.join(out, CONTRACT_FILE), "w") as fh:
+                json.dump({**contract, "step": step}, fh, indent=1)
             print(f"saved {out}", flush=True)
     log.close()
     print(json.dumps({"done": step, "run_dir": a.run_dir, "minutes": round((time.time() - t0) / 60, 1)}))

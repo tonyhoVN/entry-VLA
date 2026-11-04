@@ -2,10 +2,13 @@
 
 Data contract (one LeRobot episode = one VLA phase of one skill, one arm):
   wrist, head   RGB uint8 (H, W, 3): the skill arm's wrist camera and the egocentric head camera
-  state  (10,)  measured TCP [xyz (m), rot6d, gripper closedness 0..1] in the segment's entry-TCP frame
+  state  (10,)  measured TCP [xyz (m), rot6d, gripper closedness 0..1] in the export's frame: the segment's
+                entry-TCP frame (--frame entry) or the world frame (--frame world); "frame" in <root>_segments.json
   actions (10,) derived target: measured TCP at k+1 in the same frame + commanded gripper (1 = close)
   task          "<arm> arm: <vla_instruction>"
 rot6d = the first two columns of R, row-major: [R00, R01, R10, R11, R20, R21] (pi05_rlbench.rot6d_xvla).
+Optional pre-entry rows (export --pre-entry-frames): the first pre_entry_frames rows of a segment precede the
+handoff (transit); pre_entry_mask() marks them so metrics can drop them.
 Actions are absolute targets in a fixed per-segment frame, so an H-step chunk is a plain stack of
 actions[k:k+H]; steps past the segment end repeat the last action and are marked as padding.
 
@@ -101,8 +104,31 @@ def load_split(root: str, segments_json: str | None = None, decode_images: bool 
                 out["images"][cam] = np.stack([np.asarray(Image.open(io.BytesIO(c["bytes"])).convert("RGB"))
                                                for c in df[cam]])
     seg = segments_json or f"{root.rstrip('/')}_segments.json"
-    out["segments"] = json.load(open(seg))["segments"] if os.path.exists(seg) else []
+    meta = json.load(open(seg)) if os.path.exists(seg) else {}
+    out["segments"] = meta.get("segments", [])
+    out["meta"] = {k: v for k, v in meta.items() if k != "segments"}
     return out
+
+
+def split_frame(split: Dict[str, Any]) -> str:
+    """'entry' | 'world' from the export index; raises when the index does not say (never guessed)."""
+    f = split.get("meta", {}).get("frame")
+    if f not in ("entry", "world"):
+        raise ValueError(f"export index has no valid 'frame' (got {f!r}); re-export or pass it explicitly")
+    return f
+
+
+def pre_entry_mask(split: Dict[str, Any]) -> np.ndarray:
+    """(N,) bool: rows before their segment's entry frame (frame_index < pre_entry_frames). Exports without the
+    pre-entry option have no such rows. Raises when a LeRobot episode has no index record."""
+    pre = {int(s["lerobot_episode"]): int(s.get("pre_entry_frames", 0)) for s in split.get("segments", [])}
+    ep = np.asarray(split["episode_index"])
+    missing = sorted(set(ep.tolist()) - set(pre))
+    if missing:
+        if any(pre.values()):
+            raise ValueError(f"LeRobot episodes {missing[:5]} missing from the segment index")
+        return np.zeros(len(ep), bool)
+    return np.asarray(split["frame_index"]) < np.array([pre[int(e)] for e in ep])
 
 
 def make_torch_dataset(split: Dict[str, Any], horizon: int, cameras: Sequence[str]):

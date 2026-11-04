@@ -3,8 +3,10 @@
 
 For every frame k (or every --stride-th) of the val / test split: predict the H-step chunk from the frame's images,
 state and prompt, and compare it with the stored derived targets actions[k:k+H] of the same segment (steps past the
-segment end excluded). Errors in the entry-TCP frame: position L2 (m), rotation geodesic angle (deg), gripper
-command accuracy (threshold 0.5). Baseline: hold the current pose (state repeated, gripper = closedness > 0.5).
+segment end excluded). Errors in the export's frame (entry or world; the split's frame must match the checkpoint's):
+position L2 (m), rotation geodesic angle (deg), gripper command accuracy (threshold 0.5). Both are rigid-transform
+invariant, so entry-frame and world-frame checkpoints compare directly. Splits exported with --pre-entry-frames are
+reported over all frames ("all") and over the frames from the entry on ("from_entry", the old protocol). Baseline: hold the current pose (state repeated, gripper = closedness > 0.5).
 Flow-matching noise is seeded, so a rerun gives the same numbers.
 
   ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/eval_smolvla_skill_offline.py \\
@@ -21,7 +23,9 @@ import numpy as np
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
-from entry_vla.policies.smolvla_skill import chunk_errors, chunk_indices, load_split, summarize_by  # noqa: E402
+from entry_vla.deploy.smolvla_io import check_frame, resolve_checkpoint_frame  # noqa: E402
+from entry_vla.policies.smolvla_skill import (chunk_errors, chunk_indices, load_split, pre_entry_mask,  # noqa: E402
+                                              split_frame, summarize_by)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
 
@@ -50,9 +54,15 @@ def main(argv=None):
     cfg_path = os.path.join(a.checkpoint, "..", "train_config.json")
     tc = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {}
     H, cams = tc.get("horizon"), tc.get("cameras")
+    ck_frame, ck_src = resolve_checkpoint_frame(a.checkpoint, REPO)
+    metas = {k: load_split(v, decode_images=False) for k, v in splits.items()}
+    for k, d in metas.items():
+        check_frame(split_frame(d), ck_frame, f"split {k} vs checkpoint")
     if a.dry_run:
         print(json.dumps({"checkpoint": a.checkpoint, "train_config_found": bool(tc), "horizon": H, "cameras": cams,
-                          "splits": {k: len(load_split(v, decode_images=False)["state"]) for k, v in splits.items()}}))
+                          "frame": ck_frame, "frame_source": ck_src,
+                          "splits": {k: {"frames": len(d["state"]), "pre_entry_rows": int(pre_entry_mask(d).sum())}
+                                     for k, d in metas.items()}}))
         return 0
     import torch
     from lerobot.policies import make_pre_post_processors
@@ -65,7 +75,8 @@ def main(argv=None):
     H, cams = policy.config.chunk_size, [k.split(".")[-1] for k in policy.config.image_features]
     ov = {"device_processor": {"device": a.device}}
     pre, post = make_pre_post_processors(policy.config, pretrained_path=a.checkpoint, preprocessor_overrides=ov)
-    report = {"checkpoint": a.checkpoint, "horizon": H, "cameras": cams, "stride": a.stride, "seed": a.seed}
+    report = {"checkpoint": a.checkpoint, "horizon": H, "cameras": cams, "stride": a.stride, "seed": a.seed,
+              "frame": ck_frame, "frame_source": ck_src}
     for name, root in splits.items():
         d = load_split(root)
         idx, pad = chunk_indices(d["episode_index"], H)
@@ -87,10 +98,23 @@ def main(argv=None):
         P = np.concatenate(preds)
         seg_of = {int(s["lerobot_episode"]): s for s in d["segments"]}
         recs = [seg_of.get(int(d["episode_index"][i]), {}) for i in rows]
-        report[name] = {"model": chunk_errors(P, gt, pad), "hold_pose_baseline": chunk_errors(hold_baseline(d["state"][rows], H), gt, pad),
-                        "per_skill": summarize_by(recs, P, gt, pad, "skill"), "per_arm": summarize_by(recs, P, gt, pad, "arm"),
-                        "frames": int(len(rows)), "segments": int(len(set(d["episode_index"].tolist())))}
-        print(name, json.dumps(report[name]["model"]), flush=True)
+        hold = hold_baseline(d["state"][rows], H)
+        post_entry = ~pre_entry_mask(d)[rows]
+        rep = {"frames": int(len(rows)), "segments": int(len(set(d["episode_index"].tolist()))),
+               "pre_entry_frames": int((~post_entry).sum())}
+        for sub, m in (("all", np.ones(len(rows), bool)), ("from_entry", post_entry)):
+            if not m.any():
+                continue
+            r_m = [r for r, k in zip(recs, m) if k]
+            rep[sub] = {"model": chunk_errors(P[m], gt[m], pad[m]),
+                        "hold_pose_baseline": chunk_errors(hold[m], gt[m], pad[m]),
+                        "per_skill": summarize_by(r_m, P[m], gt[m], pad[m], "skill"),
+                        "per_arm": summarize_by(r_m, P[m], gt[m], pad[m], "arm"), "frames": int(m.sum())}
+        # top-level keys of the earlier report format = the from-entry protocol
+        rep.update({k: rep["from_entry"][k] for k in ("model", "hold_pose_baseline", "per_skill", "per_arm")})
+        report[name] = rep
+        print(name, "all", json.dumps(rep["all"]["model"]), flush=True)
+        print(name, "from_entry", json.dumps(rep["from_entry"]["model"]), flush=True)
     out = a.out or os.path.join(a.checkpoint, "offline_eval.json")
     with open(out, "w") as fh:
         json.dump(report, fh, indent=1)
