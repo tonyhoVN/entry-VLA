@@ -327,3 +327,55 @@ def test_make_grounder_dispatch():
     assert type(g).__name__ == "ServerGrounder" and g.box_scale == "pixel"
     with pytest.raises(ValueError, match="unknown detector"):
         rte.make_grounder({"kind": "yolo"}, "cpu")
+
+
+# ----------------------------------------------------------------- F2G-Pose shape feature (pure-torch ops, model option)
+def test_f2g_torch_ops_match_reference():
+    torch = pytest.importorskip("torch")
+    from entry_vla.models import f2g_embed as fe
+    g = torch.Generator().manual_seed(0)
+    x = torch.rand(2, 200, 3, generator=g) - 0.5
+    x[:, 5] = 0.01                                       # squared norm 3e-4 <= 1e-3: never selected by the CUDA FPS
+    idx = fe.furthest_point_sample(x, 16)
+    assert idx.dtype == torch.int32 and idx.shape == (2, 16) and (idx[:, 0] == 0).all()
+    assert not (idx[:, 1:] == 5).any()
+    for b in range(2):                                    # reference: plain-python farthest point sampling
+        pts, sel, d = x[b].numpy(), [0], np.full(200, 1e10)
+        skip = (pts ** 2).sum(1) <= fe.FPS_MAG_EPS
+        for _ in range(15):
+            d = np.minimum(d, ((pts - pts[sel[-1]]) ** 2).sum(1))
+            sel.append(int(np.where(skip, -1, d).argmax()))
+        assert idx[b].tolist() == sel
+    f = torch.rand(2, 4, 200, generator=g)
+    assert torch.equal(fe.gather_operation(f, idx), f[torch.arange(2)[:, None], :, idx.long()].permute(0, 2, 1))
+    q = torch.rand(2, 7, 3, generator=g)
+    dist, nn_idx = fe.three_nn(q, x)
+    full = torch.cdist(q, x)
+    assert torch.allclose(dist, full.topk(3, largest=False).values, atol=1e-5) and nn_idx.dtype == torch.int32
+    w = torch.rand(2, 7, 3, generator=g)
+    out = fe.three_interpolate(f, nn_idx, w)
+    ref = sum(w[:, None, :, k] * torch.gather(f, 2, nn_idx[:, None, :, k].long().expand(-1, 4, -1)) for k in range(3))
+    assert out.shape == (2, 4, 7) and torch.allclose(out, ref, atol=1e-6)
+    assert fe.install_pointnet2_shim(force=True) == "torch"
+    from pointnet2_ops import pointnet2_utils
+    assert pointnet2_utils.furthest_point_sample is fe.furthest_point_sample
+
+
+def test_entry_diffusion_point_encoder_options():
+    torch = pytest.importorskip("torch")
+    from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
+    B = 2
+    batch = {"obj_points": torch.rand(B, 64, 6), "centroid": torch.rand(B, 3), "text_feat": torch.rand(B, 16),
+             "crop_feat": torch.rand(B, 2, 16), "crop_mask": torch.ones(B, 2, dtype=torch.bool),
+             "geo_feat": torch.rand(B, 32), "tgt_pos_C": torch.rand(B, 3), "tgt_rot": torch.eye(3).expand(B, 3, 3)}
+    n_par = {}
+    for pe in ("pointnet", "f2g", "both"):
+        m = EntryDiffusion(EntryDiffusionConfig(vlm_dim=16, geo_dim=32, point_encoder=pe))
+        assert torch.isfinite(m.loss(batch))
+        P, R = m.sample(batch, n_samples=3, ddim_steps=2)
+        assert P.shape == (B, 3, 3) and R.shape == (B, 3, 3, 3)
+        n_par[pe] = sum(p.numel() for p in m.parameters())
+    assert not hasattr(EntryDiffusion(EntryDiffusionConfig(vlm_dim=16, point_encoder="f2g")).cond, "points")
+    assert n_par["both"] > n_par["pointnet"] and n_par["both"] > n_par["f2g"]
+    with pytest.raises(ValueError, match="point_encoder"):
+        EntryDiffusion(EntryDiffusionConfig(point_encoder="dgcnn"))

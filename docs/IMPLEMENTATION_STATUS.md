@@ -1007,6 +1007,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   (test medoid 5.3 vs 5.0 cm), Qwen3.8 1.8 s vs 2.0 s per call, more wrong wrist detections (all rejected). Table in
   `docs/ENTRY_POSE_DIFFUSION.md` §9. predict reads the detector and feature model from the checkpoint's cache index, so
   stage 5 can use either checkpoint (`--device` sets the GPU).
+- **F2G-Pose shape feature (2026-11-04, user-requested):** `models/f2g_embed.py` wraps the frozen F2G-Pose model
+  (arXiv 2610.31623; code Apache-2.0, weights HF J3rr1/F2G-Pose + RADIO v2.5-L, SHA-256 checked, on the server in
+  git-ignored `ext/F2G-Pose`, `ext/RADIO` @ fbd19ec). Pure-torch PointNet++ ops replace the CUDA extension (same FPS
+  rule; unit-tested against a reference). `EntryDiffusionConfig.point_encoder` = pointnet | f2g | both; the trainer and
+  predict support it, and old checkpoints load unchanged. Cache copy `data/entry_train/robotwin_place_mug_cardbox_s2gt_f2g`
+  (head view, 40/40 embedded, 0.14 s each), deployable run `runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_f2g`,
+  seeds in `runs/entry_diffusion/f2g_compare/`. Result over 3 seeds: no gain (test medoid 5.7 vs 5.4 cm, rotation
+  0.49 vs 0.44 rad; val 7.4 vs 7.6 cm). Table in `docs/ENTRY_POSE_DIFFUSION.md` §9. `timm` 1.0.22 and `einops` 0.8.1
+  were pip-installed (--no-deps) into the server `entrytrain` env. The Qwen3.8 server was stopped at 12:50 (idle) to
+  free GPU 1; restart: `GPU=1 GPU_MEM_UTIL=0.75 bash scripts/phase_split/serve_vlm.sh serve qwen38_27b`.
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.

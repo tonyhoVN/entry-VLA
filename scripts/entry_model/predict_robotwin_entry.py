@@ -70,7 +70,10 @@ def main():
         cams = {k: resolve_cameras(det[k], a.arm, views) for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
         print(json.dumps({"dry_run": True, "ckpt_step": ck["step"], "cache": targs["cache"], "cameras": cams,
                           "detector": {k: det.get(k) for k in ("kind", "name", "vlm", "server")},
-                          "feature_model": index["vlm"]["model_id"], "text": model_text(row, index["text_template"])}))
+                          "feature_model": index["vlm"]["model_id"], "text": model_text(row, index["text_template"]),
+                          "point_encoder": ck["config"].get("point_encoder", "pointnet"),
+                          "geo": {k: index.get("geo", {}).get(k) for k in ("camera", "checkpoint_path", "radio_checkpoint_path")}
+                          if index.get("geo") else None}))
         return
     from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
     from entry_vla.models.vlm_features import VLMFeatures
@@ -104,6 +107,18 @@ def main():
     T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x)[None], dtype=dt, device=dev)  # noqa: E731
     batch = {"obj_points": T(pts), "centroid": T(s["centroid"]), "text_feat": T(text), "crop_feat": T(crop_feat),
              "crop_mask": T(mask, torch.bool)}
+    geo_info = None
+    if ck["config"].get("point_encoder", "pointnet") != "pointnet":      # frozen F2G-Pose shape feature
+        from entry_vla.models.f2g_embed import embedder_from_index
+        geo = index["geo"]
+        d = json.loads(str(s["detections"])).get(geo["camera"])
+        if not isinstance(d, dict) or d.get("rejected"):
+            raise SystemExit(f"no usable {geo['camera']} detection of {a.object!r} for the F2G feature")
+        v = views[geo["camera"]]
+        gmask = np.asarray(segmenter.segment(v.rgb, np.asarray(d["bbox_xyxy"])), bool) & v.valid
+        g = embedder_from_index(geo, a.device).embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
+        batch["geo_feat"] = T((g["feature"] - fn["mu_g"]) / fn["sd_g"])
+        geo_info = {"camera": geo["camera"], "mask_px": int(gmask.sum()), "f2g_size_m": g["size_m"].round(4).tolist()}
     g = torch.Generator(device=dev).manual_seed(a.seed)
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=targs.get("precision") == "bf16"):
         P, R = model.sample(batch, a.samples, a.ddim_steps or targs["ddim_steps"], targs["guidance"], g)
@@ -116,6 +131,7 @@ def main():
            "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
            "candidates": ranked_candidates(P, R, s["centroid"], a.top), "quaternion_order": "xyzw",
            "detector": det.get("name"), "feature_model": feat_id,
+           "point_encoder": ck["config"].get("point_encoder", "pointnet"), "geo": geo_info,
            "note": "frame-0 detector+SAM2.1 object cloud (views merged, cross-view check, RGB-D) + diffusion; "
                    "no gripper head",
            "elapsed_s": round(time.time() - t0, 1),

@@ -373,3 +373,25 @@ wrong wrist detections (the check rejects them), including 5 box views, where 4B
 moves because it matches demos by the detected object centroid. Qwen3.8 is slightly faster per call and less
 variable, but it needs the 27B server. A rerun of the 4B detection reproduced its training cache exactly.
 
+**Shape feature comparison: PointNet++ vs the pretrained F2G-Pose embedding (2026-11-04).** F2G-Pose (Zhang et al.,
+arXiv 2610.31623) predicts an object's pose, size and completed shape from one RGB-D view. It lifts frozen RADIO
+v2.5-L image features onto the partial cloud and pools them into a 1024-d global feature, which feeds its heads. We
+take that feature, frozen, before every head, in the hope that it encodes the unseen part of the object. F2G sees one
+view, the head camera, with the cached detection box and its SAM mask. The PointNet++ variant sees the merged
+three-camera cloud. Everything else is identical (cache, split, VLM features, training settings). Three seeds each;
+mean ± std over seeds; K = 16; position m / rotation rad.
+
+| Shape condition | Val medoid | Val min-over-K | Test medoid | Test min-over-K | Spread at best (val / test) |
+|---|---|---|---|---|---|
+| PointNet++ (merged cloud) | 0.076 ± 0.002 / 0.40 ± 0.06 | 0.064 / 0.26 | 0.054 ± 0.006 / 0.44 ± 0.05 | 0.044 / 0.27 | 0.021 / 0.026 m |
+| F2G-Pose feature (head view) | 0.074 ± 0.002 / 0.41 ± 0.02 | 0.064 / 0.28 | 0.057 ± 0.004 / 0.49 ± 0.05 | 0.052 / 0.31 | 0.018 / 0.018 m |
+| Both, concatenated | 0.079 ± 0.002 / 0.37 ± 0.04 | 0.064 / 0.28 | 0.055 ± 0.002 / 0.46 ± 0.02 | 0.048 / 0.28 | 0.019 / 0.023 m |
+| Nearest demo / mean entry | 0.097 / 0.68, 0.068 / 0.56 | | 0.075 / 0.55, 0.059 / 0.52 | | |
+
+The F2G feature does not improve the entry pose: the differences are within the seed spread, and test rotation is
+slightly worse. F2G does recognise the objects: its predicted mug sizes are 0.07-0.12 m wide and 0.11-0.16 m tall.
+It overestimates the box's long side (0.37-0.44 m vs about 0.30 m). The likely reason for no gain: the error is
+dominated by the place entry (val place 10-13 cm for every variant), and with 28 training samples the model cannot
+learn much from a richer shape code when the mug and box shapes barely change between episodes. Samples collapse
+somewhat sooner with F2G (the seed-0 checkpoint was selected at step 3000, val spread 0.9 cm).
+

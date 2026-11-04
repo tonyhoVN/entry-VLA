@@ -3,6 +3,7 @@
 Pose x = [p_C / pos_scale (3), rot6d (6)] with p_C = p_W - c (object-centroid canonical frame, axes
 parallel to world) and R_C = R_W. Condition
     c = Fuse(E_PointNet++(P_C), E_vision(I_crop), E_text(l))
+(point_encoder='f2g': the frozen F2G-Pose shape feature replaces E_PointNet++; 'both' concatenates them)
 where E_vision / E_text are frozen VLM features (precomputed, scripts/entry_model/embed_vlm_features.py), projected
 and, for the per-camera crop tokens, attention-pooled with a validity mask. The noise predictor
 eps_theta(x_n, n, c) is an MLP with FiLM residual blocks. Training: DDPM epsilon objective with a cosine
@@ -37,6 +38,8 @@ class EntryDiffusionConfig:
     use_centroid: bool = True
     use_vision: bool = True
     use_text: bool = True
+    point_encoder: str = "pointnet"   # pointnet: PointNet++ on P_C | f2g: frozen F2G-Pose feature | both: concatenated
+    geo_dim: int = 1024               # F2G-Pose global feature size (models/f2g_embed.py)
     cond_dropout: float = 0.1    # classifier-free guidance training
     dropout: float = 0.0
 
@@ -86,20 +89,30 @@ class ConditionEncoder(nn.Module):
     def __init__(self, cfg: EntryDiffusionConfig):
         super().__init__()
         self.cfg = cfg
-        self.points = PointNet2Encoder(in_feat=3, out_dim=cfg.point_dim)
+        if cfg.point_encoder not in ("pointnet", "f2g", "both"):
+            raise ValueError(f"point_encoder must be pointnet|f2g|both, got {cfg.point_encoder!r}")
+        if cfg.point_encoder in ("pointnet", "both"):
+            self.points = PointNet2Encoder(in_feat=3, out_dim=cfg.point_dim)
+        if cfg.point_encoder in ("f2g", "both"):     # precomputed, standardised; a projection is the only new layer
+            self.geo = nn.Sequential(nn.LayerNorm(cfg.geo_dim), nn.Linear(cfg.geo_dim, cfg.point_dim), nn.SiLU(),
+                                     nn.Linear(cfg.point_dim, cfg.point_dim))
         d = cfg.cond_dim
         self.text = nn.Sequential(nn.LayerNorm(cfg.vlm_dim), nn.Linear(cfg.vlm_dim, d))
         self.vision = nn.Sequential(nn.LayerNorm(cfg.vlm_dim), nn.Linear(cfg.vlm_dim, d))
         self.cam_query = nn.Parameter(torch.randn(d) / math.sqrt(d))
         self.centroid = nn.Linear(3, d)
-        n_in = cfg.point_dim + 3 * d
+        n_in = cfg.point_dim * (2 if cfg.point_encoder == "both" else 1) + 3 * d
         self.fuse = nn.Sequential(nn.Linear(n_in, d), nn.SiLU(), nn.Linear(d, d))
         self.null = nn.Parameter(torch.zeros(d))         # unconditional embedding (CFG)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
         cfg = self.cfg
         B = batch["obj_points"].shape[0]
-        z = [self.points(batch["obj_points"])]
+        z = []
+        if cfg.point_encoder in ("pointnet", "both"):
+            z.append(self.points(batch["obj_points"]))
+        if cfg.point_encoder in ("f2g", "both"):
+            z.append(self.geo(batch["geo_feat"].float()))
         d = cfg.cond_dim
         t = self.text(batch["text_feat"].float()) if cfg.use_text else batch["obj_points"].new_zeros(B, d)
         if cfg.use_vision:

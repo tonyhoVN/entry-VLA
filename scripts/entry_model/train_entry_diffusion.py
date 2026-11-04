@@ -40,11 +40,12 @@ def canonicalize(R, ref):
     return out
 
 
-def load(cache, index, max_views):
+def load(cache, index, max_views, geo=False):
     out = {}
     for split in ("train", "val", "test"):
         eps = [e for e in index["episodes"] if e["split"] == split]
-        rows = {k: [] for k in ("obj_points", "centroid", "text_feat", "crop_feat", "crop_mask", "tgt_pos_C", "tgt_rot", "task")}
+        rows = {k: [] for k in ("obj_points", "centroid", "text_feat", "crop_feat", "crop_mask", "tgt_pos_C", "tgt_rot", "task")
+                + (("geo_feat",) if geo else ())}
         for e in eps:
             z = np.load(os.path.join(cache, e["file"]))
             if "text_feat" not in z:
@@ -60,6 +61,10 @@ def load(cache, index, max_views):
             rows["tgt_pos_C"].append(z["tgt_pos_C"])
             rows["tgt_rot"].append(z["tgt_rot"])
             rows["task"].append(e.get("group", e["task"]))
+            if geo:
+                if "geo_feat" not in z:
+                    raise SystemExit(f"{e['file']} has no F2G feature: run scripts/entry_model/embed_f2g_features.py")
+                rows["geo_feat"].append(z["geo_feat"].astype(np.float32))
         out[split] = {k: np.stack(v) if k != "task" else np.array(v) for k, v in rows.items()} if eps else None
     return out
 
@@ -84,6 +89,9 @@ def main():
     ap.add_argument("--no-vision", action="store_true")
     ap.add_argument("--no-text", action="store_true")
     ap.add_argument("--no-centroid", action="store_true")
+    ap.add_argument("--point-encoder", default="pointnet", choices=["pointnet", "f2g", "both"],
+                    help="object-shape condition: PointNet++ on the merged cloud, the frozen F2G-Pose feature "
+                         "(cache key geo_feat, scripts/entry_model/embed_f2g_features.py), or both")
     ap.add_argument("--precision", default="bf16", choices=["fp32", "bf16"])
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--eval-every", type=int, default=1000)
@@ -108,6 +116,11 @@ def main():
                       "detector": index.get("detector"), "split_rule": index.get("split_rule")}))
     if not counts.get("train") or not counts.get("val"):
         raise SystemExit("the cache needs train and val samples")
+    if a.point_encoder != "pointnet" and "geo" not in index:
+        msg = f"{a.cache} has no F2G features (index 'geo'): run scripts/entry_model/embed_f2g_features.py"
+        if not a.dry_run:
+            raise SystemExit(msg)
+        print(json.dumps({"warning": msg}))
     if a.dry_run:
         print(json.dumps({"dry_run": True, "args": vars(a)}))
         return
@@ -116,7 +129,8 @@ def main():
 
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
-    data = load(a.cache, index, a.max_views)
+    use_geo = a.point_encoder in ("f2g", "both")
+    data = load(a.cache, index, a.max_views, geo=use_geo)
     tr = data["train"]
     R_ref = so3_project(tr["tgt_rot"].sum(0))
     for _ in range(3):
@@ -124,15 +138,22 @@ def main():
     mu_t, sd_t = tr["text_feat"].mean(0), tr["text_feat"].std(0) + 1e-3
     vm = tr["crop_feat"][tr["crop_mask"]]
     mu_v, sd_v = vm.mean(0), vm.std(0) + 1e-3
+    feat_norm = {"mu_t": mu_t, "sd_t": sd_t, "mu_v": mu_v, "sd_v": sd_v}
+    if use_geo:
+        feat_norm |= {"mu_g": tr["geo_feat"].mean(0), "sd_g": tr["geo_feat"].std(0) + 1e-3}
     for d in data.values():
         if d is None:
             continue
         d["tgt_rot_c"] = canonicalize(d["tgt_rot"], R_ref).astype(np.float32)
         d["text_feat"] = ((d["text_feat"] - mu_t) / sd_t).astype(np.float32)
         d["crop_feat"] = np.where(d["crop_mask"][..., None], (d["crop_feat"] - mu_v) / sd_v, 0).astype(np.float32)
+        if use_geo:
+            d["geo_feat"] = ((d["geo_feat"] - feat_norm["mu_g"]) / feat_norm["sd_g"]).astype(np.float32)
     dev = torch.device(a.device if torch.cuda.is_available() else "cpu")
     cfg = EntryDiffusionConfig(vlm_dim=tr["text_feat"].shape[1], n_steps=a.diffusion_steps, cond_dropout=a.cond_dropout,
-                               use_vision=not a.no_vision, use_text=not a.no_text, use_centroid=not a.no_centroid)
+                               use_vision=not a.no_vision, use_text=not a.no_text, use_centroid=not a.no_centroid,
+                               point_encoder=a.point_encoder,
+                               geo_dim=int(tr["geo_feat"].shape[1]) if use_geo else EntryDiffusionConfig.geo_dim)
     model = EntryDiffusion(cfg).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.steps)
@@ -151,9 +172,12 @@ def main():
             keep_one = mask & ~drop
             mask = np.where(keep_one.any(1, keepdims=True), keep_one, mask)   # never drop every view
         T = lambda x: torch.as_tensor(np.ascontiguousarray(x), device=dev)  # noqa: E731
-        return {"obj_points": T(pts), "centroid": T(d["centroid"][idx]), "text_feat": T(d["text_feat"][idx]),
-                "crop_feat": T(d["crop_feat"][idx]), "crop_mask": T(mask),
-                "tgt_pos_C": T(d["tgt_pos_C"][idx]), "tgt_rot": T(d["tgt_rot_c"][idx])}
+        b = {"obj_points": T(pts), "centroid": T(d["centroid"][idx]), "text_feat": T(d["text_feat"][idx]),
+             "crop_feat": T(d["crop_feat"][idx]), "crop_mask": T(mask),
+             "tgt_pos_C": T(d["tgt_pos_C"][idx]), "tgt_rot": T(d["tgt_rot_c"][idx])}
+        if use_geo:
+            b["geo_feat"] = T(d["geo_feat"][idx])
+        return b
 
     def evaluate(d, seed=123):
         model.eval()
@@ -194,7 +218,7 @@ def main():
             if best is None or score < best[0]:     # save on improvement (was saved on non-improvement before)
                 best, stale = (score, step), 0
                 torch.save({"model": model.state_dict(), "config": vars(cfg), "args": vars(a), "step": step,
-                            "R_ref": R_ref, "feat_norm": {"mu_t": mu_t, "sd_t": sd_t, "mu_v": mu_v, "sd_v": sd_v}},
+                            "R_ref": R_ref, "feat_norm": feat_norm},
                            os.path.join(a.out, "best.pt"))
             else:
                 stale += 1
@@ -206,7 +230,8 @@ def main():
     report = {"best_step": best[1], "selection": "val medoid_pos_m + 0.1 * medoid_rot_rad", "K": a.samples,
               "split_rule": index.get("split_rule"), "sample_counts": index.get("sample_counts"),
               "episodes": index["episode_counts"], "detector": index.get("detector"), "vlm": index.get("vlm"),
-              "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid},
+              "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid,
+                             "point_encoder": cfg.point_encoder}, "geo": index.get("geo"), "seed": a.seed,
               "val": evaluate(data["val"]), "test": evaluate(data["test"]) if data["test"] is not None else None,
               "notes": "offline agreement with demo entry poses; Euclidean m, symmetric geodesic rad; "
                        "test evaluated once with the best-val checkpoint"}
