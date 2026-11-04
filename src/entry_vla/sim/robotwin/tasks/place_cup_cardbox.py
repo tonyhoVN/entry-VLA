@@ -28,9 +28,11 @@ class place_cup_cardbox(Base_Task):
     BOX_SCALE = 0.18
     BOX_SCALE_RANGE = None                  # (lo, hi): box scale drawn uniformly per seed instead of BOX_SCALE
     BOX_XLIM = [-0.03, 0.03]
+    BOX_YLIM = [-0.12, -0.06]
     OBJ_XLIM = [[0.2, 0.3], [-0.3, -0.2]]   # right / left side of the box; None = from the box edge (OBJ_CLEARANCE)
     OBJ_CLEARANCE = 0.1                     # m, box body edge -> object centre, when OBJ_XLIM is None
     OBJ_XMAX = 0.32                         # m, |x| limit of the object centre, when OBJ_XLIM is None
+    OBJ_MIN_RANGE = 0.02                    # m, a side needs at least this x range for the object, when OBJ_XLIM is None
     BOTTOM_FP = 0
     LIFT = 0.12                             # m, world z, before moving over the box
 
@@ -71,13 +73,15 @@ class place_cup_cardbox(Base_Task):
     def load_actors(self):
         # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
         self.box_scale = (float(np.random.uniform(*self.BOX_SCALE_RANGE)) if self.BOX_SCALE_RANGE else self.BOX_SCALE)
-        self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=[-0.12, -0.06])
-        tag = np.random.randint(0, 2)
+        self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=self.BOX_YLIM)
         if self.OBJ_XLIM is None:
+            # Object on a random side of the box that leaves room for it (a box near one end has room on one side only)
             lo, hi = self.box_body_world()
-            xlim = [[hi[0] + self.OBJ_CLEARANCE, self.OBJ_XMAX], [-self.OBJ_XMAX, lo[0] - self.OBJ_CLEARANCE]][tag]
+            sides = [[hi[0] + self.OBJ_CLEARANCE, self.OBJ_XMAX], [-self.OBJ_XMAX, lo[0] - self.OBJ_CLEARANCE]]
+            sides = [x for x in sides if x[1] - x[0] >= self.OBJ_MIN_RANGE]
+            xlim = sides[np.random.randint(0, len(sides))]
         else:
-            xlim = self.OBJ_XLIM[tag]
+            xlim = self.OBJ_XLIM[np.random.randint(0, 2)]
         self.cup, self.obj_name = self.load_object(xlim)
 
         self.add_prohibit_area(self.cup, padding=0.05)
@@ -99,7 +103,7 @@ class place_cup_cardbox(Base_Task):
         cup_pose = self.cup.get_pose().p
         arm_tag = ArmTag("right" if cup_pose[0] > 0 else "left")
 
-        self.move(self.close_gripper(arm_tag, pos=0.6))
+        # No gripper pre-close before the grasp (removed 2026-11-04; was close_gripper(pos=0.6) from place_empty_cup)
         self.move(self.grasp_actor(self.cup, arm_tag, **self.grasp_kwargs(arm_tag)))
         # Lift well above the box walls (0.081 m at scale 0.18) before moving over the box
         self.move(self.move_by_displacement(arm_tag, z=self.LIFT, move_axis="world"))
