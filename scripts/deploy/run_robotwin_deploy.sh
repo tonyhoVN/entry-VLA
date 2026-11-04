@@ -12,8 +12,8 @@ CMD=${1:?usage: run_robotwin_deploy.sh policy|smolvla|vlm|run}
 GPU=${GPU:-0}
 CKPT=${CKPT:-runs/pi05/checkpoints/pi05_robotwin_skill_wristhead/skill_wristhead_lora/9999}
 PORT=${PORT:-6020}
-GRAPH=${GRAPH:-runs/deploy/hanging_mug_ep0/task_graph.json}
-OUT=${OUT:-runs/deploy/hanging_mug_robotwin}
+GRAPH=${GRAPH:-runs/deploy/hanging_mug/ep0/task_graph.json}
+OUT=${OUT:-runs/deploy/hanging_mug/robotwin}
 mkdir -p logs/deploy
 case "$CMD" in
   policy)

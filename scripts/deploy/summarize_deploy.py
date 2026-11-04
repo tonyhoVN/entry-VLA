@@ -14,7 +14,7 @@ the policy client's measured closedness at its last query of the skill.
 The object is the task actor whose name (underscores read as spaces, longest first) occurs in the node's object text
 (e.g. "mug", "left_shoe").
 
-  python scripts/deploy/summarize_deploy.py runs/deploy/hanging_mug_robotwin      # -> summary.md beside the records
+  python scripts/deploy/summarize_deploy.py runs/deploy/hanging_mug/robotwin      # -> summary.md beside the records
 """
 
 import argparse

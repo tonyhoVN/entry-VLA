@@ -4,7 +4,7 @@
 One lane per arm; skills are boxes in plan order (a two-arm skill gets a box in both lanes, joined by a "sync" line);
 solid arrows = next state on success, dashed arrows = waits for a skill of the other arm, dotted red = failure exit.
 
-  python scripts/deploy/plot_task_graph.py runs/deploy/hanging_mug_ep0/task_graph.json   # -> task_graph.png beside it
+  python scripts/deploy/plot_task_graph.py runs/deploy/hanging_mug/ep0/task_graph.json   # -> task_graph.png beside it
 """
 
 import argparse

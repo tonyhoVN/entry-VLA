@@ -36,7 +36,7 @@ scene with policy / predictor seed = base seed + trial index.
 Needs, on the server: the pi0.5 skill server (policy.port) and the model server (monitor) running; run in the
 robotwin env from the entry-VLA root:
   CUDA_VISIBLE_DEVICES=0 ~/miniconda3/envs/robotwin/bin/python scripts/deploy/run_robotwin_deploy.py \\
-      --graph runs/deploy/hanging_mug_ep0/task_graph.json --out runs/deploy/hanging_mug_robotwin
+      --graph runs/deploy/hanging_mug/ep0/task_graph.json --out runs/deploy/hanging_mug/robotwin
   ... --episodes 0 robotwin.video=false          # one episode, no video
   ... --dry-run     # config, graph and the dataset entry of every node in every episode; no simulator, no servers
   ... --episodes 0 execution.vla_open_loop_steps=100 execution.continue_on_failure=true   # open loop, no monitor

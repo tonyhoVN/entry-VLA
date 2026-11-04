@@ -8,7 +8,7 @@
             entry model or monitor result. Without --graph it uses the mock task's one-skill graph (no model call).
 
   python scripts/deploy/compose_and_execute.py plan --instruction "pick up the mug and hang it on the rack" \\
-      --out runs/deploy/hanging_mug_plan
+      --out runs/deploy/hanging_mug/plan
   python scripts/deploy/compose_and_execute.py run-mock --out runs/deploy/mock_lift --seed 0
   python scripts/deploy/compose_and_execute.py plan --instruction "..." --out /tmp/x --dry-run   # config + prompt only
 """

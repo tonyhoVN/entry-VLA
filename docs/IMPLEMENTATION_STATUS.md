@@ -646,11 +646,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     `docs/deployment_skill_composition.md`.
 - **Run** (server, GPU 0 temporarily, servers stopped after):
   - Episodes 0-9 of `demo_robodojo_fr3duo/hanging_mug`, demo seeds; all are pi0.5 training scenes.
-  - Graph: `runs/deploy/hanging_mug_ep0/task_graph.json`, user instruction fixed for all scenes: left pick_up →
+  - Graph: `runs/deploy/hanging_mug/ep0/task_graph.json`, user instruction fixed for all scenes: left pick_up →
     left place → right pick_up → right hang.
   - pi0.5 skill_wristhead_lora/9999; monitor Qwen3.8-27B.
-  - Output: `runs/deploy/hanging_mug_robotwin/` (`episode_k.json`/`.mp4`, `summary.md`); log
-    `logs/deploy/robotwin_hanging_mug_10eps.log`.
+  - Output: `runs/deploy/hanging_mug/robotwin/` (`episode_k.json`/`.mp4`, `summary.md`); log
+    `runs/deploy/hanging_mug/logs/robotwin_hanging_mug_10eps.log`.
 - **Result: task success 0/10.**
   - Runtime: S1 accepted by the monitor 2/10, and 8 runs hit the VLA time budget (6.7 s). S2 hit its budget (6.1 s)
     2/2. S3 and S4 never started.
@@ -677,7 +677,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - The driver skips the VLM in open loop and labels the run. `summarize_deploy.py` reports unjudged skills.
   - Tests: `tests/test_deploy.py` has 16 tests (2 new). The full suite gives 252 passed / 15 skipped.
 - **Run** (server, GPU 0 temporarily, pi0.5 server stopped after): `GPU=0 EPISODES=0
-  OUT=runs/deploy/hanging_mug_robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh policy|run
+  OUT=runs/deploy/hanging_mug/robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh policy|run
   execution.vla_open_loop_steps=100 execution.continue_on_failure=true`. Log: `logs/deploy/robotwin_openloop_ep0.log`.
 - **Result, episode 0 (seed 4): task success no.** Simulator check (diagnostic only):
   - S1 left pick: grasped, mug +6.3 cm.
@@ -690,7 +690,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 
 ## RoboTwin place_dual_shoes, open loop, episode 0 (2026-10-29)
 - **Instruction:** "Pick up 2 shoes on table left and right, place the left shoes to the box and right shoes to the
-  box". Graph: `runs/deploy/place_dual_shoes_ep0/` (json, mmd, png).
+  box". Graph: `runs/deploy/place_dual_shoes/ep0/` (json, mmd, png).
   - Plan: left pick → left place; right pick → right place. The two picks run in parallel and the box is the shared
     target.
   - The first plan had 6 skills and swapped arms, caused by our post-processing, not the model. Fixed with:
@@ -700,8 +700,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   after a skill that shares an object or target with it. The table does not count.
 - **Tests:** `tests/test_deploy.py` 17. The full suite gives 253 passed / 15 skipped.
 - **Run** (server, GPU 0 temporarily, servers stopped after):
-  - `GPU=0 EPISODES=0 GRAPH=runs/deploy/place_dual_shoes_ep0/task_graph.json
-    OUT=runs/deploy/place_dual_shoes_robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh run
+  - `GPU=0 EPISODES=0 GRAPH=runs/deploy/place_dual_shoes/ep0/task_graph.json
+    OUT=runs/deploy/place_dual_shoes/robotwin_openloop bash scripts/deploy/run_robotwin_deploy.sh run
     robotwin.task=place_dual_shoes execution.vla_open_loop_steps=100 execution.continue_on_failure=true`.
   - The run before the plan-order fix (the right arm placed first) is kept as `..._openloop_firstcome`.
 - **Result, episode 0 (seed 1): task success no.** Simulator state and frames, diagnostic only:
@@ -747,10 +747,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   library list (1475 records, no model call); deploy dry run for episodes 0-1 (entries and per-scene instructions).
 - **Run (2026-10-31, server GPU 1, servers stopped after):** instruction "Pick up 2 shoes left and right, place the
   left shoes to the box then right shoes to the box".
-  - Plan (`runs/deploy/place_dual_shoes_lib/`): 4 library skills, no retries or warnings: L2 left pick, L1 right pick,
+  - Plan (`runs/deploy/place_dual_shoes/lib/`): 4 library skills, no retries or warnings: L2 left pick, L1 right pick,
     L3 left place, L4 right place; arms from the object names. The model did not link the right place to the left
     place ("then"); the shared-box wait still ordered them (S4 waited steps 104-212).
-  - Episode 0 open loop (`runs/deploy/place_dual_shoes_lib_openloop/`, seed 1, 100 VLA steps, oracle entry): **task
+  - Episode 0 open loop (`runs/deploy/place_dual_shoes/lib_openloop/`, seed 1, 100 VLA steps, oracle entry): **task
     success no**. Simulator state and frames, diagnostic only:
     - Both picks grasped and lifted their shoe (+6-7 cm).
     - The left shoe left the gripper during the transit to the place entry (steps 105-106), with the gripper still
@@ -768,8 +768,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `episode_<k>_annotated.mp4` (per-arm phase / stage / skill header, entry pose drawn on all views).
 - Tests: `tests/test_deploy.py` 21 (frame rule on a synthetic scripted trajectory; annotator stage mapping and render);
   full suite 265 passed / 16 skipped.
-- **Run (server GPU 1, servers stopped after)**, same plan (`runs/deploy/place_dual_shoes_lib/`), episode 0, seed 1,
-  open loop with 100 VLA steps, LABELLED ORACLE entry: `runs/deploy/place_dual_shoes_lib_stopentry/`. **Task success:
+- **Run (server GPU 1, servers stopped after)**, same plan (`runs/deploy/place_dual_shoes/lib/`), episode 0, seed 1,
+  open loop with 100 VLA steps, LABELLED ORACLE entry: `runs/deploy/place_dual_shoes/lib_stopentry/`. **Task success:
   no.** Diagnostics only:
   - Both picks lifted their shoe by about 6 cm.
   - Arrival errors at the entry poses were 0.3 to 0.5 cm.
@@ -790,14 +790,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - The video sink also stores the per-frame TCP and the actor positions (`episode_<k>_cams.npz`, labelling only).
 - Tests: 22 in `tests/test_deploy.py`, including the new `test_transit_waits_for_the_backend_path`; full suite 267
   passed / 16 skipped.
-- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla20/`: episode 0, seed 1, open loop with **20** VLA steps
+- **Run** `runs/deploy/place_dual_shoes/slowcarry_vla20/`: episode 0, seed 1, open loop with **20** VLA steps
   (user's choice), LABELLED ORACLE entry. **Task success: no.** The carry was not tested:
   - The picks never closed the gripper. At the step-47 query the policy planned to close 6 (right) and 11 (left)
     actions ahead. Only 8 actions run per query, and the phase ended at step 51.
   - Both shoes stayed on the table. The places ran with empty grippers.
   - The demo closes about 18 frames after the pre-contact stop and needs 12 more frames to close fully, so a pick
     needs roughly 35 or more VLA steps.
-- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla40/`: same setup with **40** VLA steps. **Task success: no.**
+- **Run** `runs/deploy/place_dual_shoes/slowcarry_vla40/`: same setup with **40** VLA steps. **Task success: no.**
   Per-frame shoe pose in the TCP frame (diagnostic only):
   - Both picks closed on the shoe with the demo's grasp: shoe at (0.060, 0.00, -0.031) m in the TCP frame, demo
     (0.061, 0.00, -0.027). The right shoe stayed fixed in the hand through its 238-step wait.
@@ -808,7 +808,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     box collision is unlikely.
   - Next fix (not done): a straight vertical lift before a carry when the gripper is closed, as in the demo's carry
     phase, and/or more pick VLA steps, so that the policy's own lift runs.
-- **Run** `runs/deploy/place_dual_shoes_slowcarry_vla50/`: same setup with **50** VLA steps. **Task success: no.**
+- **Run** `runs/deploy/place_dual_shoes/slowcarry_vla50/`: same setup with **50** VLA steps. **Task success: no.**
   - Both grasps held through the pick. The left shoe rose 1.8 cm and the right shoe was not lifted, so the policy's
     lift is still short at 50 steps.
   - The left shoe slipped 15-19 steps into the carry, at a low speed (0.08-0.14 m/s). The TCP had risen only 1-2 cm
@@ -827,7 +827,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   closed) before its next skill can start. It is recorded in `parks` with kind `lift_after_grasp`, and the annotated
   video shows READY / LIFT / PARK.
 - Tests: 24 in `tests/test_deploy.py`; full suite 269 passed / 16 skipped.
-- **Run** `runs/deploy/place_dual_shoes_ready_lift_vla50/`: episode 0, seed 1, 50 VLA steps, LABELLED ORACLE entry.
+- **Run** `runs/deploy/place_dual_shoes/ready_lift_vla50/`: episode 0, seed 1, 50 VLA steps, LABELLED ORACLE entry.
   **Task success: no.** The ready start (33 steps, 0.013 rad error), both lifts and both final retreats worked.
   - Left shoe: lifted to z 0.78 m and carried to the place entry with no slip. At the hand-off it hung at an angle
     across the box's right rim. As the place VLA lowered it, it caught the rim and was knocked out, then fell off the
@@ -836,7 +836,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     shoe hit the box's right rim (steps 573-579) and was knocked out. cuRobo's world has no box or held object.
   - Open fixes: carry at a safe height or add the box and the held object to cuRobo's world; an object-centred place
     entry (align the held shoe with the demo's shoe pose rather than copying the demo TCP).
-- **10 more scenes** (same settings, GPU 0 for this run only): `runs/deploy/place_dual_shoes_ready_lift_vla50_x10{A,B}/`,
+- **10 more scenes** (same settings, GPU 0 for this run only): `runs/deploy/place_dual_shoes/ready_lift_vla50_x10{A,B}/`,
   scenes 1, 4, 5, 7, 8, 9, 11, 12 (policy train scenes) and 18, 19 (policy val), one trial each, LABELLED ORACLE entry.
   Only 11 of 20 scenes have both arms' skills in the skill library. Scenes 2, 3, 6, 10, 13-16 lack one arm's entry, so
   the launcher rejects them. **Task success: 0/10.** Per shoe (my in-box-footprint check, not the task predicate): 9/20
@@ -854,12 +854,12 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   when the plan's arm has no demo skill in a scene, skills the plan left to either arm move to the other arm if that
   arm has a demo skill for each. LABELLED ORACLE (same demo as the entry). Default `plan`. Test added; full suite 282
   passed / 16 skipped.
-- Plan `runs/deploy/place_empty_cup_lib/` (Qwen3.8-27B, library skills): "Pick up the empty cup and place it on the
+- Plan `runs/deploy/place_empty_cup/lib/` (Qwen3.8-27B, library skills): "Pick up the empty cup and place it on the
   coaster" -> S1 pick_up, S2 place, both arm "any", allocated right.
 - Scenes: 14 of 20 have demo pick + place skills; 3, 6, 9, 10, 12, 14 are "slide the cup" demos, labelled as one slide
   skill, so no entry. 8 scenes use the right arm, 6 the left (moved by scene_demo).
 - **Run** (server GPU 0, two runners; ready pose, 10 cm lift, 50 VLA steps open loop, LABELLED ORACLE entry, one
-  trial per scene): `runs/deploy/place_empty_cup_ready_lift_vla50_{A,B}/`. **Task success (simulator predicate):
+  trial per scene): `runs/deploy/place_empty_cup/ready_lift_vla50_{A,B}/`. **Task success (simulator predicate):
   14/14**, including val scenes 18 and 19 (12 are policy training scenes). Every pick closed at VLA step 19-21 and
   lifted the cup 10-15 cm; final cup-coaster distance 2-28 mm. About 1 min per episode.
 - Contrast with place_dual_shoes (0/10): same pipeline, so the shoe failures are task-specific (grasp closure on the
