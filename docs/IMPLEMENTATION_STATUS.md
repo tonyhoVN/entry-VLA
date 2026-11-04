@@ -1209,3 +1209,5 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   then the same without `--dry-run`, then `eval_smolvla_skill_offline.py` with that config and
   `--checkpoint runs/smolvla/place_mug_cardbox_wristhead_world_pre10_bingrip_h16_s1000_seed0/checkpoint_001000`. To deploy it,
   set `robotwin.policy.checkpoint` to that checkpoint, `frame: world`, `gripper_state: binary`.
+
+- 2026-11-04: Added native method tables to Project Note, tab `t.4re5n6deb27a`: stages, event fusion, phase templates and all 15 skill names. Document ID `1wEjgzkl4x8bAMeRYQwtCPS6mS_A8Pr002V-5YQiFx5Y`. Verified all 181 cell values, preserved other tabs, and visually checked PDF pages with repeating table headers. Explained shared event families, wrist-only limitations and the existing soft-hand tip-offset mismatch. No code/config changes or inference.
