@@ -1,0 +1,135 @@
+"""Single-arm SmolVLA on the RoboTwin skill-phase datasets (scripts/pi05/export_pi05_skill_lerobot.py).
+
+Data contract (one LeRobot episode = one VLA phase of one skill, one arm):
+  wrist, head   RGB uint8 (H, W, 3): the skill arm's wrist camera and the egocentric head camera
+  state  (10,)  measured TCP [xyz (m), rot6d, gripper closedness 0..1] in the segment's entry-TCP frame
+  actions (10,) derived target: measured TCP at k+1 in the same frame + commanded gripper (1 = close)
+  task          "<arm> arm: <vla_instruction>"
+rot6d = the first two columns of R, row-major: [R00, R01, R10, R11, R20, R21] (pi05_rlbench.rot6d_xvla).
+Actions are absolute targets in a fixed per-segment frame, so an H-step chunk is a plain stack of
+actions[k:k+H]; steps past the segment end repeat the last action and are marked as padding.
+
+The numpy helpers here have no torch / lerobot dependency (unit-tested offline); the torch Dataset is built lazily.
+"""
+
+from __future__ import annotations
+
+import glob
+import io
+import json
+import os
+from typing import Any, Dict, List, Sequence
+
+import numpy as np
+
+STATE_DIM = ACTION_DIM = 10
+CAMERAS = ("wrist", "head")
+
+
+def rot6d_to_R(v: np.ndarray) -> np.ndarray:
+    """(..., 6) [R00, R01, R10, R11, R20, R21] -> (..., 3, 3), Gram-Schmidt."""
+    v = np.asarray(v, np.float64)
+    a1, a2 = v[..., 0:5:2], v[..., 1:6:2]
+    b1 = a1 / np.maximum(np.linalg.norm(a1, axis=-1, keepdims=True), 1e-8)
+    a2 = a2 - np.sum(b1 * a2, -1, keepdims=True) * b1
+    b2 = a2 / np.maximum(np.linalg.norm(a2, axis=-1, keepdims=True), 1e-8)
+    return np.stack([b1, b2, np.cross(b1, b2)], -1)
+
+
+def chunk_indices(episode_index: np.ndarray, horizon: int):
+    """Per row: (H,) row indices of the action chunk within the same episode (clamped at its end) and the pad mask."""
+    ep = np.asarray(episode_index)
+    n = len(ep)
+    last = np.empty(n, np.int64)
+    for e in np.unique(ep):
+        rows = np.flatnonzero(ep == e)
+        if np.any(np.diff(rows) != 1):
+            raise ValueError(f"episode {e} rows are not contiguous")
+        last[rows] = rows[-1]
+    raw = np.arange(n)[:, None] + np.arange(horizon)[None]
+    pad = raw > last[:, None]
+    return np.minimum(raw, last[:, None]), pad
+
+
+def fit_stats(x: np.ndarray) -> Dict[str, np.ndarray]:
+    """Mean / std over rows (std floored at 1e-6 so constant dims, e.g. a fixed entry-frame slot, do not blow up)."""
+    x = np.asarray(x, np.float64)
+    return {"mean": x.mean(0).astype(np.float32), "std": np.maximum(x.std(0), 1e-6).astype(np.float32),
+            "min": x.min(0).astype(np.float32), "max": x.max(0).astype(np.float32)}
+
+
+def chunk_errors(pred: np.ndarray, gt: np.ndarray, pad: np.ndarray) -> Dict[str, Any]:
+    """pred, gt (N, H, 10), pad (N, H) -> position (m), rotation (deg) and gripper errors over valid steps."""
+    valid = ~np.asarray(pad, bool)
+    pos = np.linalg.norm(pred[..., :3] - gt[..., :3], axis=-1)
+    Rp, Rg = rot6d_to_R(pred[..., 3:9]), rot6d_to_R(gt[..., 3:9])
+    tr = np.einsum("...ij,...ij->...", Rp, Rg)                       # trace(Rp^T Rg)
+    rot = np.degrees(np.arccos(np.clip((tr - 1) / 2, -1, 1)))
+    grip_ok = (pred[..., 9] > 0.5) == (gt[..., 9] > 0.5)
+    out = {"n_chunks": int(len(pred)), "n_steps": int(valid.sum()),
+           "pos_m_mean": float(pos[valid].mean()), "pos_m_median": float(np.median(pos[valid])),
+           "rot_deg_mean": float(rot[valid].mean()), "grip_acc": float(grip_ok[valid].mean()),
+           "first_step_pos_m_mean": float(pos[:, 0].mean()), "first_step_rot_deg_mean": float(rot[:, 0].mean()),
+           "last_valid_pos_m_mean": float(np.mean([pos[i, np.flatnonzero(valid[i])[-1]] for i in range(len(pos))]))}
+    return out
+
+
+def load_split(root: str, segments_json: str | None = None, decode_images: bool = True) -> Dict[str, Any]:
+    """Read an exported split (LeRobot v2.1 parquet written by lerobot 0.1.0) without lerobot.
+
+    Returns state (N, 10), actions (N, 10), episode_index (N,), task strings (N,), images {cam: (N, H, W, 3) uint8}
+    and the segment index (from <root>_segments.json)."""
+    import pandas as pd
+    files = sorted(glob.glob(os.path.join(root, "data", "*", "*.parquet")))
+    if not files:
+        raise FileNotFoundError(f"no parquet files under {root}/data")
+    df = pd.concat([pd.read_parquet(f) for f in files]).sort_values("index").reset_index(drop=True)
+    tasks = {}
+    with open(os.path.join(root, "meta", "tasks.jsonl")) as fh:
+        for line in fh:
+            t = json.loads(line)
+            tasks[int(t["task_index"])] = t["task"]
+    out = {"state": np.stack(df["state"].to_numpy()).astype(np.float32),
+           "actions": np.stack(df["actions"].to_numpy()).astype(np.float32),
+           "episode_index": df["episode_index"].to_numpy().astype(np.int64),
+           "frame_index": df["frame_index"].to_numpy().astype(np.int64),
+           "task": [tasks[int(i)] for i in df["task_index"]], "images": {}}
+    if decode_images:
+        from PIL import Image
+        for cam in CAMERAS:
+            if cam in df:
+                out["images"][cam] = np.stack([np.asarray(Image.open(io.BytesIO(c["bytes"])).convert("RGB"))
+                                               for c in df[cam]])
+    seg = segments_json or f"{root.rstrip('/')}_segments.json"
+    out["segments"] = json.load(open(seg))["segments"] if os.path.exists(seg) else []
+    return out
+
+
+def make_torch_dataset(split: Dict[str, Any], horizon: int, cameras: Sequence[str]):
+    """torch Dataset of lerobot-style samples: observation.images.<cam> (3, H, W) float [0, 1], observation.state,
+    action (H, 10), action_is_pad (H,), task (str). Normalisation happens in the SmolVLA pre-processor."""
+    import torch
+
+    idx, pad = chunk_indices(split["episode_index"], horizon)
+
+    class _DS(torch.utils.data.Dataset):
+        def __len__(self):
+            return len(idx)
+
+        def __getitem__(self, i):
+            s = {"observation.state": torch.from_numpy(split["state"][i]),
+                 "action": torch.from_numpy(split["actions"][idx[i]]),
+                 "action_is_pad": torch.from_numpy(pad[i]), "task": split["task"][i]}
+            for c in cameras:
+                s[f"observation.images.{c}"] = torch.from_numpy(split["images"][c][i]).permute(2, 0, 1).float() / 255.0
+            return s
+
+    return _DS(), idx, pad
+
+
+def summarize_by(records: List[Dict[str, Any]], pred: np.ndarray, gt: np.ndarray, pad: np.ndarray,
+                 key: str) -> Dict[str, Any]:
+    groups: Dict[str, List[int]] = {}
+    for i, r in enumerate(records):
+        groups.setdefault(str(r.get(key)), []).append(i)
+    return {g: chunk_errors(pred[ix], gt[ix], pad[ix]) for g, ix in sorted(groups.items())}

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Fine-tune SmolVLA (lerobot 0.6.1, lerobot/smolvla_base) on a single-arm RoboTwin skill-phase dataset.
+
+Data: the train split written by scripts/pi05/export_pi05_skill_lerobot.py (10D entry-frame TCP state, 10D derived
+next-TCP actions, skill wrist + head RGB, "<arm> arm: <instruction>" prompts); contract in
+src/entry_vla/policies/smolvla_skill.py. The parquet is read directly (no lerobot dataset conversion).
+Action chunk = actions[k:k+H] of the same segment, past-the-end steps padded and masked out of the loss.
+Normalisation: mean/std of state and actions over the TRAIN split only, applied by the SmolVLA pre-processor;
+the pre/post-processors are saved with each checkpoint, so deployment loads the same statistics.
+
+  ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/train_smolvla_skill.py \\
+      --config configs/train/smolvla_place_mug_cardbox.yaml --dry-run      # config + data check, no weights / GPU
+  ... --config configs/train/smolvla_place_mug_cardbox.yaml               # train
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "src"))
+from entry_vla.policies.smolvla_skill import ACTION_DIM, STATE_DIM, fit_stats, load_split, make_torch_dataset  # noqa: E402
+from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
+
+MAX_STEPS = 50_000
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None, help="YAML file, section 'train:' (flags override)")
+    ap.add_argument("--train-root", default=None, help="exported train split (LeRobot dir)")
+    ap.add_argument("--val-root", default=None, help="exported val split, only checked here (eval script uses it)")
+    ap.add_argument("--checkpoint", default="lerobot/smolvla_base")
+    ap.add_argument("--cameras", nargs="+", default=["wrist", "head"])
+    ap.add_argument("--horizon", type=int, default=16, help="action chunk length (steps of 0.06 s)")
+    ap.add_argument("--steps", type=int, default=1000)
+    ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--grad-accum", type=int, default=4)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--decay-lr", type=float, default=2.5e-6)
+    ap.add_argument("--warmup-steps", type=int, default=100)
+    ap.add_argument("--weight-decay", type=float, default=1e-10)
+    ap.add_argument("--grad-clip", type=float, default=10.0)
+    ap.add_argument("--precision", choices=("bf16", "fp32"), default="bf16")
+    ap.add_argument("--freeze-vision-encoder", type=int, default=1)
+    ap.add_argument("--train-expert-only", type=int, default=1)
+    ap.add_argument("--device", default="cuda:1")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--num-workers", type=int, default=4)
+    ap.add_argument("--log-every", type=int, default=10)
+    ap.add_argument("--save-every", type=int, default=500)
+    ap.add_argument("--run-dir", default=None)
+    ap.add_argument("--dry-run", action="store_true", help="validate config and data only (no weights, GPU, optimizer)")
+    return ap
+
+
+def validate(a):
+    problems = []
+    if not 1 <= a.steps <= MAX_STEPS:
+        problems.append(f"steps must be in [1, {MAX_STEPS}]")
+    if a.batch_size < 1 or a.grad_accum < 1 or a.horizon < 1:
+        problems.append("batch_size, grad_accum and horizon must be >= 1")
+    if not (a.device.startswith("cuda") or a.device == "cpu"):
+        problems.append("device must be cuda:N or cpu")
+    if not set(a.cameras) <= {"wrist", "head"} or not a.cameras:
+        problems.append("cameras must be a non-empty subset of wrist, head")
+    for k in ("train_root", "run_dir"):
+        if not getattr(a, k):
+            problems.append(f"--{k.replace('_', '-')} is required")
+    return problems
+
+
+def lr_at(step, a):
+    """Linear warmup to lr, cosine decay to decay_lr at the last step (step is 0-based)."""
+    if step < a.warmup_steps:
+        return a.lr * (step + 1) / a.warmup_steps
+    t = (step - a.warmup_steps) / max(1, a.steps - a.warmup_steps)
+    return a.decay_lr + 0.5 * (a.lr - a.decay_lr) * (1 + math.cos(math.pi * min(1.0, t)))
+
+
+def stats_dict(train):
+    return {"observation.state": fit_stats(train["state"]), "action": fit_stats(train["actions"])}
+
+
+def build_policy(a, stats, image_hw):
+    import torch
+    from lerobot.configs import FeatureType, PolicyFeature, PreTrainedConfig
+    from lerobot.policies.smolvla import SmolVLAPolicy
+    from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_processors
+
+    cfg = PreTrainedConfig.from_pretrained(a.checkpoint)
+    H, W = image_hw
+    cfg.input_features = {"observation.state": PolicyFeature(type=FeatureType.STATE, shape=(STATE_DIM,)),
+                          **{f"observation.images.{c}": PolicyFeature(type=FeatureType.VISUAL, shape=(3, H, W))
+                             for c in a.cameras}}
+    cfg.output_features = {"action": PolicyFeature(type=FeatureType.ACTION, shape=(ACTION_DIM,))}
+    cfg.chunk_size = cfg.n_action_steps = a.horizon
+    cfg.empty_cameras = 0
+    cfg.freeze_vision_encoder = bool(a.freeze_vision_encoder)
+    cfg.train_expert_only = bool(a.train_expert_only)
+    cfg.device = a.device
+    cfg.use_amp = a.precision != "fp32"
+    policy = SmolVLAPolicy.from_pretrained(a.checkpoint, config=cfg)
+    policy.to(a.device)
+    t_stats = {k: {s: torch.as_tensor(v) for s, v in d.items()} for k, d in stats.items()}
+    pre, post = make_smolvla_pre_post_processors(cfg, dataset_stats=t_stats)
+    return policy, pre, post, cfg
+
+
+def main(argv=None):
+    ap = build_parser()
+    apply_yaml_defaults(ap, "train", argv)
+    a = ap.parse_args(argv)
+    problems = validate(a)
+    report = {"config": vars(a), "problems": problems, "effective_batch": a.batch_size * a.grad_accum}
+    if not problems:
+        tr = load_split(a.train_root, decode_images=False)
+        report["train"] = {"frames": len(tr["state"]), "segments": len(set(tr["episode_index"].tolist())),
+                           "arms": {arm: sum(s["arm"] == arm for s in tr["segments"]) for arm in ("left", "right")},
+                           "source_episodes": sorted({s["episode_index"] for s in tr["segments"]})}
+        if a.val_root:
+            va = load_split(a.val_root, decode_images=False)
+            overlap = set(report["train"]["source_episodes"]) & {s["episode_index"] for s in va["segments"]}
+            report["val"] = {"frames": len(va["state"]), "overlap_with_train": sorted(overlap)}
+            if overlap:
+                problems.append(f"train and val share RoboTwin episodes {sorted(overlap)}")
+        st = stats_dict(tr)
+        report["stats_preview"] = {k: {"mean": np.round(v["mean"], 4).tolist(), "std": np.round(v["std"], 4).tolist()}
+                                   for k, v in st.items()}
+    print(json.dumps(report, indent=1, default=str))
+    if problems:
+        raise SystemExit(f"config problems: {problems}")
+    if a.dry_run:
+        return 0
+
+    import torch
+    torch.manual_seed(a.seed)
+    np.random.seed(a.seed)
+    os.makedirs(a.run_dir, exist_ok=True)
+    train = load_split(a.train_root)
+    image_hw = train["images"][a.cameras[0]].shape[1:3]
+    stats = stats_dict(train)
+    with open(os.path.join(a.run_dir, "train_stats.json"), "w") as fh:
+        json.dump({k: {s: v.tolist() for s, v in d.items()} for k, d in stats.items()}, fh, indent=1)
+    with open(os.path.join(a.run_dir, "train_config.json"), "w") as fh:
+        json.dump({**vars(a), "image_hw": list(image_hw), "train_frames": len(train["state"])}, fh, indent=1)
+    policy, pre, post, cfg = build_policy(a, stats, image_hw)
+    ds, _, _ = make_torch_dataset(train, a.horizon, a.cameras)
+    g = torch.Generator().manual_seed(a.seed)
+    loader = torch.utils.data.DataLoader(ds, batch_size=a.batch_size, shuffle=True, drop_last=True, generator=g,
+                                         num_workers=a.num_workers, persistent_workers=a.num_workers > 0)
+    params = [p for p in policy.parameters() if p.requires_grad]
+    n_train = sum(p.numel() for p in params)
+    opt = torch.optim.AdamW(params, lr=a.lr, betas=(0.9, 0.95), eps=1e-8, weight_decay=a.weight_decay)
+    amp = a.precision == "bf16" and a.device.startswith("cuda")
+    dev = torch.device(a.device)
+    if dev.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(dev)
+    log = open(os.path.join(a.run_dir, "train_log.jsonl"), "w")
+    print(f"trainable params {n_train / 1e6:.1f} M; {len(ds)} samples; effective batch {a.batch_size * a.grad_accum}",
+          flush=True)
+    policy.train()
+    it, t0, step = iter(loader), time.time(), 0
+    while step < a.steps:
+        for gp in opt.param_groups:
+            gp["lr"] = lr_at(step, a)
+        opt.zero_grad(set_to_none=True)
+        tot = 0.0
+        for _ in range(a.grad_accum):
+            try:
+                b = next(it)
+            except StopIteration:
+                it = iter(loader)
+                b = next(it)
+            b = pre(b)
+            with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=amp):
+                loss, _ = policy.forward(b)
+            (loss / a.grad_accum).backward()
+            tot += float(loss.detach()) / a.grad_accum
+        gn = float(torch.nn.utils.clip_grad_norm_(params, a.grad_clip))
+        opt.step()
+        step += 1
+        if step % a.log_every == 0 or step == 1:
+            rec = {"step": step, "loss": tot, "grad_norm": gn, "lr": opt.param_groups[0]["lr"],
+                   "elapsed_s": round(time.time() - t0, 1)}
+            if dev.type == "cuda":
+                rec["peak_alloc_gb"] = round(torch.cuda.max_memory_allocated(dev) / 2**30, 2)
+                rec["peak_reserved_gb"] = round(torch.cuda.max_memory_reserved(dev) / 2**30, 2)
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            print(json.dumps(rec), flush=True)
+        if step % a.save_every == 0 or step == a.steps:
+            out = os.path.join(a.run_dir, f"checkpoint_{step:06d}")
+            # lerobot 0.6.1 refuses 'cuda:N' when it re-parses config.json, so the saved config says 'cuda'
+            # (loaders pick the GPU with torch.cuda.set_device); training itself keeps a.device.
+            policy.config.device = "cuda" if a.device.startswith("cuda") else a.device
+            policy.save_pretrained(out)
+            policy.config.device = a.device
+            pre.save_pretrained(out)
+            post.save_pretrained(out)
+            print(f"saved {out}", flush=True)
+    log.close()
+    print(json.dumps({"done": step, "run_dir": a.run_dir, "minutes": round((time.time() - t0) / 60, 1)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
