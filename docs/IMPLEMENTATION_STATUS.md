@@ -981,6 +981,24 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   frame; TCP re-read from states.npz, must match the stored TCP within 2 mm); labels include `grounded` (s2gt has no
   Stage 3). Server dry run on the real s2gt library: 40 samples (20 eps x pick_up + place), 0 skipped; train 28 / val 6
   / test 6; episodes 15 and 17 name the place "insert" (kind place) and are grouped as place. Frame-0 renders not run yet.
+- **Run (2026-11-03, user-approved stage 4; server GPU 1, tmux `entry_s4`):** frame-0 RGB-D render of all 20
+  episodes (re-render vs HDF5 frame 0: mean abs diff 0.75-1.15 intensity levels per camera), cache, Qwen3-VL features,
+  training, one prediction. Logs `logs/entry_model/{render_frame0,cache,embed,train}_place_mug_cardbox.log`.
+- **Detection fix (commit 5a63dfd, user-chosen):** at frame 0 the wrist cameras mostly return the box for "mug", so
+  the merged mug clouds were 0.4-0.5 m wide. Cross-view check: a camera whose 3D mask centroid lies > 5 cm outside the
+  head cloud's axis-aligned box is rejected (points and crop); kept views are merged unfiltered. Result: box (place)
+  keeps all 3 cameras in 20/20; mug (pick_up) loses the opposite wrist in 20/20 and the skill wrist in 8/20 (kept
+  0.0 m, rejected >= 0.147 m); mug clouds now 0.07-0.14 m. 0 samples skipped. Logged in `index.json detection_failures`.
+- **Result (offline pose agreement, not task success; K = 16; 6 val + 6 test samples, so very uncertain):** best.pt =
+  step 750 (val medoid pos + 0.1 rot), early stop at 2750. Test: medoid 5.0 cm / 0.44 rad, min-over-K 4.0 cm /
+  0.25 rad; nearest demo 7.5 cm / 0.55 rad; task mean 5.9 cm / 0.52 rad. Val: medoid 7.7 cm / 0.47 rad, min-over-K
+  5.9 cm / 0.40 rad; nearest demo 9.7 cm / 0.68 rad; task mean 6.8 cm / 0.56 rad (medoid position worse than task mean
+  on val). Sample spread shrinks with training (4.7 cm at step 250 -> 0.7-0.9 cm after 1500), so later checkpoints
+  approach collapse; best.pt has 2.6 cm (val) / 3.2 cm (test).
+- Checkpoint `runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt` (+ report.json, train_log.jsonl), cache
+  `data/entry_train/robotwin_place_mug_cardbox_s2gt` (paths unchanged for stage 5). Prediction check, held-out ep 17
+  pick_up (left): `runs/entry_pred/mug_ep17_S1.json`, 1039-point cloud identical to the cache, top candidate 7.8 cm
+  from the label, 5.3 s.
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.

@@ -278,17 +278,17 @@ $PY scripts/entry_model/predict_entry_diffusion.py --ckpt runs/entry_diffusion_a
 
 ## 9. RoboTwin skill-library variant (place_mug_cardbox, fr3-duo-soft)
 
-Prepared 2026-11-03; not trained yet.
+Prepared and trained 2026-11-03 (results at the end of this section).
 
 **What changes from the RLBench pipeline.**
 
 | | RLBench (§1-§7) | RoboTwin |
 |---|---|---|
-| Label | TCP 10 frames before the first contact | TCP at the skill's entry frame in the Stage 2 skill library (`pre_contact_stop`, the deployment rule, `deploy/dataset_entry.py`) |
+| Label | TCP 10 frames before the first contact | measured TCP at the skill's entry frame (`skills[i].entry` of the Stage 2 simulator-contact library = first VLA frame), checked against the replayed state within 2 mm |
 | Samples | one per episode | one per single-arm skill (pick-up and place of the mug) |
 | Entry object | contact object | grasp: the manipulated object; place: the target (cardboard box) |
 | Text | instruction | `"<arm> arm: <skill VLA instruction>"`, so the arm is in the condition |
-| Cloud | wrist + front, voxel grid | head + both wrists, **merged and not filtered** (voxel grid only) |
+| Cloud | wrist + front, voxel grid | frame 0, head + both wrists, **merged and not filtered** (voxel grid only); a camera whose detection is another object (3D centroid > 5 cm outside the head cloud's box) is dropped |
 | Crops | front | head (ego) + the skill arm's wrist; the scene has **no exo camera**, so asking for one raises an error |
 | Depth | RLBench depth | the demo HDF5 has none: frame 0 is re-rendered as RGB-D in the simulator (`render_robotwin_frame0_rgbd.py`) |
 | Split | by seed | by RoboTwin episode (scene seed): val 14, 16, 18; test 11, 13, 17 (one left-arm episode each; train 4 left / 10 right) |
@@ -330,3 +330,19 @@ $PY scripts/entry_model/predict_robotwin_entry.py --config $C \
 #   --libraries data/entry_process/fr3duo_soft/skill_library_wrist --cache data/entry_train/robotwin_place_mug_cardbox_wrist
 #   (and --out runs/entry_diffusion/robotwin_place_mug_cardbox_wrist for training)
 ```
+
+**Results (2026-11-03).** Offline agreement with the demo entry pose, not task success. Labels from the
+simulator-contact library; 28 train / 6 val / 6 test samples (14 / 3 / 3 episodes; one left-arm episode per held-out
+set). K = 16 samples per query; position error in m, rotation error = gripper-symmetric geodesic in rad. Checkpoint
+chosen on val (step 750); test evaluated once.
+
+| Split | Medoid | Min-over-K | Nearest demo | Mean entry |
+|---|---|---|---|---|
+| Val | 0.077 m / 0.47 rad | 0.059 / 0.40 | 0.097 / 0.68 | 0.068 / 0.56 |
+| Test | 0.050 m / 0.44 rad | 0.040 / 0.25 | 0.075 / 0.55 | 0.059 / 0.52 |
+
+With 6 samples per split (1-2 per kind and arm) the differences are within noise. The model's medoid beats the
+nearest demo on both splits and on rotation everywhere, but not the mean entry's position on val. Sample spread
+falls from 4.7 cm early in training to under 1 cm by step 1500 (mode collapse risk); the chosen checkpoint has
+2.6-3.2 cm. At frame 0 the wrist cameras usually mistake the box for the mug: the cross-view check drops the
+opposite wrist in all 20 pick-up samples and the skill wrist in 8 of them; no place sample loses a camera.
