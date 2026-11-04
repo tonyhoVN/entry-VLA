@@ -1112,9 +1112,51 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     place. The box is not logged as an actor, so whether it hit the box is unconfirmed.
 - **Outputs:** `runs/deploy/stage5_place_mug_cardbox/` (README with the tables, runs `1_`..`7_`, logs), on the server
   and copied locally. The old run paths `runs/deploy/mug_*` on the server are links into it.
-- **Pending:** round 2 (user-approved) with the world-frame, pre-entry-10-frame SmolVLA being retrained by the
-  orchestrator's agent: same scenes, seeds, trials and selectors, new dirs `mug_v2_*`, after a dry run and one hand-off
-  check trial.
+- **Round 2:** done, see the next section.
+
+## Stage 5 round 2 (2026-11-04, user-approved): entry + pre10 SmolVLA, same 96 trials
+- **Setup.**
+  - Only the policy changed: `place_mug_cardbox_wristhead_entry_pre10_h16_s1000_seed0/checkpoint_001000`.
+  - Overrides: `robotwin.policy.checkpoint=<that> robotwin.policy.frame=entry`.
+  - The world + pre10 model was dropped because it is worse offline.
+  - Same scenes, seeds, plan, `perceived_side`, 10 mm tolerance, controller and selectors as round 1.
+- **Checks before the trials:**
+  - Server `--dry-run`: frame = entry, from `entry_vla_contract.json`.
+  - Server `--self-test` on a round 1 frame 0: (16, 10), finite, 0.55 s.
+  - Deploy `--dry-run` passed.
+  - One hand-off check trial: the first VLA step is 3.6-3.9 mm / 0.5-0.7 deg, a normal step, so no jump at the hand-off.
+- **Runs:** 3 chains (`run_stage5_chain.sh`, launcher `round2/logs/launch_v2.sh`), 3 SmolVLA servers on GPU 0 (ports
+  6040-6042), 10:33-11:37. All runs ended rc=0.
+- **Results** (round 1 -> round 2):
+
+  | Entry selector | Test | Fresh | All |
+  |---|---|---|---|
+  | dataset (LABELLED ORACLE) | 4/9 -> 0/9 [0.00, 0.30] | - | 4/9 -> 0/9 |
+  | predicted (4B) | 1/9 -> 0/9 | 9/20 -> 4/20 [0.08, 0.42] | 10/29 -> 4/29 [0.05, 0.31] |
+  | predicted_q38 | 0/9 -> 0/9 | 5/20 -> 6/20 [0.15, 0.52] | 5/29 -> 6/29 [0.10, 0.38] |
+  | nearest_demo | 1/9 -> 0/9 | 9/20 -> 6/20 [0.15, 0.52] | 10/29 -> 6/29 [0.10, 0.38] |
+
+  All selectors together: 29/96 [0.22, 0.40] -> 16/96 [0.11, 0.25].
+- **Failures** (task predicate false / termination rule failure / transit not arrived / VLA timeout):
+  - oracle 0/0/3/6;
+  - predicted 11/0/0/14;
+  - q38 10/1/0/12;
+  - nearest_demo 10/2/0/11.
+  - No candidate was ever rejected by the planner.
+- **Diagnosis:**
+  - All 43 VLA timeouts (round 1: 1) are in S1, the pick. The gripper is mostly still open while touching the mug.
+  - Oracle scene 17 trial 1: the new policy predicts the close at chunk index >= 10 in every query. Only 8 actions run
+    per query, so the close is pushed back each time and never executed.
+  - The old policy on the same entry brings the close into the executed 8 within 2 queries.
+  - This is a policy timing failure, not an entry error, since the oracle entry fails the same way.
+  - Hypothesis, not tested: the pre-entry rows teach "close is ~10 frames away" near the entry.
+  - Untested checks: offline close timing on from-entry segments; executing all 16 actions per chunk.
+- **Latency.**
+  - Local: VLA query 0.25-0.34 s mean (p95 <= 0.53 s); entry selection 6.2-8.8 s mean (p95 <= 16 s).
+  - Server: q38 detector HTTP 5.0 s mean (p95 5.2 s).
+- **Outputs:** `runs/deploy/stage5_place_mug_cardbox/round2/` (runs `0_handoff_check`, `1_`..`7_` as round 1, logs) and
+  the README round 2 section, on the server and copied locally. The server paths `runs/deploy/mug_v2_*` are links into it.
+  SmolVLA servers stopped; Qwen3.8 on GPU 1 untouched.
 
 ## SmolVLA binary gripper state (2026-11-04)
 
