@@ -128,6 +128,9 @@ def labels(cfg):
         out.append("arms: skills the plan left to either arm use the side of the first grasp object's frame-0 "
                    "centroid (perception, no demo)")
     out.append("motion phase keeps the gripper command of the arm's previous VLA phase")
+    comp = cfg["robotwin"].get("compute")
+    if comp:
+        out.append(f"compute: local robot computer = {comp['local']}; server = {comp['server']}")
     if cfg["robotwin"]["backend"].get("ready_joints") is not None:
         out.append("start and retreat: joint-space move to the fr3 ready configuration (no collision check)")
     if ex.get("lift_after_grasp_m"):

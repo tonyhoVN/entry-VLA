@@ -63,7 +63,7 @@ def summarize(records: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     recs = list(records)
     n = len(recs)
     ok = [bool((r.get("task_success_predicate") or {}).get("value")) for r in recs]
-    vla_lat, entry_wall, sel_rank, rejected = [], [], [], 0
+    vla_lat, entry_wall, entry_server, sel_rank, rejected = [], [], [], [], 0
     for r in recs:
         for q in r.get("policy_queries") or []:
             if q.get("server_latency_s") is not None:
@@ -73,6 +73,10 @@ def summarize(records: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
             e = m.get("entry") or {}
             if "wall_s" in e:
                 entry_wall.append(float(e["wall_s"]))
+            for sel in ((e.get("info") or {}).get(k) or {} for k in ("predicted", "nearest_demo")):
+                for v in sel.values():
+                    if v.get("predictor_server_s") is not None:
+                        entry_server.append(float(v["predictor_server_s"]))
             for a, rk in (e.get("selected_rank") or {}).items():
                 sel_rank.append(int(rk))
             for a, tried in (m.get("candidates_tried") or {}).items():
@@ -86,7 +90,10 @@ def summarize(records: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
                           "success": s, "failure": failure_category(r)} for r, s in zip(recs, ok)],
             "failure_categories": dict(Counter(c for c in map(failure_category, recs) if c)),
             "time_per_trial_incl_failures": {"sim_s": stat(sim), "wall_s": stat(wall)},
-            "latency": {"vla_query_server_s": stat(vla_lat), "entry_selection_wall_s": stat(entry_wall)},
+            # local = robot computer (sim, SmolVLA server, entry predictor child); server = calls to a remote model
+            # server (the q38 detector's Qwen3.8 HTTP calls, included in the entry wall time as well)
+            "latency": {"local": {"vla_query_s": stat(vla_lat), "entry_selection_wall_s": stat(entry_wall)},
+                        "server": {"entry_detector_http_s": stat(entry_server)}},
             "entry_candidates": {"selected_rank": dict(Counter(sel_rank)), "rejected_by_planner": rejected},
             "note": "success = simulator task predicate (labelling only); every started trial is in the denominator"}
 
@@ -98,8 +105,9 @@ def markdown(name: str, s: Dict[str, Any]) -> str:
     lines = [f"### {name}", f"- success: {rate}",
              f"- failures: {s['failure_categories'] or 'none'}",
              f"- time per trial incl. failures: sim {_fmt(t['sim_s'])}, wall {_fmt(t['wall_s'])}",
-             f"- latency: VLA query {_fmt(s['latency']['vla_query_server_s'])}, entry selection "
-             f"{_fmt(s['latency']['entry_selection_wall_s'])}",
+             f"- latency, local: VLA query {_fmt(s['latency']['local']['vla_query_s'])}, entry selection "
+             f"{_fmt(s['latency']['local']['entry_selection_wall_s'])}",
+             f"- latency, server: entry detector HTTP {_fmt(s['latency']['server']['entry_detector_http_s'])}",
              f"- entry candidates: selected rank {s['entry_candidates']['selected_rank']}, rejected by the planner "
              f"{s['entry_candidates']['rejected_by_planner']}",
              "- per seed: " + ", ".join(f"{p['scene']}#{p['trial']}={'ok' if p['success'] else p['failure']}"

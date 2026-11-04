@@ -392,3 +392,13 @@ def test_smolvla_image_preprocessing_and_catalog_without_accepted_records():
                                  "vla_instruction": "pick up the mug", "vla_duration_s": 2.7}])
     cat = tg.library_catalog(idx, "place_mug_cardbox", min_accepted=0)        # s2gt labels are "grounded"
     assert cat[0]["vla_instruction"] == "pick up the mug" and tg.library_catalog(idx, "place_mug_cardbox", 1) == []
+
+
+def test_latency_is_split_into_local_and_server():
+    rec = {"task_success_predicate": {"value": False}, "terminated_by": "plan_finished",
+           "policy_queries": [{"server_latency_s": 0.2}],
+           "skills": [{"motion": {"entry": {"wall_s": 40.0, "info": {"predicted": {"right": {"predictor_server_s": 3.5}}}}}},
+                      {"motion": {"entry": {"wall_s": 30.0, "info": {"nearest_demo": {"left": {"predictor_server_s": None}}}}}}]}
+    lat = summarize([rec])["latency"]
+    assert lat["local"]["vla_query_s"]["n"] == 1 and lat["local"]["entry_selection_wall_s"]["n"] == 2
+    assert lat["server"]["entry_detector_http_s"] == {"mean": 3.5, "median": 3.5, "p95": 3.5, "n": 1}

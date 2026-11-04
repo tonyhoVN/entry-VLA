@@ -158,7 +158,8 @@ class PredictedEntryPredictor(EntryPredictor):
             info[a] = {"object": p.get("object"), "model_text": p.get("model_text"), "centroid_world": p.get("centroid_world"),
                        "n_object_points": p.get("n_object_points"), "sample_spread_m": p.get("sample_spread_m"),
                        "n_candidates": len(cands[a]), "predictor_elapsed_s": p.get("elapsed_s"),
-                       "predictor_wall_s": p.get("wall_s"), "prediction_file": p.get("prediction_file"),
+                       "predictor_wall_s": p.get("wall_s"), "predictor_server_s": p.get("server_s"),
+                       "prediction_file": p.get("prediction_file"),
                        "inputs": "live frame-0 RGB-D (head + both wrists), instruction"}
         return T, {"predicted": info, CANDIDATES_KEY: cands}
 
@@ -221,6 +222,7 @@ class NearestDemoEntryPredictor(EntryPredictor):
             cands[a] = [r["T_WE"] for r in ranked]
             T[a] = cands[a][0]
             info[a] = {"object": p.get("object"), "centroid_world": c.tolist(), "predictor_wall_s": p.get("wall_s"),
+                       "predictor_server_s": p.get("server_s"),
                        "demos": [{k: r[k] for k in ("demo_episode", "group", "centroid_dist_m")} for r in ranked]}
         return T, {"nearest_demo": info, CANDIDATES_KEY: cands}
 

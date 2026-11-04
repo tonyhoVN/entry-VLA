@@ -118,7 +118,10 @@ def main():
            "detector": det.get("name"), "feature_model": feat_id,
            "note": "frame-0 detector+SAM2.1 object cloud (views merged, cross-view check, RGB-D) + diffusion; "
                    "no gripper head",
-           "elapsed_s": round(time.time() - t0, 1)}
+           "elapsed_s": round(time.time() - t0, 1),
+           # time inside HTTP calls to a detector server (qwen38_sam: the Qwen3.8 server); None = local detector
+           "server_s": (round(float(sum(grounder.latencies_s)), 3) if hasattr(grounder, "latencies_s") else None),
+           "server_calls": len(getattr(grounder, "latencies_s", []))}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(out, open(a.out, "w"), indent=1)
     print(json.dumps({k: out[k] for k in ("centroid_world", "n_object_points", "sample_spread_m", "elapsed_s")}),

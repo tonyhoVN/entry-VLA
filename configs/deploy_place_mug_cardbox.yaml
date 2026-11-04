@@ -97,15 +97,19 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     python: ~/miniconda3/envs/entrytrain/bin/python
     script: scripts/entry_model/predict_robotwin_entry.py
     config: configs/entry_model/robotwin_place_mug_cardbox.yaml
-    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt   # NOT trained yet (2026-11-03)
+    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt
     train_cache: data/entry_train/robotwin_place_mug_cardbox_s2gt       # nearest_demo: train split of this cache
     device: cuda:0            # inside the child, after cuda_visible_devices
-    cuda_visible_devices: "1"
+    cuda_visible_devices: "0"   # the local robot computer (robotwin.compute)
     samples: 32
     top: 8                    # ranked candidates written by the predictor
     max_candidates: 8         # candidates the planner may try, best first; all rejected = planning failure
     seed: 0                   # + trial index
     timeout_s: 900
+  compute:                    # stands in for two machines (recorded in every trial's labels); the devices themselves
+                              # are set by entry_model.cuda_visible_devices, GPU= of the smolvla server and of the run
+    local: "GPU 0 (RoboTwin sim, SmolVLA server, entry predictor with Qwen3-VL-4B + SAM 2.1)"
+    server: "GPU 1 (Qwen3.8-27B vLLM, HTTP; used only by the q38 detector variant)"
   arm_allocation: perceived_side   # free-arm skills go to the side of the mug's frame-0 cloud centroid (no demo);
                                    # plan: the graph's arms; scene_demo: the demo's arm (LABELLED ORACLE)
   side_rule: {axis: 0, positive: right}   # world x > 0 -> right arm (the task's expert uses the same rule)
