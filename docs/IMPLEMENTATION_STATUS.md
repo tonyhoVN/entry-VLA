@@ -1272,6 +1272,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   1920x1080 camera at the head-camera pose, an overview from across the table and a mug close-up. Rendered seed 105
   tilted and upright into `round5_tilt45/render_hd/<task>_s105/{head,overview,closeup}.png` (+ views.json), on the server
   and locally.
+- **Better deployment video (2026-11-05, user request):** new options in the deploy config, all off by default:
+  - `robotwin.video_tile` (mosaic tile; `[640, 480]` = native).
+  - `video_crf` (H.264 via ffmpeg, `utils/video_writer.py`).
+  - `video_hd` (extra 1920x1080 scene camera, `sim/robotwin/hd_camera.py`; visualisation only), giving
+    `<k>_hd.mp4` and `_hd_annotated.mp4`.
+  - The annotator scales text and lines with the frame height (capped at 2.5x); `annotate_deploy_video.py --hd --crf`.
+  - Trial 0 of both entry models re-run on the tilted scene with 640x480 tiles, CRF 18 and HD video
+    (`round5_tilt45/hq_video/`). Same outcomes as the originals: current S1 "closed on nothing", F2G success; 320 vs
+    316 frames, so not bit-identical.
+  - Tests: `tests/test_video_quality.py` plus the deploy tests, 47 passed.
 
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 

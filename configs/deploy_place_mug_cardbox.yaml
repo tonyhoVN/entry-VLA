@@ -150,3 +150,12 @@ robotwin:                     # scripts/deploy/run_robotwin_deploy.py (RoboTwin 
     timeout_s: 120
   video: true                 # head | left wrist | right wrist mosaic per control step (episode_<k>.mp4) and a copy
                               # with skill / phase / entry-pose overlays (episode_<k>_annotated.mp4)
+  video_tile: [320, 240]      # mosaic tile per camera (cameras render 640 x 480); [640, 480] = native resolution
+  video_crf: null             # null: OpenCV mp4v; an int: H.264 at that CRF (18 = visually lossless; ffmpeg needed)
+  video_hd:                   # extra scene camera, visualisation only (never a policy or predictor input):
+    enabled: false            # writes episode_<k>_hd.mp4 + _hd_annotated.mp4 (entry_vla/sim/robotwin/hd_camera.py)
+    width: 1920
+    height: 1080
+    fovy_deg: 55
+    view: overview            # overview: across the table, at the object / box midpoint | fixed: eye, target below
+    offset: [0.0, 0.60, 0.45] # overview: camera position relative to that midpoint (m, world)

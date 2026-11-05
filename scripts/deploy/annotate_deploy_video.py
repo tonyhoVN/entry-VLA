@@ -6,7 +6,8 @@ Inputs, written by run_robotwin_deploy.py for one episode:
   episode_<k>.mp4       head | left wrist | right wrist mosaic, one frame per control step
   episode_<k>_cams.npz  per frame: control step, and per camera K (scaled to the tile) and T_WC (camera -> world, OpenCV)
 
-Output: episode_<k>_annotated.mp4. A header names, per arm, the skill (id, name, object, library skill and demo frame of
+Output: episode_<k>_annotated.mp4 (--hd: the HD scene video episode_<k>_hd.mp4 -> episode_<k>_hd_annotated.mp4;
+sizes of text and lines scale with the frame height). A header names, per arm, the skill (id, name, object, library skill and demo frame of
 its entry) and the phase and stage it is in: MOTION (entry / transit / settle / flush) or MANIPULATION (vla), or WAIT
 (retract-wait rule), LIFT (after a pick), PARK (lift + ready pose), READY (move to the ready pose at the start), IDLE. On every tile, the entry pose of each arm's current skill is drawn as a TCP frame
 (x red, y green, z blue, 6 cm), solid during the motion phase, thin during manipulation.
@@ -23,9 +24,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))   # entry_vla
 
 ARMS = ("left", "right")
 ARM_BGR = {"left": (255, 160, 60), "right": (60, 200, 255)}
@@ -88,25 +92,30 @@ def project(K: np.ndarray, T_WC: np.ndarray, p_W: np.ndarray) -> Optional[Tuple[
     return int(round(uv[0])), int(round(uv[1]))
 
 
-def draw_pose(img, K, T_WC, T_WE, arm, x0, w, h, thick, label):
-    """Draw the TCP frame T_WE on the tile at columns [x0, x0 + w), clipped to that tile."""
+def draw_pose(img, K, T_WC, T_WE, arm, x0, w, h, thick, label, header=HEADER, fs=1.0):
+    """Draw the TCP frame T_WE on the tile at columns [x0, x0 + w), clipped to that tile. ``fs``: size factor of
+    lines and text (tile height / 240)."""
     import cv2
     o = project(K, T_WC, T_WE[:3, 3])
     if o is None or not (-w < o[0] < 2 * w and -h < o[1] < 2 * h):
         return
-    tile = img[HEADER:, x0:x0 + w].copy()
+    tile = img[header:, x0:x0 + w].copy()
+    lw = max(1, round(thick * fs))
     for i, col in enumerate(((0, 0, 255), (0, 200, 0), (255, 0, 0))):
         e = project(K, T_WC, T_WE[:3, 3] + 0.06 * T_WE[:3, i])
         if e is not None:
-            cv2.line(tile, o, e, col, thick, cv2.LINE_AA)
-    cv2.circle(tile, o, 4 if thick > 1 else 3, ARM_BGR[arm], -1, cv2.LINE_AA)
+            cv2.line(tile, o, e, col, lw, cv2.LINE_AA)
+    cv2.circle(tile, o, max(3, round((4 if thick > 1 else 3) * fs)), ARM_BGR[arm], -1, cv2.LINE_AA)
     if label:
-        cv2.putText(tile, label, (o[0] + 6, o[1] - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.38, ARM_BGR[arm], 1, cv2.LINE_AA)
-    img[HEADER:, x0:x0 + w] = tile
+        cv2.putText(tile, label, (o[0] + int(6 * fs), o[1] - int(6 * fs)), cv2.FONT_HERSHEY_SIMPLEX, 0.38 * fs,
+                    ARM_BGR[arm], max(1, round(fs)), cv2.LINE_AA)
+    img[header:, x0:x0 + w] = tile
 
 
-def annotate(rec: Dict[str, Any], video_in: str, cams_npz: str, video_out: str) -> int:
+def annotate(rec: Dict[str, Any], video_in: str, cams_npz: str, video_out: str, crf: Optional[int] = None) -> int:
+    """Text, lines and header scale with the tile height (240 px = 1x). ``crf``: H.264 at that CRF, else mp4v."""
     import cv2
+    from entry_vla.utils.video_writer import VideoWriter
     meta = np.load(cams_npz)
     cams = [str(c) for c in meta["cameras"]]
     steps = meta["step"]
@@ -114,7 +123,9 @@ def annotate(rec: Dict[str, Any], video_in: str, cams_npz: str, video_out: str) 
     fps = cap.get(cv2.CAP_PROP_FPS) or 16.0
     w_all, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     w = w_all // len(cams)
-    out = cv2.VideoWriter(video_out, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w_all, h + HEADER))
+    fs = min(h / 240.0, 2.5)                              # 240-px tiles = 1x; capped so HD keeps a slim header
+    hdr = int(round(HEADER * fs / 2) * 2)                 # even, for H.264
+    out = VideoWriter(video_out, fps, (w_all, h + hdr), crf)
     i = 0
     while True:
         ok, frame = cap.read()
@@ -123,23 +134,28 @@ def annotate(rec: Dict[str, Any], video_in: str, cams_npz: str, video_out: str) 
         if i >= len(steps):
             raise ValueError(f"{video_in} has more frames than {cams_npz} ({len(steps)})")
         k = int(steps[i])
-        img = np.zeros((h + HEADER, w_all, 3), np.uint8)
-        img[HEADER:] = frame
+        img = np.zeros((h + hdr, w_all, 3), np.uint8)
+        img[hdr:] = frame
+        t1 = max(1, round(fs))
         for row, arm in enumerate(ARMS):
             s = arm_status(rec, arm, k)
-            y = 18 + 22 * row
-            cv2.putText(img, f"{arm[0].upper()}", (6, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, ARM_BGR[arm], 2, cv2.LINE_AA)
+            y = int((18 + 22 * row) * fs)
+            cv2.putText(img, f"{arm[0].upper()}", (int(6 * fs), y), cv2.FONT_HERSHEY_SIMPLEX, 0.5 * fs, ARM_BGR[arm],
+                        2 * t1, cv2.LINE_AA)
             tag = s["phase"] + (f": {s['stage']}" if s["stage"] and s["skill"] is not None else "")
-            cv2.putText(img, tag, (24, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, PHASE_BGR[s["phase"]], 1, cv2.LINE_AA)
+            cv2.putText(img, tag, (int(24 * fs), y), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * fs, PHASE_BGR[s["phase"]], t1,
+                        cv2.LINE_AA)
             txt = skill_text(s["skill"], arm) if s["skill"] is not None else s["stage"]
-            cv2.putText(img, txt, (205, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 235, 235), 1, cv2.LINE_AA)
+            cv2.putText(img, txt, (int(205 * fs), y), cv2.FONT_HERSHEY_SIMPLEX, 0.42 * fs, (235, 235, 235), t1,
+                        cv2.LINE_AA)
             if s["skill"] is None or (T := entry_T(s["skill"], arm)) is None:
                 continue
             thick = 2 if s["phase"] == "MOTION" else 1
             for j, c in enumerate(cams):
                 draw_pose(img, meta[f"K/{c}"][i], meta[f"T_WC/{c}"][i], T, arm, j * w, w, h, thick,
-                          f"{arm[0].upper()} entry" if thick > 1 else "")
-        cv2.putText(img, f"step {k}", (w_all - 80, 58), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1, cv2.LINE_AA)
+                          f"{arm[0].upper()} entry" if thick > 1 else "", header=hdr, fs=fs)
+        cv2.putText(img, f"step {k}", (w_all - int(80 * fs), int(58 * fs)), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * fs,
+                    (200, 200, 200), t1, cv2.LINE_AA)
         out.write(img)
         i += 1
     cap.release()
@@ -150,11 +166,16 @@ def annotate(rec: Dict[str, Any], video_in: str, cams_npz: str, video_out: str) 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--episode", required=True, help="episode_<k>.json; the .mp4 and _cams.npz sit next to it")
-    ap.add_argument("--out", default=None, help="default: episode_<k>_annotated.mp4 next to the input")
+    ap.add_argument("--hd", action="store_true", help="annotate the HD scene video (<k>_hd.mp4 + <k>_hd_cams.npz)")
+    ap.add_argument("--crf", type=int, default=None, help="H.264 CRF (0-51, 18 = visually lossless); default mp4v")
+    ap.add_argument("--out", default=None, help="default: episode_<k>[_hd]_annotated.mp4 next to the input")
     ap.add_argument("--dry-run", action="store_true", help="check that the inputs exist and agree; write nothing")
     a = ap.parse_args()
+    if a.crf is not None and not 0 <= a.crf <= 51:
+        raise SystemExit("--crf in [0, 51]")
     base = os.path.splitext(a.episode)[0]
-    video, cams = base + ".mp4", base + "_cams.npz"
+    vbase = base + ("_hd" if a.hd else "")
+    video, cams = vbase + ".mp4", vbase + "_cams.npz"
     missing = [p for p in (a.episode, video, cams) if not os.path.exists(p)]
     if missing:
         raise SystemExit(f"missing inputs: {missing}")
@@ -164,8 +185,8 @@ def main():
         n = len(np.load(cams)["step"])
         print(f"dry run: {len(rec.get('skills', []))} skills, {n} frames of camera metadata; nothing written")
         return
-    out = a.out or base + "_annotated.mp4"
-    print(f"{annotate(rec, video, cams, out)} frames -> {out}")
+    out = a.out or vbase + "_annotated.mp4"
+    print(f"{annotate(rec, video, cams, out, crf=a.crf)} frames -> {out}")
 
 
 if __name__ == "__main__":

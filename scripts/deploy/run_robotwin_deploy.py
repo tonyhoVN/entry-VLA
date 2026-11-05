@@ -161,6 +161,14 @@ def entry_paths(rt, ep):
 def check(cfg, eps, seeds=None):
     rt, ex, errs = cfg["robotwin"], cfg["execution"], []
     src = entry_source(cfg)
+    tile = rt.get("video_tile") or (320, 240)
+    if len(tile) != 2 or not all(isinstance(v, int) and 64 <= v <= 1920 and v % 2 == 0 for v in tile):
+        errs.append("robotwin.video_tile: [width, height], even ints in [64, 1920]")
+    if rt.get("video_crf") is not None and not 0 <= int(rt["video_crf"]) <= 51:
+        errs.append("robotwin.video_crf: null (mp4v) or an H.264 CRF in [0, 51]")
+    hd = rt.get("video_hd") or {}
+    if hd.get("enabled") and hd.get("view", "overview") not in ("overview", "fixed"):
+        errs.append("robotwin.video_hd.view: overview | fixed")
     if seeds:
         if len(seeds) > 100 or min(seeds) < 0:
             errs.append("seeds: 1-100 non-negative RoboTwin seeds")
@@ -241,38 +249,60 @@ def scene_graph(graph, entry, mode):
 
 class VideoSink:
     """Mosaic video (one frame per observation) plus, per frame, the control step, each camera's K (scaled to the
-    320 x 240 tile) and T_WC, each arm's measured TCP (T_WE/<arm>) and, from the oracle diagnostics, each task actor's
-    position (actor/<name>, labelling only), saved to ``<video>_cams.npz`` on release (annotate_deploy_video.py)."""
+    tile, robotwin.video_tile, default 320 x 240) and T_WC, each arm's measured TCP (T_WE/<arm>) and, from the oracle
+    diagnostics, each task actor's position (actor/<name>, labelling only), saved to ``<video>_cams.npz`` on release
+    (annotate_deploy_video.py). ``crf``: H.264 at that CRF (robotwin.video_crf), else mp4v. ``hd``: optional callable
+    () -> (rgb, K, T_WC) of an extra scene camera (robotwin.video_hd; visualisation only), written to <video>_hd.mp4 with
+    its own <video>_hd_cams.npz (camera "hd")."""
 
-    def __init__(self, path, fps, cams):
+    def __init__(self, path, fps, cams, tile=(320, 240), crf=None, hd=None):
         import cv2
-        self.cv2, self.path, self.cams = cv2, path, cams
-        self.w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320 * len(cams), 240))
+        from entry_vla.utils.video_writer import VideoWriter
+        self.cv2, self.path, self.cams, self.tile, self.hd = cv2, path, cams, (int(tile[0]), int(tile[1])), hd
+        self.fps, self.crf, self.VideoWriter = fps, crf, VideoWriter
+        self.w = VideoWriter(path, fps, (self.tile[0] * len(cams), self.tile[1]), crf)
         self.meta = {"step": [], **{f"K/{c}": [] for c in cams}, **{f"T_WC/{c}": [] for c in cams},
                      "T_WE/left": [], "T_WE/right": []}
+        self.hd_path = os.path.splitext(path)[0] + "_hd.mp4"
+        self.hd_w, self.hd_meta = None, {"step": [], "K/hd": [], "T_WC/hd": [], "T_WE/left": [], "T_WE/right": []}
 
     def __call__(self, obs):
         cv2 = self.cv2
-        tiles = [cv2.resize(obs.cameras[c].rgb, (320, 240), interpolation=cv2.INTER_AREA) for c in self.cams]
+        tw, th = self.tile
+        fs = th / 240.0
+        tiles = [cv2.resize(obs.cameras[c].rgb, (tw, th), interpolation=cv2.INTER_AREA) for c in self.cams]
         img = cv2.cvtColor(cv2.hconcat(tiles), cv2.COLOR_RGB2BGR)
-        cv2.putText(img, f"step {obs.step}  t={obs.time:.2f}s", (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        cv2.putText(img, f"step {obs.step}  t={obs.time:.2f}s", (int(6 * fs), int(18 * fs)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5 * fs, (255, 255, 255), max(1, round(fs)), cv2.LINE_AA)
         self.w.write(img)
         self.meta["step"].append(obs.step)
         for c in self.cams:
             cam = obs.cameras[c]
-            S = np.diag([320.0 / cam.width, 240.0 / cam.height, 1.0])
+            S = np.diag([tw / cam.width, th / cam.height, 1.0])
             self.meta[f"K/{c}"].append(S @ cam.K)
             self.meta[f"T_WC/{c}"].append(cam.T_WC)
         for a in ("left", "right"):
             self.meta[f"T_WE/{a}"].append(obs.arms[a].T_WE)
         for k, v in ((obs.oracle.get("diagnostics") or {}).get("actor_xyz") or {}).items():
             self.meta.setdefault(f"actor/{k}", []).append(v)
+        if self.hd is not None:
+            rgb, K, T_WC = self.hd()
+            if self.hd_w is None:
+                self.hd_w = self.VideoWriter(self.hd_path, self.fps, (rgb.shape[1], rgb.shape[0]), self.crf)
+            self.hd_w.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            for k, v in (("step", obs.step), ("K/hd", K), ("T_WC/hd", T_WC), ("T_WE/left", obs.arms["left"].T_WE),
+                         ("T_WE/right", obs.arms["right"].T_WE)):
+                self.hd_meta[k].append(v)
 
     def release(self):
         self.w.release()
         n = len(self.meta["step"])
         np.savez(os.path.splitext(self.path)[0] + "_cams.npz", cameras=np.array(self.cams),
                  **{k: np.asarray(v) for k, v in self.meta.items() if len(v) == n})
+        if self.hd_w is not None:
+            self.hd_w.release()
+            np.savez(os.path.splitext(self.hd_path)[0] + "_cams.npz", cameras=np.array(["hd"]),
+                     **{k: np.asarray(v) for k, v in self.hd_meta.items()})
 
 
 def scene_list(cfg, a):
@@ -456,7 +486,14 @@ def deploy(env, args, a, cfg, graphs, scenes, entries):
                     p.new_trial()
             try:
                 if rt["video"]:
-                    backend.frame_sink = writer = VideoSink(os.path.join(a.out, f"{key}.mp4"), fps, cams)
+                    hd = None
+                    if (rt.get("video_hd") or {}).get("enabled"):
+                        from entry_vla.sim.robotwin.hd_camera import HDSceneCamera
+                        hd_cam = HDSceneCamera(rt["video_hd"])
+                        hd = lambda: hd_cam(backend.env)  # noqa: E731
+                    backend.frame_sink = writer = VideoSink(os.path.join(a.out, f"{key}.mp4"), fps, cams,
+                                                            tile=rt.get("video_tile") or (320, 240),
+                                                            crf=rt.get("video_crf"), hd=hd)
                 obs = backend.reset(seed=seed, episode=sc["episode"] if sc["episode"] is not None else 0)
                 if perceive:
                     frame0["path"] = backend.save_frame0(os.path.join(a.out, f"{key}_frame0_rgbd.npz"))
@@ -496,12 +533,16 @@ def deploy(env, args, a, cfg, graphs, scenes, entries):
                 json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
             records.append(json.load(open(path)))
             if writer is not None:
-                try:
-                    n = annotate_video(records[-1], writer.path, os.path.splitext(writer.path)[0] + "_cams.npz",
-                                       os.path.join(a.out, f"{key}_annotated.mp4"))
-                    print(f"annotated video: {n} frames", flush=True)
-                except Exception:
-                    print(traceback.format_exc(), flush=True)
+                jobs = [(writer.path, f"{key}_annotated.mp4")]
+                if writer.hd_w is not None:
+                    jobs.append((writer.hd_path, f"{key}_hd_annotated.mp4"))
+                for vin, vout in jobs:
+                    try:
+                        n = annotate_video(records[-1], vin, os.path.splitext(vin)[0] + "_cams.npz",
+                                           os.path.join(a.out, vout), crf=rt.get("video_crf"))
+                        print(f"annotated video {vout}: {n} frames", flush=True)
+                    except Exception:
+                        print(traceback.format_exc(), flush=True)
             row = {"scene": sc["scene"], "trial": t, "seed": seed,
                    "task_success": out.get("task_success_predicate", {}).get("value"),
                    "all_skills_succeeded": out.get("all_skills_succeeded"), "terminated_by": out.get("terminated_by"),
