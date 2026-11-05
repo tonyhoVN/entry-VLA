@@ -1223,6 +1223,33 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   without .npz. Logs and helpers (`r3_common.sh`, `r3_handoff.py`) are in `round3_lift30/logs/`. SmolVLA servers
   stopped.
 
+## Stage 5 round 4 (2026-11-05, user-requested): F2G object-frame entry model in deployment, 29 trials
+- **Setup.**
+  - Entry model: `objf_compare/objf_f2gobj_seed0/best.pt` (chosen by val among 3 seeds), config
+    `robotwin_place_mug_cardbox_objf_f2g.yaml`, cache `..._s2gt_objf_f2g`, all as `robotwin.entry_model.*` overrides.
+  - Everything else as round 3 `orig`: original SmolVLA, lift 0.30 m, predicted entry, test 11/13/17 x 3 + fresh
+    100-119.
+  - Launcher `round4_objf_f2g/logs/r4_launch.sh`: 2 chains, SmolVLA ports 6060/6061.
+- **Checks before the trials:**
+  - First end-to-end run of the object-frame predict, on a round 3 scene 11 frame: pick and insert.
+  - Top candidates were 1.8 cm (pick) and 4 cm (place) from the current model's; the mug's F2G pose was 1.6 cm from
+    its centroid.
+  - Deploy `--dry-run` passed; deploy-side files identical to the server.
+- **Results:**
+
+  | Entry model | Test | Fresh | All |
+  |---|---|---|---|
+  | current, round 3 | 2/9 | 13/20 | 15/29 [0.34, 0.69] |
+  | F2G object frame | 0/9 | 8/20 | 8/29 [0.15, 0.46] |
+
+  - Failures (predicate / termination / transit / timeout): 17/4/0/0, vs 10/4/0/0 for the current model.
+  - No planner rejections.
+  - Same fresh seeds: both succeed 5, new only 3, current only 8. Sign test p = 0.23 (not significant).
+  - The drop is consistent with the offline rotation result (val 0.76 vs 0.47 rad).
+- **Latency (local):** entry selection 7.5-7.8 s mean, including F2G-Pose.
+- **Outputs:** `runs/deploy/mug_cardbox/round4_objf_f2g/` plus the README round 4 section; on the server, and
+  locally without .npz. SmolVLA servers stopped.
+
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
 - **State:** the gripper slot (index 9) of the SmolVLA state is binary. It is 1 (closed) when the measured opening is
