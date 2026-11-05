@@ -1250,6 +1250,25 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Outputs:** `runs/deploy/mug_cardbox/round4_objf_f2g/` plus the README round 4 section; on the server, and
   locally without .npz. SmolVLA servers stopped.
 
+## Stage 5 round 5 (2026-11-05, user-requested): tilted-mug test scene, both entry models, 3 + 3 trials
+- **New task** `place_mug_cardbox_tilt45` (commit cab214a, deploy only; `play_once` raises).
+  - Base layout of place_mug_cardbox.
+  - Handle turned to world y by a yaw sweep of the collision AABB, which also gives the body radius and height.
+  - Mug tilted 45 deg about its bottom, top away from the box.
+  - Static cradle: ramp plate plus stop plate, then 500 settle steps.
+  - Instruction json copied from place_mug_cardbox. Linked on the server (`ext/RoboTwin/envs`,
+    `description/task_instruction`).
+- **Scene check:** `scripts/robotwin/check_tilt_scene.py` (seed 105, sim, 1 reset): settled tilt 44.9 deg, 0 drift
+  over 500 steps; images in `round5_tilt45/scene_check/`.
+- **Deploy:** seed 105, `trials_per_scene=3`, `robotwin.task=place_mug_cardbox_tilt45`, original SmolVLA, lift 0.30 m,
+  predicted entry; launcher `round5_tilt45/logs/r5_launch.sh`.
+- **Results:** current model 1/3, F2G object frame 2/3. Both models were 1/1 on the upright seed 105. Every failure is
+  "closed on nothing" at the pick.
+- **Pick entry:** current model stays straight down (1.5-2.6 deg); F2G object frame tilts 27-28 deg toward the mug
+  axis (upright: 1.5 deg). 3 trials each, so anecdotal.
+- **Outputs:** `runs/deploy/mug_cardbox/round5_tilt45/` plus the README round 5 section; on the server, and locally
+  without .npz. SmolVLA servers stopped.
+
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
 - **State:** the gripper slot (index 9) of the SmolVLA state is binary. It is 1 (closed) when the measured opening is
