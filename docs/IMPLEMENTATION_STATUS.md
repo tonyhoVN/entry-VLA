@@ -1268,6 +1268,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   axis (upright: 1.5 deg). 3 trials each, so anecdotal.
 - **Outputs:** `runs/deploy/mug_cardbox/round5_tilt45/` plus the README round 5 section; on the server, and locally
   without .npz. SmolVLA servers stopped.
+- **HD stills (2026-11-05, user request):** `scripts/robotwin/render_scene_hd.py`: reset of a task seed, one
+  1920x1080 camera at the head-camera pose, an overview from across the table and a mug close-up. Rendered seed 105
+  tilted and upright into `round5_tilt45/render_hd/<task>_s105/{head,overview,closeup}.png` (+ views.json), on the server
+  and locally.
 
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
