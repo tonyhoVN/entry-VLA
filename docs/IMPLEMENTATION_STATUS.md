@@ -1248,3 +1248,5 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   set `robotwin.policy.checkpoint` to that checkpoint, `frame: world`, `gripper_state: binary`.
 
 - 2026-11-04: Added native method tables to Project Note, tab `t.4re5n6deb27a`: stages, event fusion, phase templates and all 15 skill names. Document ID `1wEjgzkl4x8bAMeRYQwtCPS6mS_A8Pr002V-5YQiFx5Y`. Verified all 181 cell values, preserved other tabs, and visually checked PDF pages with repeating table headers. Explained shared event families, wrist-only limitations and the existing soft-hand tip-offset mismatch. No code/config changes or inference.
+
+- 2026-11-05: Rewrote Project Note method tab (`t.4re5n6deb27a`, document `1wEjgzkl4x8bAMeRYQwtCPS6mS_A8Pr002V-5YQiFx5Y`) for paper explanation: all 15 skills with illustrative binary C/H/M/R/S/T/V/B evidence and examples, event-based inter-skill transitions, and within-skill MP/VLA phases. Explicitly separates semantic names from event families and missing observations from No. Verified 206 table cells, other tabs preserved (excluding expiring image URLs), and rendered PDF pages. No code/config/runtime changes.
