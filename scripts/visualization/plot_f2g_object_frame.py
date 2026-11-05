@@ -143,15 +143,15 @@ def main():
         tip = project(v.K, t + R[:, k] * size.max() * 0.6)[0]
         ax.plot([o[0], tip[0]], [o[1], tip[1]], c=AXIS_COLORS[k], lw=2.5, label=f"object {'xyz'[k]}")
     L_tcp = size.max() * 0.45
-    for name, c, p, Rp, samp, _ in poses:                    # TCP: marker + approach (hand x, RoboTwin) solid + hand z dotted
+    for name, c, p, Rp, samp, _ in poses:                    # TCP: marker (colour = model) + RGB axes
         uv = project(v.K, to_cam(p))[0]
         if samp is not None:
             su = project(v.K, to_cam(samp))
             ax.scatter(su[:, 0], su[:, 1], s=5, c=c, alpha=0.5)
         ax.scatter(*uv, s=40, c=c, marker="x", zorder=5, label=name.split(":")[0])
-        for k, ls in ((0, "-"), (2, ":")):
+        for k in range(3):                                   # RGB triad: demo dash-dot, predictions solid
             tip = project(v.K, to_cam(p + Rp[:, k] * L_tcp))[0]
-            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=c, lw=2, ls=ls)
+            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=AXIS_COLORS[k], lw=2, ls="-." if samp is None else "-")
     pad = 1.2 * max(x1 - x0, y1 - y0)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     ax.set_xlim(max(cx - pad, 0), min(cx + pad, v.rgb.shape[1]))
@@ -177,8 +177,9 @@ def main():
             if samp is not None:
                 ax.scatter(*samp.T, c=c, s=6, alpha=0.5, depthshade=False)
             ax.scatter(*p, c=c, s=40, marker="x", depthshade=False, label=name if j == 0 else None)
-            for k, ls in ((0, "-"), (2, ":")):
-                ax.plot(*np.stack([p, p + Rp[:, k] * L * 0.6]).T, c=c, lw=2, ls=ls)
+            for k in range(3):
+                ax.plot(*np.stack([p, p + Rp[:, k] * L * 0.6]).T, c=AXIS_COLORS[k], lw=2,
+                        ls="-." if samp is None else "-")
         pts = np.vstack([P, corners_O] + [p[None] for _, _, p, _, _, _ in poses])
         mid, r = (pts.max(0) + pts.min(0)) / 2, (pts.max(0) - pts.min(0)).max() / 2
         ax.set_xlim(mid[0] - r, mid[0] + r), ax.set_ylim(mid[1] - r, mid[1] + r), ax.set_zlim(mid[2] - r, mid[2] + r)
@@ -188,9 +189,9 @@ def main():
         ax.tick_params(labelsize=6)
         if j == 1:                                              # top view: the up axis points at the viewer
             ax.set_yticklabels([]), ax.set_ylabel("")
-        ax.set_title(f"({'bc'[j]}) merged cloud in the F2G object frame ({len(P)} pts)\n"
-                     f"{'view from the side' if j == 0 else 'top view (looking down -y_O)'}; entry TCP x: solid = approach "
-                     f"(hand x), dotted = hand z", fontsize=9)
+        ax.set_title(f"({'bc'[j]}) merged cloud in the F2G object frame, "
+                     f"{'side view' if j == 0 else 'top view'}\n"
+                     f"TCP axes x (approach) / y / z = R / G / B; demo dash-dot, predictions solid", fontsize=9)
         if j == 0:
             ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(-0.05, 1.02))
     fig.suptitle(f"{e['task']} {e['episode']} {e['skill_id']} {e['skill']} ({e['arm']} arm), object {e['object']!r}; "
