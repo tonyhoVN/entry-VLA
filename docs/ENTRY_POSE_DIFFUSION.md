@@ -441,3 +441,28 @@ val, against 0.44 rad in the centroid frame. The rotation error comes from the f
 code. Feeding F2G object-frame points gives the best test position (5.0 cm) but the worst val position (7.7 cm), so we
 read it as noise (6 test samples, 6 val samples). Training is faster with a precomputed feature (15-38 s per run).
 
+**Retrained on the recollected demos (2026-11-05).** The 20 place_mug_cardbox demos were recollected on 2026-11-04
+(seeds 0-9, 11-19, 21; the skill library was rebuilt from them). Frame 0 was re-rendered (RGB matches the recorded
+frame to 0.5-1.2 grey levels mean absolute difference). Same split indices as the SmolVLA export of these demos
+(val 14/16/18, test 11/13/17); the arms changed, so val now has 2 left-arm episodes and test 1. Two methods, three seeds
+each, identical settings to the runs above:
+- Method 1 (the stage 4 model): position relative to the object-cloud centroid, rotation in world axes; inputs:
+  instruction text, PointNet++ on the merged cloud, head image crop, world centroid.
+- Method 2: pose (position and rotation) relative to the F2G-estimated object pose; inputs: instruction text,
+  PointNet++ on the object-frame cloud.
+
+| Recollected demos | Val medoid | Val min-over-K | Test medoid | Test min-over-K |
+|---|---|---|---|---|
+| Method 1 | 0.078 ± 0.002 / 0.44 ± 0.05 | 0.073 / 0.37 | 0.062 ± 0.003 / 0.52 ± 0.05 | 0.051 / 0.40 |
+| Method 2 | 0.078 ± 0.002 / 0.79 ± 0.01 | 0.063 / 0.71 | 0.056 ± 0.001 / 0.82 ± 0.06 | 0.045 / 0.68 |
+| Nearest demo, centroid frame | 0.063 / 0.73 | | 0.080 / 0.35 | |
+| Mean entry, centroid frame | 0.067 / 0.64 | | 0.069 / 0.34 | |
+
+The ordering is the same as on the earlier demos: equal position, and the object frame roughly doubles the rotation
+error. Neither method beats the simple baselines here: the nearest demo is closer in position on val (6.3 cm vs
+7.8 cm), and the mean entry is closer in rotation on test (0.34 vs 0.52 rad). With 6 samples per split we read this as
+no measurable learned gain over the baselines on these demos. The numbers are not comparable one-to-one with the
+earlier table (different scenes in each split). Detection: at frame 0 the wrist cameras of the new demos do not see
+the box (both wrists return the same object about 0.1-0.3 m away from the head's box cloud); the cross-view check
+rejects those views in 30 of 40 samples, so most box clouds are head-only. The head detection was present in all 40.
+

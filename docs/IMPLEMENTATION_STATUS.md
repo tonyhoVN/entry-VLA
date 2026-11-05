@@ -1034,6 +1034,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `..._s2gt_objf_f2g`, config `robotwin_place_mug_cardbox_objf_f2g.yaml`, runner `run_objframe_f2g_compare.sh`;
   predict re-encodes in the object frame when the cache index says `geo.frame: object` (not run end to end). Result,
   3 seeds: no gain; object-frame rotation stays 0.80-0.91 rad (val) for every shape input vs 0.44 in the centroid frame.
+- **Entry Methods 1 and 2 on the 2026-11-04 demos (2026-11-05, user-requested):** old frame-0 renders moved to
+  `data/entry_process/fr3duo_soft_stale_mug_demos_1103/robotwin_frame0_rgbd/` (the 6 old caches' `index.json` frame0
+  updated), 20 episodes re-rendered. Configs `robotwin_place_mug_cardbox_d1104{,_objf}.yaml`, runner
+  `scripts/entry_model/run_d1104_methods.sh`. Deployable seed-0 checkpoints `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104{,_objf}/best.pt`
+  (stage 5 still points to the old ones), seeds 1-2 in `runs/entry_diffusion/d1104_compare/`. Result (3 seeds): Method 1
+  val 7.8 cm / 0.44 rad, test 6.2 cm / 0.52; Method 2 val 7.8 / 0.79, test 5.6 / 0.82; neither beats the nearest-demo
+  or mean-entry baselines. Box wrist views rejected in 30/40 samples (head-only box clouds). Table in
+  `docs/ENTRY_POSE_DIFFUSION.md` §9.
+- **Open: gripper symmetry axis.** RoboTwin's approach axis is hand x, but `entry_pose_eval.RZ_PI` (metrics, target
+  canonicalisation) assumes z. No training target was flipped (checked, 0/40 in three runs); the reported symmetric
+  rotation errors use the wrong symmetry. Not fixed (awaiting the user).
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.
