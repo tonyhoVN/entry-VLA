@@ -1173,6 +1173,43 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   the README round 2 section, on the server and copied locally.
   SmolVLA servers stopped; Qwen3.8 on GPU 1 untouched.
 
+## Stage 5 round 3 (2026-11-04, user-approved): lift 0.30 m, 3 SmolVLA checkpoints, predicted entry, 87 trials
+- **Changes.**
+  - `execution.lift_after_grasp_m` 0.10 -> 0.30 in `configs/deploy_place_mug_cardbox.yaml` (commit d1b062c, user
+    decision after rounds 1-2).
+  - Selector: predicted (4B) only.
+  - Checkpoints: original (entry frame), entry_pre10 (entry frame), world_pre10 (world frame).
+  - The server's SmolVLA client, policy server, `smolvla_io.py` and deploy config were synced to the repo (binary
+    gripper commits). All three checkpoints resolve as continuous gripper state.
+- **Cleanup (user request):** all .mp4 / .npz of rounds 1-2 deleted on the server and locally (1.2 GB -> 8 MB each).
+  Kept: README, metrics, summaries, trial JSONs, logs, 0_plan.
+- **Checks before the trials:**
+  - Server `--dry-run` for each checkpoint.
+  - Deploy `--dry-run` x 3.
+  - Local `tests/test_deploy_stage5.py tests/test_deploy.py`: 44 passed.
+  - One world_pre10 check trial (`0_check_wpre10`): the first VLA step jumped 58 mm / 14 deg, then "closed on nothing".
+- **Results** (Wilson 95 %; test 11/13/17 x 3 + fresh 100-119):
+
+  | Policy | Test | Fresh | All (0.30 m) | All at 0.10 m |
+  |---|---|---|---|---|
+  | original | 2/9 | 13/20 | 15/29 [0.34, 0.69] | 10/29 (r1) |
+  | entry_pre10 | 3/9 | 8/20 | 11/29 [0.23, 0.56] | 4/29 (r2) |
+  | world_pre10 | 2/9 | 2/20 | 4/29 [0.05, 0.31] | - |
+
+- **Failures** (predicate false / termination rule / transit / VLA timeout):
+  - original 10/4/0/0;
+  - entry_pre10 5/1/0/12;
+  - world_pre10 14/10/0/1.
+  - No planner rejections; all 59 lifts arrived.
+- **Hand-off, first VLA step:** world_pre10 median 37 mm / 10 deg (p90 18 cm, max 27 cm); relative policies median
+  2.4 mm.
+  - Read as an absolute policy pulling toward its training-state mean (scene 11 hand-off near the edge of the train
+    range in y), not a frame bug. Not proven.
+- **Confound:** client/server code changed between rounds as well as the lift. It should not affect these checkpoints.
+- **Outputs:** `runs/deploy/mug_cardbox/round3_lift30/` with the README round 3 section; on the server, and locally
+  without .npz. Logs and helpers (`r3_common.sh`, `r3_handoff.py`) are in `round3_lift30/logs/`. SmolVLA servers
+  stopped.
+
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
 - **State:** the gripper slot (index 9) of the SmolVLA state is binary. It is 1 (closed) when the measured opening is
