@@ -1,0 +1,45 @@
+# Entry-pose diffusion, Method 2 (F2G object frame: entry position + rotation relative to the F2G-estimated object
+# pose; inputs: instruction text + PointNet++ on the object-frame cloud; no crops, no centroid), on the 2026-11-04
+# place_mug_cardbox demos. Same settings as robotwin_place_mug_cardbox_objf.yaml. Pipeline: the Method 1 cache
+# (robotwin_place_mug_cardbox_d1104.yaml) -> F2G camera-frame pose + feature (geo) -> object-frame copy (objframe) -> train.
+
+geo:             # scripts/entry_model/embed_f2g_features.py (entrytrain env + timm, einops)
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_f2g
+  camera: head
+  repo: ext/F2G-Pose
+  checkpoint: ext/F2G-Pose/weights/f2g-pose.pt
+  radio_repository: ext/RADIO
+  radio_checkpoint: ext/F2G-Pose/weights/radio-v2.5-l_half.pth.tar
+  device: cuda:1
+  seed: 0
+
+objframe:        # scripts/entry_model/build_object_frame_cache.py (needs the F2G cache: embed_f2g_features.py)
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104_f2g
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_objf
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104_objf
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf
+  point_encoder: pointnet
+  no_vision: true
+  no_centroid: true
+  device: cuda:1
+  precision: bf16
+  steps: 6000
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (runs F2G-Pose for T_WO; cache index pose_frame)
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0

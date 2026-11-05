@@ -1,0 +1,76 @@
+# Entry-pose diffusion, Method 1 (stage 4 model: centroid frame, text + PointNet++ merged cloud + head crop + centroid),
+# on the place_mug_cardbox demos recollected 2026-11-04 ("d1104", seeds 0-9 11-19 21; the earlier demos and their
+# renders are in data/entry_process/fr3duo_soft_stale_mug_demos_1103). Same settings as robotwin_place_mug_cardbox.yaml;
+# only the data, the frame-0 renders and the output paths change. Method 2: robotwin_place_mug_cardbox_d1104_objf.yaml.
+# Entry-pose diffusion for the RoboTwin task place_mug_cardbox on fr3-duo-soft (TASK.md stage 4).
+# One section per script; command-line flags override. Paths are relative to the entry-VLA root on the server.
+# Labels come from the simulator-contact skill library (s2gt); swap libraries for skill_library_wrist to train on the
+# observation-only estimate instead (keep the same split).
+
+render:          # scripts/entry_model/render_robotwin_frame0_rgbd.py (robotwin env): frame-0 RGB-D of all cameras
+  robotwin_root: ext/RoboTwin
+  task: place_mug_cardbox
+  task_config: demo_robodojo_fr3duo_soft        # config the 20 demos were collected with (entryvla-bd 27ae081)
+  data_dir: data/raw/robotwin/demo_custom_fr3duo_soft/place_mug_cardbox/fr3_duo_soft   # seed.txt + _traj_data
+  out_root: data/entry_process/fr3duo_soft/robotwin_frame0_rgbd
+
+cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain env)
+  task: place_mug_cardbox
+  libraries: data/entry_process/fr3duo_soft/skill_library_s2gt
+  tag: qwen38_skill_v1
+  states: data/entry_process/fr3duo_soft/robotwin_states
+  frame0: data/entry_process/fr3duo_soft/robotwin_frame0_rgbd
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104
+  frame_rule: library_entry                     # Stage 2 skills[i].entry (first VLA frame), TCP from states.npz
+  labels: [grounded, accepted, needs_review]    # s2gt has no Stage 3: its skills are "grounded"
+  # episode-level split (scene seeds), the same indices as the SmolVLA d1104 export; never tune on test. Arm per
+  # episode (d1104 scene_info.json): left 1 5 14 15 17 18, right the other 14 -> train 3 L / 11 R, val 2 L / 1 R
+  # (14, 18), test 1 L / 2 R (17).
+  val_episodes: [14, 16, 18]
+  test_episodes: [11, 13, 17]
+  cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered
+  crop_cams: [head, skill_wrist]                # head = ego; the scene has no exo camera (declared, not substituted)
+  # cross-view check: at frame 0 the wrist cameras often return the box for "mug"; a camera whose 3D mask
+  # centroid lies > 5 cm outside the head cloud's axis-aligned box is rejected (logged as a detection failure).
+  # Size-aware, so partial wrist views of the box are kept. No point filtering.
+  anchor_cam: head
+  max_anchor_dist_m: 0.05
+  text_template: "{arm} arm: {instruction}"
+  grounding_template: "move the gripper to the {object}"
+  n_points: 2048
+  crop_size: 224
+  voxel_m: 0.005
+  detector: qwen_sam
+  vlm: Qwen/Qwen3-VL-4B-Instruct
+  segmenter: sam2.1
+  device: cuda:1
+  seed: 0
+
+embed:           # scripts/entry_model/embed_vlm_features.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104
+  model_id: Qwen/Qwen3-VL-4B-Instruct
+  device: cuda:1
+  batch: 8
+
+train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104
+  device: cuda:1
+  precision: bf16
+  steps: 6000                                   # ~28 train samples (14 eps x 2 skills): keep short, early stop
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16                                   # K for medoid / min-over-K at evaluation
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0
