@@ -1374,3 +1374,36 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   a larger closed margin (e.g. 10 mm) and/or a minimum travel for the direction rule.
 - **Not done:** deploy with this checkpoint (set `robotwin.policy.checkpoint` to it, `frame: entry`,
   `gripper_state: binary`); entry-model rebuild on the new demos.
+
+## Stage 5 round 6 (2026-11-05, user-requested): d1104 SmolVLA, entry Method 1 vs Method 2, ID and OOD, 58 trials
+- **Setup.**
+  - Policy `place_mug_cardbox_d1104_wristhead_bingrip_h16_s1000_seed0` (`frame=entry`, `gripper_state=binary`).
+  - Method 1 = `d1104_compare/method1_seed2` (centroid frame); Method 2 = `d1104_compare/method2_seed1` (F2G object
+    frame, PointNet++). Seeds chosen by val (pos + 0.1 rot).
+  - Lift 0.30 m, predicted entry. Launcher `round6_d1104/logs/r6_launch.sh` (3 chains, ports 6100-6102).
+- **Sets:**
+  - ID: test episodes 11/13/17 x 3.
+  - OOD upright: fresh seeds 100-104 x 2.
+  - OOD tilt: same seeds x 2, `place_mug_cardbox_tilt45`; all 5 seeds checked at 44.5-45.0 deg, 0 drift.
+- **Checks before the trials:**
+  - Both predictors end to end on an upright and a tilted frame. On the tilted frame: M1 2.6 deg, M2 32.5 deg tilt.
+  - 4 deploy dry-runs.
+  - First live trials: hand-off first step 2-4 mm; the gripper closes by the 2nd query.
+- **Results:**
+
+  | Set | Method 1 | Method 2 |
+  |---|---|---|
+  | ID | 6/9 | 0/9 |
+  | OOD upright | 9/10 | 3/10 |
+  | OOD tilt | 8/10 | 6/10 |
+  | all | 23/29 [0.62, 0.90] | 9/29 [0.17, 0.49] |
+
+  - Failures (predicate / termination / transit / timeout): M1 2/4/0/0, M2 8/10/0/2.
+- **Diagnosis:**
+  - M2 pick entries are about 2x further from the mug horizontally (4.2-4.6 vs 2.2-2.8 cm upright); 6/7 of its
+    upright failures are picks.
+  - ID scenes 11/13: M2's place entry is rotated 21-36 deg from M1's, and the mug is not in the box.
+  - Scene 17 fails at the pick for both.
+  - Tilt: M2 follows the mug (median 37 deg), M1 stays vertical but still succeeds 8/10.
+- **Outputs:** `runs/deploy/mug_cardbox/round6_d1104/` plus the README round 6 section; on the server, and locally
+  without .npz. SmolVLA servers stopped.
