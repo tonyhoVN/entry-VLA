@@ -8,6 +8,9 @@ heads are evaluated once for diagnostics only (f2g_* keys); they are not entry-m
 
 The source cache is copied to --out first (npz + index.json); only the copy is modified. Train on it with
   train_entry_diffusion.py --cache <out> --point-encoder f2g
+--frame object: the same encoder on the same head-view points and pixels, but with the points in the object frame of
+the cached F2G pose (p_O = R_COᵀ (p_cam - t_CO)); source = the object-frame cache (build_object_frame_cache.py), so the
+feature, the cloud and the targets share one frame. The camera-frame feature is kept as geo_feat_camera.
 
   python scripts/entry_model/embed_f2g_features.py --config configs/entry_model/robotwin_place_mug_cardbox_f2g.yaml
   ... --dry-run    # check the source cache, frame-0 files, boxes and weight paths; no models
@@ -42,6 +45,9 @@ def build_parser():
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--seed", type=int, default=0, help="F2G point sampling seed")
     ap.add_argument("--max-samples", type=int, default=0, help="0 = all (small values for a smoke test)")
+    ap.add_argument("--frame", default="camera", choices=["camera", "object"],
+                    help="camera: F2G's own input (camera frame minus median); object: the same points in the object "
+                         "frame of the cached F2G pose (f2g_R_cam_obj, f2g_t_cam_obj_m; e.g. the _objf cache)")
     ap.add_argument("--force", action="store_true", help="re-embed samples that already have geo_feat")
     ap.add_argument("--dry-run", action="store_true")
     apply_yaml_defaults(ap, "geo")
@@ -85,8 +91,10 @@ def main():
     for i, (e, f0, box) in enumerate(zip(eps, frame0, boxes)):
         path = os.path.join(a.out, e["file"])
         z = dict(np.load(path))
-        if "geo_feat" in z and not a.force:
+        if "geo_feat" in z and str(z.get("geo_frame", "camera")) == a.frame and not a.force:
             continue
+        if a.frame == "object" and "f2g_R_cam_obj" not in z:
+            raise SystemExit(f"{e['file']}: --frame object needs the cached F2G pose (run --frame camera first)")
         if box is None:
             failures.append({"file": e["file"], "reason": f"no {a.camera} detection in the cache"})
             continue
@@ -95,24 +103,37 @@ def main():
         v = views[f0][a.camera]
         t1 = time.perf_counter()
         mask = np.asarray(seg.segment(v.rgb, np.asarray(box["bbox_xyxy"])), bool)
+        T_CO = None
+        if a.frame == "object":                       # the cached pose: the same frame as the cache's targets
+            T_CO = np.eye(4)
+            T_CO[:3, :3], T_CO[:3, 3] = z["f2g_R_cam_obj"], z["f2g_t_cam_obj_m"]
         try:
-            out = emb.embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, mask & v.valid)
+            out = emb.embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, mask & v.valid,
+                            diagnostics=a.frame == "camera", T_CO=T_CO)
         except ValueError as err:
             failures.append({"file": e["file"], "reason": str(err)})
             print(f"[{i + 1}/{len(eps)}] {e['file']} F2G failed: {err}", flush=True)
             continue
         times.append(time.perf_counter() - t1)
-        z.update(geo_feat=out["feature"].astype(np.float32), geo_model=np.array(emb.provenance["model"]),
-                 geo_camera=np.array(a.camera), geo_mask_px=np.int32(mask.sum()),
-                 f2g_size_m=out["size_m"], f2g_R_cam_obj=out["R_cam_obj"], f2g_t_cam_obj_m=out["t_cam_obj_m"],
-                 f2g_shape_cam_m=out["shape_cam_m"], f2g_observed_center_cam_m=out["observed_center_cam_m"])
+        z.update(geo_model=np.array(emb.provenance["model"]), geo_camera=np.array(a.camera),
+                 geo_mask_px=np.int32(mask.sum()), geo_frame=np.array(a.frame))
+        if a.frame == "camera":
+            z.update(geo_feat=out["feature"].astype(np.float32), f2g_size_m=out["size_m"],
+                     f2g_R_cam_obj=out["R_cam_obj"], f2g_t_cam_obj_m=out["t_cam_obj_m"],
+                     f2g_shape_cam_m=out["shape_cam_m"], f2g_observed_center_cam_m=out["observed_center_cam_m"])
+        else:
+            z.update(geo_feat=out["feature_object"].astype(np.float32),
+                     geo_feat_camera=out["feature"].astype(np.float32))
         np.savez_compressed(path + ".tmp.npz", **z)
         os.replace(path + ".tmp.npz", path)
+        f = z["geo_feat"]
         print(f"[{i + 1}/{len(eps)}] {e['file']} {e['object']!r:28.28s} mask {int(mask.sum())} px "
-              f"(cache {box['mask_px']}) F2G size {np.round(out['size_m'], 3).tolist()} m, |f| "
-              f"{float(np.linalg.norm(out['feature'])):.1f}, {times[-1]:.2f}s", flush=True)
+              f"(cache {box['mask_px']}) {a.frame}-frame feature |f| {float(np.linalg.norm(f)):.1f}"
+              + (f", F2G size {np.round(out['size_m'], 3).tolist()} m" if a.frame == "camera" else
+                 f", cos to camera-frame feature {float(f @ out['feature'] / np.linalg.norm(f) / np.linalg.norm(out['feature'])):.3f}")
+              + f", {times[-1]:.2f}s", flush=True)
     rel = lambda p: os.path.relpath(p) if not os.path.isabs(p) else p  # noqa: E731
-    index["geo"] = {**emb.provenance, "camera": a.camera, "segmenter": seg_name, "seed": a.seed,
+    index["geo"] = {**emb.provenance, "camera": a.camera, "segmenter": seg_name, "seed": a.seed, "frame": a.frame,
                     "repo": rel(a.repo), "checkpoint_path": rel(a.checkpoint),
                     "radio_repository": rel(a.radio_repository), "radio_checkpoint_path": rel(a.radio_checkpoint),
                     "source_cache": a.source, "failures": failures,

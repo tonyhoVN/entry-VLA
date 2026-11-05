@@ -112,7 +112,8 @@ def main():
             raise SystemExit(f"no usable {geo['camera']} detection of {a.object!r} for F2G-Pose")
         v = views[geo["camera"]]
         gmask = np.asarray(segmenter.segment(v.rgb, np.asarray(d["bbox_xyxy"])), bool) & v.valid
-        f2g = embedder_from_index(geo, a.device).embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
+        embedder = embedder_from_index(geo, a.device)
+        f2g = embedder.embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
         geo_info = {"camera": geo["camera"], "mask_px": int(gmask.sum()), "f2g_size_m": f2g["size_m"].round(4).tolist()}
         if pose_frame:
             from entry_vla.data.object_frame import POSE_FRAME_KIND, T_WO_from_camera, points_to_object
@@ -130,7 +131,14 @@ def main():
     batch = {"obj_points": T(pts), "centroid": T(s["centroid"]), "text_feat": T(text), "crop_feat": T(crop_feat),
              "crop_mask": T(mask, torch.bool)}
     if point_encoder != "pointnet":
-        batch["geo_feat"] = T((f2g["feature"] - fn["mu_g"]) / fn["sd_g"])
+        feat = f2g["feature"]
+        if index["geo"].get("frame", "camera") == "object":     # re-encode the view in F2G's own object frame
+            T_CO = np.eye(4)
+            T_CO[:3, :3], T_CO[:3, 3] = f2g["R_cam_obj"], f2g["t_cam_obj_m"]
+            feat = embedder.embed(
+                v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask, diagnostics=False, T_CO=T_CO)["feature_object"]
+            geo_info["frame"] = "object"
+        batch["geo_feat"] = T((feat - fn["mu_g"]) / fn["sd_g"])
     g = torch.Generator(device=dev).manual_seed(a.seed)
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=targs.get("precision") == "bf16"):
         P, R = model.sample(batch, a.samples, a.ddim_steps or targs["ddim_steps"], targs["guidance"], g)

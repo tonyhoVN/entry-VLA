@@ -421,3 +421,23 @@ mug yaw (handle direction, or noise in its estimate) changes per episode, so tyi
 adds variation the model has to undo. The box frame changes almost nothing, because the box yaw is nearly constant.
 Dropping the crops and centroid costs little: the centroid-frame control is close to the full model.
 
+**F2G encoder on object-frame points as the shape feature (2026-11-05).** Same object frame, targets and text as
+above, but PointNet++ is replaced by the frozen F2G encoder, run again on the head-view points expressed in the object
+frame of its own pose estimate (`p_O = R_COᵀ (p_cam − t_CO)`; same points and pixels, so the RADIO features are
+unchanged; `embed_f2g_features.py --frame object`). F2G was trained on camera-frame input only, so this input is
+outside its training distribution. The resulting feature differs from the camera-frame one (cosine 0.29 / 0.43 / 0.61,
+min / median / max over the 40 samples). Control: the usual camera-frame F2G feature in the same object-frame model.
+An identity transform reproduces the camera-frame feature exactly (checked on one sample). Three seeds each.
+
+| Object-frame model, shape input | Val medoid | Val min-over-K | Test medoid | Test min-over-K |
+|---|---|---|---|---|
+| PointNet++ on the object-frame merged cloud | 0.072 ± 0.002 / 0.91 ± 0.10 | 0.065 / 0.72 | 0.058 ± 0.002 / 0.63 ± 0.05 | 0.050 / 0.46 |
+| F2G encoder, object-frame input | 0.077 ± 0.003 / 0.85 ± 0.06 | 0.063 / 0.69 | 0.050 ± 0.003 / 0.64 ± 0.10 | 0.038 / 0.41 |
+| F2G encoder, camera-frame input | 0.071 ± 0.004 / 0.80 ± 0.02 | 0.062 / 0.72 | 0.055 ± 0.003 / 0.52 ± 0.11 | 0.042 / 0.29 |
+| Centroid frame, text + PointNet++ (control above) | 0.076 ± 0.003 / 0.44 ± 0.05 | 0.066 / 0.30 | 0.053 ± 0.005 / 0.51 ± 0.01 | 0.047 / 0.39 |
+
+The shape encoder does not fix the object-frame rotation problem: every object-frame variant stays at 0.80-0.91 rad on
+val, against 0.44 rad in the centroid frame. The rotation error comes from the frame (the targets), not from the shape
+code. Feeding F2G object-frame points gives the best test position (5.0 cm) but the worst val position (7.7 cm), so we
+read it as noise (6 test samples, 6 val samples). Training is faster with a precomputed feature (15-38 s per run).
+

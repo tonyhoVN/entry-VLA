@@ -148,8 +148,13 @@ class F2GEmbedder:
                            "pointnet2_ops": self.ops, "image_size": self.image_size, "input_points": self.n_points}
 
     def embed(self, rgb: np.ndarray, depth_m: np.ndarray, K: np.ndarray, mask: np.ndarray,
-              diagnostics: bool = True) -> Dict[str, Any]:
-        """One camera view; depth in metres (depth_scale 1). Raises ValueError on < 50 valid masked points."""
+              diagnostics: bool = True, T_CO: Optional[np.ndarray] = None) -> Dict[str, Any]:
+        """One camera view; depth in metres (depth_scale 1). Raises ValueError on < 50 valid masked points.
+
+        ``T_CO`` (object -> camera, e.g. F2G's own pose estimate) also returns ``feature_object``: the same encoder on
+        the same points and pixels, with the points in the object frame, p_O = R_COᵀ (p_cam - t_CO), instead of the
+        camera frame minus their median. The RADIO features are looked up per point by pixel (rows, cols), so only
+        the xyz input changes. F2G was trained on camera-frame input; this is outside its training distribution."""
         import torch
         obs = self._prepare(rgb, depth_m.astype(np.float32), K, mask.astype(np.uint8), 1.0, seed=self.seed,
                             image_size=self.image_size, n_points=self.n_points)
@@ -158,6 +163,12 @@ class F2GEmbedder:
             _, g = self.model.base_model(xyz, img, rows, cols, return_shape=False)
             out = {"feature": g[0].float().cpu().numpy(), "observed_center_cam_m": obs.center.astype(np.float32),
                    "n_valid_depth_px": int(obs.valid_depth_pixels)}
+            if T_CO is not None:
+                T_CO = np.asarray(T_CO, np.float64)
+                p_O = (obs.points.astype(np.float64) + obs.center - T_CO[:3, 3]) @ T_CO[:3, :3]
+                xo = torch.as_tensor(p_O[None], dtype=xyz.dtype, device=xyz.device)
+                _, go = self.model.base_model(xo, img, rows, cols, return_shape=False)
+                out["feature_object"] = go[0].float().cpu().numpy()
             if diagnostics:
                 from f2g_pose.geometry import compute_rotation_matrix_from_ortho6d
                 ret = self.model(xyz, img, rows, cols, return_shape=True)

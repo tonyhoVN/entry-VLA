@@ -1,0 +1,46 @@
+# Entry-pose diffusion in the F2G-Pose object frame with the F2G encoder, re-run on object-frame points, as the shape
+# feature (in place of PointNet++). Compare with robotwin_place_mug_cardbox_objf.yaml (same frame and text, PointNet++).
+# Shape feature: the frozen F2G encoder (RADIO v2.5-L + DGCNN + MoE, global feature before its heads) on the same head-
+# view points and pixels as the pose estimate, but with the points in the object frame of that pose,
+# p_O = R_COᵀ (p_cam - t_CO), instead of F2G's usual camera frame minus the median. F2G was trained on camera-frame
+# input, so this is outside its training distribution. Inputs: instruction text + this feature; no crops, no centroid.
+# Control (same object-frame cache, camera-frame F2G feature): train on data/entry_train/robotwin_place_mug_cardbox_s2gt_objf
+# with --point-encoder f2g (scripts/entry_model/run_objframe_f2g_compare.sh runs both, seeds 0-2).
+
+geo:             # scripts/entry_model/embed_f2g_features.py --frame object (source: the object-frame cache)
+  source: data/entry_train/robotwin_place_mug_cardbox_s2gt_objf
+  out: data/entry_train/robotwin_place_mug_cardbox_s2gt_objf_f2g
+  frame: object
+  camera: head
+  repo: ext/F2G-Pose
+  checkpoint: ext/F2G-Pose/weights/f2g-pose.pt
+  radio_repository: ext/RADIO
+  radio_checkpoint: ext/F2G-Pose/weights/radio-v2.5-l_half.pth.tar
+  device: cuda:1
+  seed: 0
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_s2gt_objf_f2g
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_objf_f2g
+  point_encoder: f2g
+  no_vision: true
+  no_centroid: true
+  device: cuda:1
+  precision: bf16
+  steps: 6000
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (F2G pose -> T_WO, then the object-frame feature)
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt_objf_f2g/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0

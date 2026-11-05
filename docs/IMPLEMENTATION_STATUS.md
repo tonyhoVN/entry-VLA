@@ -1029,6 +1029,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   worse (val 0.91 vs 0.44 rad, test 0.63 vs 0.51), position equal (test 5.8 vs 5.3 cm) against the centroid-frame
   control with the same inputs; demo grasps do not follow F2G's mug yaw. Runs in `runs/entry_diffusion/objf_compare/`.
   Table in `docs/ENTRY_POSE_DIFFUSION.md` §9. Tests: 36 passed (`tests/test_robotwin_entry.py`, `tests/test_deploy_stage5.py`).
+- **F2G encoder on object-frame points (2026-11-05, user-requested):** `F2GEmbedder.embed(..., T_CO=)` returns
+  `feature_object` (same points/pixels, xyz in the F2G object frame); `embed_f2g_features.py --frame object`; cache
+  `..._s2gt_objf_f2g`, config `robotwin_place_mug_cardbox_objf_f2g.yaml`, runner `run_objframe_f2g_compare.sh`;
+  predict re-encodes in the object frame when the cache index says `geo.frame: object` (not run end to end). Result,
+  3 seeds: no gain; object-frame rotation stays 0.80-0.91 rad (val) for every shape input vs 0.44 in the centroid frame.
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.
