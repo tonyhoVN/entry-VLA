@@ -1021,6 +1021,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   0.49 vs 0.44 rad; val 7.4 vs 7.6 cm). Table in `docs/ENTRY_POSE_DIFFUSION.md` §9. `timm` 1.0.22 and `einops` 0.8.1
   were pip-installed (--no-deps) into the server `entrytrain` env. The Qwen3.8 server was stopped at 12:50 (idle) to
   free GPU 1; restart: `GPU=1 GPU_MEM_UTIL=0.75 bash scripts/phase_split/serve_vlm.sh serve qwen38_27b`.
+- **F2G object-pose frame (2026-11-05, user-requested):** `data/object_frame.py` (`T_WO = T_WC · T_CO(F2G)`, to/from
+  object frame), `scripts/entry_model/build_object_frame_cache.py` (copy `..._s2gt_objf`: cloud and entry pose, position
+  and rotation, relative to the F2G pose; originals kept), config `robotwin_place_mug_cardbox_objf.yaml` (text + PointNet++
+  cloud, no crops/centroid), runner `scripts/entry_model/run_objframe_compare.sh`. `ranked_candidates(..., T_WO=)` and
+  predict map object-frame samples back to the world (predict not run end to end). Result, 3 seeds on GPU 1: rotation
+  worse (val 0.91 vs 0.44 rad, test 0.63 vs 0.51), position equal (test 5.8 vs 5.3 cm) against the centroid-frame
+  control with the same inputs; demo grasps do not follow F2G's mug yaw. Runs in `runs/entry_diffusion/objf_compare/`.
+  Table in `docs/ENTRY_POSE_DIFFUSION.md` §9. Tests: 36 passed (`tests/test_robotwin_entry.py`, `tests/test_deploy_stage5.py`).
 
 ## place_mug_cardbox SmolVLA, Stage 3 of TASK.md (2026-11-03, user-approved): dataset, 1000-step fine-tune, offline eval
 - **Exporter change:** `scripts/pi05/export_pi05_skill_lerobot.py` gains `--split test` / `--test-eps` (val and test must not overlap) and `--skill-alias` (index rename, here `insert=place` for episodes 15 and 17; their prompts still say "insert ..."). Tests `tests/test_pi05_skill_export.py`.

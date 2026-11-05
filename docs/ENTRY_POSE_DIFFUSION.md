@@ -395,3 +395,29 @@ dominated by the place entry (val place 10-13 cm for every variant), and with 28
 learn much from a richer shape code when the mug and box shapes barely change between episodes. Samples collapse
 somewhat sooner with F2G (the seed-0 checkpoint was selected at step 3000, val spread 0.9 cm).
 
+**Object-pose frame from F2G-Pose (2026-11-05).** Here F2G-Pose supplies a frame, not a feature. Its pose estimate of
+the entry object in the head camera at frame 0 gives `T_WO = T_WC · T_CO`. The object cloud and the entry target, both
+position and orientation, are expressed relative to that pose: `p_O = R_WOᵀ (p_W − t_WO)`, `R_OE = R_WOᵀ R_WE`. A
+prediction goes back to the world with the same `T_WO` (`scripts/entry_model/build_object_frame_cache.py`,
+`src/entry_vla/data/object_frame.py`). The model sees only the instruction text, which names the arm, skill and
+object, and PointNet++ on the object-frame cloud: no image crops and no world centroid. The control uses the same
+inputs in the centroid frame (`p_C = p_W − centroid`, world axes). Because the targets are computed with the same
+estimated `T_WO`, the object-frame errors equal world errors. The F2G frame is self-consistent: the object up axis
+matches world up in 40/40 samples, and `t_WO` lies 1.8 cm (median) from the cloud centroid. The mug yaw varies between
+episodes, the box yaw barely does. Three seeds each; mean ± std; K = 16; position m / rotation rad.
+
+| Frame (inputs: text + PointNet++ cloud) | Val medoid | Val min-over-K | Test medoid | Test min-over-K |
+|---|---|---|---|---|
+| Centroid frame (control) | 0.076 ± 0.003 / 0.44 ± 0.05 | 0.066 / 0.30 | 0.053 ± 0.005 / 0.51 ± 0.01 | 0.047 / 0.39 |
+| F2G object frame | 0.072 ± 0.002 / 0.91 ± 0.10 | 0.065 / 0.72 | 0.058 ± 0.002 / 0.63 ± 0.05 | 0.050 / 0.46 |
+| Mean entry, centroid / object frame | 0.068 / 0.56, 0.061 / 1.19 | | 0.059 / 0.52, 0.051 / 0.59 | |
+| Reference: full stage 4 model (crops + centroid) | 0.076 / 0.40 | | 0.054 / 0.44 | |
+
+The object frame makes the rotation clearly worse (val 0.91 vs 0.44 rad), and position is unchanged within noise. The
+demos explain why, before any training. Around the per-group mean, the train grasp rotations spread 0.46 rad in world
+axes but 0.87 rad relative to the F2G mug pose (left arm 0.36 vs 1.02 rad). The mean-entry baseline shows the same
+effect (val rotation 0.56 → 1.19 rad). The demonstrated grasps keep a roughly fixed world orientation, while F2G's
+mug yaw (handle direction, or noise in its estimate) changes per episode, so tying the gripper rotation to that yaw
+adds variation the model has to undo. The box frame changes almost nothing, because the box yaw is nearly constant.
+Dropping the crops and centroid costs little: the centroid-frame control is close to the full model.
+

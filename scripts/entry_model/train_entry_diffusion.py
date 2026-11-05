@@ -13,6 +13,9 @@ Evaluation (val for model selection, test once at the end with the best-val chec
   sample1     error of one random sample          min_over_K  oracle minimum over the K samples
   baselines   task_mean (mean train entry of the group) and nearest_demo (entry of the train demo of the same group
               with the nearest object centroid), both relative to the query object centroid
+Pose frame: the cache's (index "pose_frame"): centroid (p_C = p_W - centroid, R_C = R_W) or f2g_object
+(scripts/entry_model/build_object_frame_cache.py: cloud and target relative to the F2G object pose); errors in either
+frame equal world errors for that frame's transform.
 Groups: the cache index's "group" per sample (RoboTwin: task/kind/arm), else the task.
 --config FILE: YAML whose "train:" section sets the defaults of these options (command-line flags still win).
 
@@ -113,7 +116,8 @@ def main():
     index = json.load(open(idx_path))
     counts = index.get("sample_counts") or index["episode_counts"]     # RLBench: one sample per episode
     print(json.dumps({"cache": a.cache, "episodes": counts, "samples": index.get("sample_counts"), "vlm": index.get("vlm"),
-                      "detector": index.get("detector"), "split_rule": index.get("split_rule")}))
+                      "detector": index.get("detector"), "split_rule": index.get("split_rule"),
+                      "pose_frame": (index.get("pose_frame") or {}).get("kind", "centroid")}))
     if not counts.get("train") or not counts.get("val"):
         raise SystemExit("the cache needs train and val samples")
     if a.point_encoder != "pointnet" and "geo" not in index:
@@ -232,6 +236,7 @@ def main():
               "episodes": index["episode_counts"], "detector": index.get("detector"), "vlm": index.get("vlm"),
               "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid,
                              "point_encoder": cfg.point_encoder}, "geo": index.get("geo"), "seed": a.seed,
+              "pose_frame": (index.get("pose_frame") or {"kind": "centroid"}),
               "val": evaluate(data["val"]), "test": evaluate(data["test"]) if data["test"] is not None else None,
               "notes": "offline agreement with demo entry poses; Euclidean m, symmetric geodesic rad; "
                        "test evaluated once with the best-val checkpoint"}

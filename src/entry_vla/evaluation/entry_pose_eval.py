@@ -99,11 +99,18 @@ def summary_line(res: Optional[Dict]) -> Dict:
 
 
 def ranked_candidates(P: np.ndarray, R: np.ndarray, centroid: np.ndarray, top: int,
-                      w: float = ROT_WEIGHT_M_PER_RAD) -> list:
-    """World-frame candidates (p_W = p_C + centroid, quaternion xyzw), medoid first. P (K, 3), R (K, 3, 3)."""
+                      w: float = ROT_WEIGHT_M_PER_RAD, T_WO: Optional[np.ndarray] = None) -> list:
+    """World-frame candidates (quaternion xyzw), medoid first. P (K, 3), R (K, 3, 3) in the model frame:
+    centroid frame (p_W = p_C + centroid, R_W = R) or, with T_WO, the object frame (p_W = R_WO p + t_WO,
+    R_W = R_WO R). The medoid ranking is the same in either frame (rigid transform)."""
     from scipy.spatial.transform import Rotation
     d = np.linalg.norm(P[:, None] - P[None], axis=-1) + w * sym_geodesic(R[:, None], R[None])
     order = medoid_order(P, R, w)
-    c = np.asarray(centroid, np.float64)
-    return [{"rank": i, "pos_world": (P[k] + c).tolist(), "quat_xyzw": Rotation.from_matrix(R[k]).as_quat().tolist(),
-             "pos_canonical": P[k].tolist(), "medoid_score": float(d[k].sum())} for i, k in enumerate(order[:top])]
+    if T_WO is None:
+        PW, RW = P + np.asarray(centroid, np.float64), R
+    else:
+        T_WO = np.asarray(T_WO, np.float64)
+        PW, RW = P @ T_WO[:3, :3].T + T_WO[:3, 3], T_WO[:3, :3] @ R
+    return [{"rank": i, "pos_world": PW[k].tolist(), "quat_xyzw": Rotation.from_matrix(RW[k]).as_quat().tolist(),
+             "pos_canonical": P[k].tolist(), "rot_canonical": np.asarray(R[k]).tolist(),
+             "medoid_score": float(d[k].sum())} for i, k in enumerate(order[:top])]

@@ -379,3 +379,74 @@ def test_entry_diffusion_point_encoder_options():
     assert n_par["both"] > n_par["pointnet"] and n_par["both"] > n_par["f2g"]
     with pytest.raises(ValueError, match="point_encoder"):
         EntryDiffusion(EntryDiffusionConfig(point_encoder="dgcnn"))
+
+
+# ----------------------------------------------------------------- F2G object-pose frame
+def _rand_T(rng):
+    from scipy.spatial.transform import Rotation
+    T = np.eye(4)
+    T[:3, :3] = Rotation.random(random_state=int(rng.integers(1 << 30))).as_matrix()
+    T[:3, 3] = rng.normal(0, 0.5, 3)
+    return T
+
+
+def test_object_frame_round_trip_and_metric_invariance():
+    from entry_vla.data.object_frame import T_WO_from_camera, points_to_object, pose_to_object, pose_to_world
+    from entry_vla.evaluation.entry_pose_eval import sym_geodesic
+    rng = np.random.default_rng(3)
+    T_WC, T_CO = _rand_T(rng), _rand_T(rng)
+    T_WO = T_WO_from_camera(T_WC, T_CO[:3, :3], T_CO[:3, 3])
+    assert np.allclose(T_WO, T_WC @ T_CO)
+    T_WE = _rand_T(rng)
+    p_O, R_O = pose_to_object(T_WO, T_WE[:3, 3], T_WE[:3, :3])
+    assert np.allclose(np.linalg.inv(T_WO) @ T_WE, np.block([[R_O, p_O[:, None]], [np.zeros((1, 3)), 1]]))
+    p_W, R_W = pose_to_world(T_WO, p_O, R_O)
+    assert np.allclose(p_W, T_WE[:3, 3]) and np.allclose(R_W, T_WE[:3, :3])
+    pts = rng.normal(size=(7, 3))
+    assert np.allclose(points_to_object(T_WO, pts), (np.linalg.inv(T_WO) @ np.c_[pts, np.ones(7)].T).T[:, :3])
+    # errors in the object frame equal world errors (same T_WO)
+    T2 = _rand_T(rng)
+    q_O, Q_O = pose_to_object(T_WO, T2[:3, 3], T2[:3, :3])
+    assert np.isclose(np.linalg.norm(p_O - q_O), np.linalg.norm(T_WE[:3, 3] - T2[:3, 3]))
+    assert np.isclose(sym_geodesic(R_O, Q_O), sym_geodesic(T_WE[:3, :3], T2[:3, :3]))
+    # object-frame candidates map back to the world
+    cands = ranked_candidates(p_O[None], R_O[None], np.zeros(3), 1, T_WO=T_WO)
+    from scipy.spatial.transform import Rotation
+    assert np.allclose(cands[0]["pos_world"], T_WE[:3, 3])
+    assert np.allclose(Rotation.from_quat(cands[0]["quat_xyzw"]).as_matrix(), T_WE[:3, :3])
+
+
+def test_build_object_frame_cache(tmp_path, monkeypatch):
+    sys.path.insert(0, os.path.join(REPO, "scripts", "entry_model"))
+    import build_object_frame_cache as b
+    from entry_vla.data.object_frame import pose_to_world
+    rng = np.random.default_rng(4)
+    src, out, f0 = (str(tmp_path / n) for n in ("src", "out", "f0"))
+    os.makedirs(os.path.join(src, "t"))
+    v = views3()
+    T_WC = _rand_T(rng)
+    os.makedirs(os.path.join(f0, "t", "ep0"))
+    np.savez(os.path.join(f0, "t", "ep0", "frame0_rgbd.npz"), format=np.array(rte.FRAME0_FORMAT),
+             depth_units=np.array("m"), cameras=np.array(["head"]), **{"rgb/head": v["head"].rgb,
+             "depth/head": v["head"].depth_m, "K/head": v["head"].K, "T_WC/head": T_WC})
+    T_CO, T_WE = _rand_T(rng), _rand_T(rng)
+    c = rng.normal(size=3)
+    pts = np.c_[rng.normal(size=(20, 3)), rng.random((20, 3))].astype(np.float32)
+    np.savez(os.path.join(src, "t", "s.npz"), obj_points=pts, centroid=c.astype(np.float32),
+             tgt_pos_C=(T_WE[:3, 3] - c).astype(np.float32), tgt_rot=T_WE[:3, :3].astype(np.float32),
+             f2g_R_cam_obj=T_CO[:3, :3].astype(np.float32), f2g_t_cam_obj_m=T_CO[:3, 3].astype(np.float32))
+    json.dump({"geo": {"camera": "head"}, "frame0": f0,
+               "episodes": [{"task": "t", "episode": "ep0", "file": "t/s.npz", "object": "mug"}]},
+              open(os.path.join(src, "index.json"), "w"))
+    monkeypatch.setattr(sys, "argv", ["x", "--source", src, "--out", out])
+    b.main()
+    z = np.load(os.path.join(out, "t", "s.npz"))
+    T_WO = T_WC @ T_CO
+    assert np.allclose(z["T_WO"], T_WO, atol=1e-5)
+    p_W, R_W = pose_to_world(z["T_WO"].astype(np.float64), z["tgt_pos_C"], z["tgt_rot"])
+    assert np.allclose(p_W, T_WE[:3, 3], atol=1e-4) and np.allclose(R_W, T_WE[:3, :3], atol=1e-4)
+    back = z["obj_points"][:, :3] @ T_WO[:3, :3].T + T_WO[:3, 3]
+    assert np.allclose(back, pts[:, :3] + c, atol=1e-4) and np.allclose(z["obj_points"][:, 3:], pts[:, 3:])
+    assert np.allclose(z["tgt_rot_world"], T_WE[:3, :3], atol=1e-6)
+    assert json.load(open(os.path.join(out, "index.json")))["pose_frame"]["kind"] == "f2g_object"
+    assert np.allclose(np.load(os.path.join(src, "t", "s.npz"))["tgt_rot"], T_WE[:3, :3], atol=1e-6)  # source untouched

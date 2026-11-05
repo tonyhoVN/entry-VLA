@@ -8,6 +8,8 @@ the target). The detector settings, text template and camera lists are read from
 match training. Pipeline: Qwen3-VL box + SAM 2.1 mask per camera -> merged object cloud (not filtered) + crops ->
 frozen Qwen3-VL features (standardised with the checkpoint's training statistics) -> K DDIM samples -> ranked by
 medoid score; world-frame candidates (quaternion xyzw) for the planner, medoid first.
+Object-frame checkpoints (cache index "pose_frame": f2g_object, build_object_frame_cache.py): F2G-Pose estimates
+T_WO from the geo camera, the cloud is moved into that frame, and the samples are mapped back with T_WO.
 
   python scripts/entry_model/predict_robotwin_entry.py --config configs/entry_model/robotwin_place_mug_cardbox.yaml \\
       --frame0 data/entry_process/fr3duo_soft/robotwin_frame0_rgbd/place_mug_cardbox/episode_0000017/frame0_rgbd.npz \\
@@ -73,7 +75,7 @@ def main():
                           "feature_model": index["vlm"]["model_id"], "text": model_text(row, index["text_template"]),
                           "point_encoder": ck["config"].get("point_encoder", "pointnet"),
                           "geo": {k: index.get("geo", {}).get(k) for k in ("camera", "checkpoint_path", "radio_checkpoint_path")}
-                          if index.get("geo") else None}))
+                          if index.get("geo") else None, "pose_frame": index.get("pose_frame")}))
         return
     from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
     from entry_vla.models.vlm_features import VLMFeatures
@@ -99,26 +101,36 @@ def main():
     crop_feat = np.zeros((targs["max_views"], cf.shape[1]), np.float32)
     crop_feat[:len(cf)] = (cf - fn["mu_v"]) / fn["sd_v"]
     mask = np.arange(targs["max_views"]) < len(cf)
-    n_store = s["obj_points"].shape[0]
-    pts = s["obj_points"][np.linspace(0, n_store - 1, targs["n_points"]).astype(int)]
+    point_encoder = ck["config"].get("point_encoder", "pointnet")
+    pose_frame = index.get("pose_frame")                 # None: centroid frame | f2g_object: F2G object pose frame
+    obj_points, geo_info, T_WO, f2g = s["obj_points"].copy(), None, None, None
+    if point_encoder != "pointnet" or pose_frame:        # frozen F2G-Pose on the geo camera's view
+        from entry_vla.models.f2g_embed import embedder_from_index
+        geo = index["geo"]
+        d = json.loads(str(s["detections"])).get(geo["camera"])
+        if not isinstance(d, dict) or d.get("rejected"):
+            raise SystemExit(f"no usable {geo['camera']} detection of {a.object!r} for F2G-Pose")
+        v = views[geo["camera"]]
+        gmask = np.asarray(segmenter.segment(v.rgb, np.asarray(d["bbox_xyxy"])), bool) & v.valid
+        f2g = embedder_from_index(geo, a.device).embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
+        geo_info = {"camera": geo["camera"], "mask_px": int(gmask.sum()), "f2g_size_m": f2g["size_m"].round(4).tolist()}
+        if pose_frame:
+            from entry_vla.data.object_frame import POSE_FRAME_KIND, T_WO_from_camera, points_to_object
+            if pose_frame["kind"] != POSE_FRAME_KIND or pose_frame["camera"] != geo["camera"]:
+                raise SystemExit(f"unsupported pose frame {pose_frame}")
+            T_WO = T_WO_from_camera(views[pose_frame["camera"]].T_WC, f2g["R_cam_obj"], f2g["t_cam_obj_m"])
+            obj_points[:, :3] = points_to_object(T_WO, obj_points[:, :3] + s["centroid"])
+            geo_info["T_WO"] = T_WO.round(5).tolist()
+    n_store = obj_points.shape[0]
+    pts = obj_points[np.linspace(0, n_store - 1, targs["n_points"]).astype(int)]
     dev = torch.device(a.device)
     model = EntryDiffusion(EntryDiffusionConfig(**ck["config"])).to(dev).eval()
     model.load_state_dict(ck["model"])
     T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x)[None], dtype=dt, device=dev)  # noqa: E731
     batch = {"obj_points": T(pts), "centroid": T(s["centroid"]), "text_feat": T(text), "crop_feat": T(crop_feat),
              "crop_mask": T(mask, torch.bool)}
-    geo_info = None
-    if ck["config"].get("point_encoder", "pointnet") != "pointnet":      # frozen F2G-Pose shape feature
-        from entry_vla.models.f2g_embed import embedder_from_index
-        geo = index["geo"]
-        d = json.loads(str(s["detections"])).get(geo["camera"])
-        if not isinstance(d, dict) or d.get("rejected"):
-            raise SystemExit(f"no usable {geo['camera']} detection of {a.object!r} for the F2G feature")
-        v = views[geo["camera"]]
-        gmask = np.asarray(segmenter.segment(v.rgb, np.asarray(d["bbox_xyxy"])), bool) & v.valid
-        g = embedder_from_index(geo, a.device).embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
-        batch["geo_feat"] = T((g["feature"] - fn["mu_g"]) / fn["sd_g"])
-        geo_info = {"camera": geo["camera"], "mask_px": int(gmask.sum()), "f2g_size_m": g["size_m"].round(4).tolist()}
+    if point_encoder != "pointnet":
+        batch["geo_feat"] = T((f2g["feature"] - fn["mu_g"]) / fn["sd_g"])
     g = torch.Generator(device=dev).manual_seed(a.seed)
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=targs.get("precision") == "bf16"):
         P, R = model.sample(batch, a.samples, a.ddim_steps or targs["ddim_steps"], targs["guidance"], g)
@@ -129,9 +141,10 @@ def main():
            "centroid_world": s["centroid"].astype(float).tolist(), "detections": json.loads(str(s["detections"])),
            "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
            "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
-           "candidates": ranked_candidates(P, R, s["centroid"], a.top), "quaternion_order": "xyzw",
+           "candidates": ranked_candidates(P, R, s["centroid"], a.top, T_WO=T_WO), "quaternion_order": "xyzw",
+           "pose_frame": (pose_frame or {}).get("kind", "centroid"),
            "detector": det.get("name"), "feature_model": feat_id,
-           "point_encoder": ck["config"].get("point_encoder", "pointnet"), "geo": geo_info,
+           "point_encoder": point_encoder, "geo": geo_info,
            "note": "frame-0 detector+SAM2.1 object cloud (views merged, cross-view check, RGB-D) + diffusion; "
                    "no gripper head",
            "elapsed_s": round(time.time() - t0, 1),
