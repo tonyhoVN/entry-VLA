@@ -1422,3 +1422,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Method 2 tilts 29° (median), towards the robot in 8 of 10 trials, the opposite way to the mug axis.
   - Details: `runs/deploy/mug_cardbox/README.md` round 7. Outputs: `runs/deploy/mug_cardbox/round7_tilt45_rim2robot/`
     (local copy without .npz). Servers stopped.
+- **Figure (seed 103, trial 0, pick).** Made with `scripts/visualization/plot_deploy_entry_f2g.py`. Inputs: the trial's
+  frame 0 and the saved predictions; the saved cloud and F2G pose are rebuilt exactly. F2G puts the mug's up axis 27° from
+  vertical (the mug leans 45°) and its size at 0.157 × 0.041 × 0.149 m. Output:
+  `runs/figures/f2g_object_frame/tilt45_rim2robot_s103_t0_S1_left.png`.
