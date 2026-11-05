@@ -120,6 +120,12 @@ def main():
             if pose_frame["kind"] != POSE_FRAME_KIND or pose_frame["camera"] != geo["camera"]:
                 raise SystemExit(f"unsupported pose frame {pose_frame}")
             T_WO = T_WO_from_camera(views[pose_frame["camera"]].T_WC, f2g["R_cam_obj"], f2g["t_cam_obj_m"])
+            from entry_vla.perception.skill_decompose import SKILLS        # same rule as robotwin_entry.entry_object
+            role = "target" if SKILLS.get(a.skill, {}).get("kind") == "place" else "object"
+            if pose_frame.get("refine") and role in (pose_frame.get("refine_roles") or []):   # as in training
+                from entry_vla.data.object_frame import refine_yaw_with_cloud
+                T_WO, _, info = refine_yaw_with_cloud(T_WO, f2g["size_m"], obj_points[:, :3] + s["centroid"])
+                geo_info["yaw_correction_deg"] = info["yaw_correction_deg"]
             obj_points[:, :3] = points_to_object(T_WO, obj_points[:, :3] + s["centroid"])
             geo_info["T_WO"] = T_WO.round(5).tolist()
     n_store = obj_points.shape[0]

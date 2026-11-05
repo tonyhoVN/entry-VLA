@@ -1042,6 +1042,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   val 7.8 cm / 0.44 rad, test 6.2 cm / 0.52; Method 2 val 7.8 / 0.79, test 5.6 / 0.82; neither beats the nearest-demo
   or mean-entry baselines. Box wrist views rejected in 30/40 samples (head-only box clouds). Table in
   `docs/ENTRY_POSE_DIFFUSION.md` §9.
+- **F2G box yaw correction (2026-11-05, user-requested):** `object_frame.refine_yaw_with_cloud` (+ `min_area_rect`,
+  `drop_stray_points`), `build_object_frame_cache.py --refine-yaw [--refine-roles target]`, predict applies it when the
+  index says so, figure draws raw and corrected boxes (`runs/figures/f2g_object_frame/ep00_S2_right_corrected.png`).
+  Old-demo cache `..._s2gt_objf_ref`: 20/20 boxes turned −84..−94 deg, mugs unchanged. Not retrained. Unit tests on
+  synthetic boxes (swapped, aligned, partial L-shaped view, stray points, round footprint).
 - **Open: gripper symmetry axis.** RoboTwin's approach axis is hand x, but `entry_pose_eval.RZ_PI` (metrics, target
   canonicalisation) assumes z. No training target was flipped (checked, 0/40 in three runs); the reported symmetric
   rotation errors use the wrong symmetry. Not fixed (awaiting the user).

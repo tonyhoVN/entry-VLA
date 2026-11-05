@@ -450,3 +450,37 @@ def test_build_object_frame_cache(tmp_path, monkeypatch):
     assert np.allclose(z["tgt_rot_world"], T_WE[:3, :3], atol=1e-6)
     assert json.load(open(os.path.join(out, "index.json")))["pose_frame"]["kind"] == "f2g_object"
     assert np.allclose(np.load(os.path.join(src, "t", "s.npz"))["tgt_rot"], T_WE[:3, :3], atol=1e-6)  # source untouched
+
+
+def test_refine_yaw_with_cloud_fixes_a_swapped_box():
+    from entry_vla.data.object_frame import refine_yaw_with_cloud
+    rng = np.random.default_rng(5)
+    # true box: long side 0.30 along world y, short 0.20 along world x, height 0.10, centre (0.1, 0.0, 0.75)
+    c = np.array([0.1, 0.0, 0.75])
+    P = c + rng.uniform(-0.5, 0.5, (4000, 3)) * [0.20, 0.30, 0.10]
+    # F2G-like estimate: up = world z (object y), long axis x along world x (wrong by 90 deg), centre off by 3 cm
+    R = np.stack([[1, 0, 0], [0, 0, 1], [0, -1, 0]], 1).astype(float)      # columns x_O, y_O (up), z_O
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, c + [0.03, 0, 0]
+    Tr, size, info = refine_yaw_with_cloud(T, np.array([0.39, 0.07, 0.23]), P)
+    assert abs(info["yaw_correction_deg"] + 90) < 1.5 and info["applied"]  # tie-break: x -> F2G's z (= -world y)
+    assert np.allclose(Tr[:3, 0], [0, -1, 0], atol=1e-3)                    # long axis x now along world y
+    assert np.allclose(Tr[:3, 1], [0, 0, 1])                                 # up kept
+    assert np.allclose(size, [0.30, 0.10, 0.20], atol=0.01)
+    assert np.linalg.norm(Tr[:3, 3] - c) < 0.005
+    assert np.isclose(np.linalg.det(Tr[:3, :3]), 1)
+    # already aligned estimate: no correction
+    R2 = np.stack([[0, 1, 0], [0, 0, 1], [1, 0, 0]], 1).astype(float)
+    T2 = np.eye(4)
+    T2[:3, :3], T2[:3, 3] = R2, c
+    _, _, info2 = refine_yaw_with_cloud(T2, np.array([0.30, 0.10, 0.20]), P)
+    assert abs(info2["yaw_correction_deg"]) < 1.5
+    # partial view (two visible sides, L-shape) + stray points: still the right yaw
+    L = np.concatenate([np.c_[rng.uniform(-.1, .1, 500), np.full(500, .15)], np.c_[np.full(500, -.1), rng.uniform(-.15, .15, 500)]])
+    PL = c + np.c_[L, rng.uniform(-0.05, 0.05, 1000)]
+    PL = np.concatenate([PL, c + [[0.6, 0.6, 0.0], [-0.5, 0.4, 0.1]]])
+    Tl, _, infol = refine_yaw_with_cloud(T, np.array([0.39, 0.07, 0.23]), PL)
+    assert abs(infol["yaw_correction_deg"] + 90) < 1.0 and infol["stray_points_dropped"] >= 2
+    # near-round F2G footprint (mug): unchanged
+    Tm, sm, infom = refine_yaw_with_cloud(T, np.array([0.08, 0.10, 0.09]), P)
+    assert not infom["applied"] and np.allclose(Tm, T) and np.allclose(sm, [0.08, 0.10, 0.09])

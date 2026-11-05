@@ -466,3 +466,15 @@ earlier table (different scenes in each split). Detection: at frame 0 the wrist 
 the box (both wrists return the same object about 0.1-0.3 m away from the head's box cloud); the cross-view check
 rejects those views in 30 of 40 samples, so most box clouds are head-only. The head detection was present in all 40.
 
+**Correcting F2G's box rotation (2026-11-05).** F2G's box estimate has the right up axis but swaps the box's long and
+short sides (it puts the 0.39 m side left-right in the head image; the box cloud's long side, 0.31 m, runs
+front-back). `object_frame.refine_yaw_with_cloud` keeps F2G's up axis and re-fits the rotation about it: the merged
+cloud (stray points dropped by a nearest-neighbour test) is projected on the plane normal to up, its exact
+minimum-area rectangle is found, and F2G's longer horizontal axis is aligned with the rectangle's long side. Size and
+centre come from the same fit. The sign follows F2G's axis; when F2G is about 90 deg off, it follows F2G's other
+horizontal axis, so the choice is the same in every episode. It is applied only to place targets (the box): F2G's
+mug yaw follows the handle, which a rectangle cannot recover. On the earlier demos all 20 box frames turn by −84 to
+−94 deg, to 0.28-0.36 × 0.10-0.17 × 0.21-0.26 m boxes; mugs are unchanged. Cache
+`data/entry_train/robotwin_place_mug_cardbox_s2gt_objf_ref` (`build_object_frame_cache.py --refine-yaw`); predict
+applies the same correction. Not yet retrained with it.
+

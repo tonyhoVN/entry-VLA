@@ -43,7 +43,8 @@ def project(K, P):
     return uv * [K[0, 0], K[1, 1]] + [K[0, 2], K[1, 2]]
 
 
-PRED_COLORS = ("magenta", "lime", "deepskyblue", "gold")
+PRED_COLORS = ("magenta", "deepskyblue", "gold", "red")
+REFINED_C = "lime"
 
 
 def predict_from_cache(ckpt_path, sample, K, device, seed):
@@ -124,8 +125,12 @@ def main():
     from entry_vla.data.object_frame import pose_to_object
     from entry_vla.evaluation.entry_pose_eval import sym_geodesic
     T_WO = z["T_WO"].astype(float)
-    T_CO = np.eye(4)
-    T_CO[:3, :3], T_CO[:3, 3] = R, t
+    refined = "T_WO_f2g" in z.files and bool(z["yaw_refine_applied"])  # cache built with --refine-yaw, applied
+    if refined:                                                        # frame = corrected pose; raw F2G pose drawn too
+        T_CW = np.linalg.inv(v.T_WC)
+        T_C = T_CW @ T_WO
+        R_ref_c, t_ref_c, size_ref = T_C[:3, :3], T_C[:3, 3], z["obj_size_m"].astype(float)
+        T_rel = np.linalg.inv(T_WO) @ z["T_WO_f2g"].astype(float)     # raw F2G pose in the corrected frame
     p_E, R_E = z["tgt_pos_C"].astype(float), z["tgt_rot"].astype(float)          # demo entry, object frame
     poses, notes = [("demo entry", "black", p_E, R_E, None, "")], []
     for c, spec in zip(PRED_COLORS, a.ckpt):
@@ -149,30 +154,43 @@ def main():
                                label="detection box (Qwen3-VL)"))
     cuv = project(v.K, box_corners(R, t, size))
     for i, (p, q) in enumerate(EDGES):
-        ax.plot(*cuv[[p, q]].T, c="orange", lw=1.8, label="F2G 3D box" if i == 0 else None)
-    o = project(v.K, t)[0]
+        ax.plot(*cuv[[p, q]].T, c="orange", lw=1.4 if refined else 1.8, ls="--" if refined else "-",
+                label="F2G 3D box" + (" (raw)" if refined else "") if i == 0 else None)
+    Ra, ta, sa = (R_ref_c, t_ref_c, size_ref) if refined else (R, t, size)
+    if refined:
+        cuv = project(v.K, box_corners(Ra, ta, sa))
+        for i, (p, q) in enumerate(EDGES):
+            ax.plot(*cuv[[p, q]].T, c=REFINED_C, lw=1.8, label="corrected box (yaw fitted to cloud)" if i == 0 else None)
+    o = project(v.K, ta)[0]
     for k in range(3):
-        tip = project(v.K, t + R[:, k] * size.max() * 0.6)[0]
-        ax.plot([o[0], tip[0]], [o[1], tip[1]], c=AXIS_COLORS[k], lw=2.5, label=f"object {'xyz'[k]}")
+        tip = project(v.K, ta + Ra[:, k] * sa.max() * 0.6)[0]
+        ax.plot([o[0], tip[0]], [o[1], tip[1]], c=AXIS_COLORS[k], lw=2.5,
+                label=f"object {'xyz'[k]}" + (" (corrected)" if refined else ""))
     pad = 1.2 * max(x1 - x0, y1 - y0)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     ax.set_xlim(max(cx - pad, 0), min(cx + pad, v.rgb.shape[1]))
     ax.set_ylim(min(cy + pad, v.rgb.shape[0]), max(cy - pad, 0))
     ax.legend(fontsize=7, loc="lower left")
-    ax.set_title(f"(a) {cam} camera, frame 0: F2G-Pose estimate\nsize {np.round(size, 3).tolist()} m", fontsize=9)
+    ax.set_title(f"(a) {cam} camera, frame 0: F2G-Pose estimate" + (" and its yaw correction" if refined else "")
+                 + f"\nF2G size {np.round(size, 3).tolist()} m" + (
+                     f"; corrected {np.round(size_ref, 3).tolist()} m, yaw {float(z['yaw_correction_deg']):+.1f} deg"
+                     if refined else ""), fontsize=9)
     ax.axis("off")
 
     # (b, c) object-frame cloud
     P, C = z["obj_points"][:, :3], np.clip(z["obj_points"][:, 3:6], 0, 1)
     if C.max() > 1.0 or z["obj_points"][:, 3:6].max() > 1.0:
         C = np.clip(z["obj_points"][:, 3:6] / 255.0, 0, 1)
-    corners_O = box_corners(np.eye(3), np.zeros(3), size)
-    L = size.max() * 0.6
+    corners_O = box_corners(np.eye(3), np.zeros(3), size_ref if refined else size)
+    corners_raw = box_corners(T_rel[:3, :3], T_rel[:3, 3], size) if refined else None
+    L = (size_ref if refined else size).max() * 0.6
     for j, (elev, azim) in enumerate(((20, -60), (89, -90))):
         ax = fig.add_subplot(1, 3, 2 + j, projection="3d")
         ax.scatter(*P.T, c=C, s=1.5, depthshade=False)
         for p, q in EDGES:
-            ax.plot(*corners_O[[p, q]].T, c="orange", lw=1.2)
+            ax.plot(*corners_O[[p, q]].T, c=REFINED_C if refined else "orange", lw=1.2)
+            if refined:
+                ax.plot(*corners_raw[[p, q]].T, c="orange", lw=1.0, ls="--")
         for k in range(3):
             ax.plot([0, L * (k == 0)], [0, L * (k == 1)], [0, L * (k == 2)], c=AXIS_COLORS[k], lw=2.5)
         for name, c, p, Rp, samp, _ in poses:                   # entry TCP poses
@@ -182,7 +200,7 @@ def main():
             for k in range(3):
                 ax.plot(*np.stack([p, p + Rp[:, k] * L * 0.6]).T, c=AXIS_COLORS[k], lw=2,
                         ls="-." if samp is None else "--")
-        pts = np.vstack([P, corners_O] + [p[None] for _, _, p, _, _, _ in poses])
+        pts = np.vstack([P, corners_O] + ([corners_raw] if refined else []) + [p[None] for _, _, p, _, _, _ in poses])
         mid, r = (pts.max(0) + pts.min(0)) / 2, (pts.max(0) - pts.min(0)).max() / 2
         ax.set_xlim(mid[0] - r, mid[0] + r), ax.set_ylim(mid[1] - r, mid[1] + r), ax.set_zlim(mid[2] - r, mid[2] + r)
         ax.set_box_aspect((1, 1, 1))
@@ -191,7 +209,7 @@ def main():
         ax.tick_params(labelsize=6)
         if j == 1:                                              # top view: the up axis points at the viewer
             ax.set_yticklabels([]), ax.set_ylabel("")
-        ax.set_title(f"({'bc'[j]}) merged cloud in the F2G object frame, "
+        ax.set_title(f"({'bc'[j]}) merged cloud in the {'corrected ' if refined else ''}F2G object frame, "
                      f"{'side view' if j == 0 else 'top view'}\n"
                      f"TCP axes x (approach) / y / z = R / G / B; demo dash-dot, predictions dashed", fontsize=9)
         if j == 0:
