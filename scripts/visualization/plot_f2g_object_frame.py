@@ -79,8 +79,19 @@ def predict_from_cache(ckpt_path, sample, K, device, seed):
         frame = "F2G object frame"
     else:
         P, frame = P + z["centroid"].astype(float), "centroid frame"
+    cfg = ck["config"]
+    shape = {"pointnet": "PointNet++ on the {f} cloud", "f2g": "F2G encoder feature ({g} points)",
+             "both": "PointNet++ + F2G feature"}[cfg.get("point_encoder", "pointnet")]
+    shape = shape.format(f="object-frame" if "object" in frame else "merged",
+                         g="object-frame" if (index.get("geo") or {}).get("frame") == "object" else "camera-frame")
+    inputs = [x for x, on in (("instruction text", cfg.get("use_text", True)), (shape, True),
+                              ("head image crop", cfg.get("use_vision", True)),
+                              ("world centroid", cfg.get("use_centroid", True))) if on]
+    how = ("pose (position + rotation) relative to the F2G-estimated object pose" if "object" in frame else
+           "position relative to the object-cloud centroid, rotation in world axes")
     return P, R, med, {"frame": frame, "step": ck["step"], "split": next(
-        x["split"] for x in index["episodes"] if x["file"] == sample)}
+        x["split"] for x in index["episodes"] if x["file"] == sample),
+        "description": f"diffusion; {how}; inputs: {', '.join(inputs)}"}
 
 
 def main():
@@ -88,7 +99,8 @@ def main():
     ap.add_argument("--cache", default="data/entry_train/robotwin_place_mug_cardbox_s2gt_objf")
     ap.add_argument("--sample", default="place_mug_cardbox/episode_0000000_S1_right.npz", help="file in the cache index")
     ap.add_argument("--out", default="runs/figures/f2g_object_frame/ep00_S1_right.png")
-    ap.add_argument("--ckpt", action="append", default=[], help="NAME=path/best.pt, repeatable (max 4)")
+    ap.add_argument("--ckpt", action="append", default=[], help="NAME=path/best.pt, repeatable (max 4); the method note under the figure is "
+                                                                    "built from the checkpoint and its cache")
     ap.add_argument("--samples", type=int, default=16, help="K samples per checkpoint (1-64)")
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--seed", type=int, default=0)
@@ -115,13 +127,14 @@ def main():
     T_CO = np.eye(4)
     T_CO[:3, :3], T_CO[:3, 3] = R, t
     p_E, R_E = z["tgt_pos_C"].astype(float), z["tgt_rot"].astype(float)          # demo entry, object frame
-    poses = [("demo entry", "black", p_E, R_E, None, "")]
+    poses, notes = [("demo entry", "black", p_E, R_E, None, "")], []
     for c, spec in zip(PRED_COLORS, a.ckpt):
         name, path = spec.split("=", 1)
         PW, RW, med, info = predict_from_cache(path, a.sample, a.samples, a.device, a.seed)
         PO, RO = pose_to_object(T_WO, PW, RW)
         ep_, er_ = np.linalg.norm(PO[med] - p_E), float(sym_geodesic(RO[med], R_E))
-        poses.append((f"{name} medoid ({info['frame']}): {ep_ * 100:.1f} cm, {er_:.2f} rad", c, PO[med], RO[med], PO,
+        notes.append(f"{name}: {info['description']}")
+        poses.append((f"{name} (medoid): {ep_ * 100:.1f} cm, {er_:.2f} rad from demo", c, PO[med], RO[med], PO,
                       info["split"]))
         print(json.dumps({"ckpt": name, "pos_err_m": round(ep_, 4), "rot_err_rad": round(er_, 3), **info}))
     to_cam = lambda p: np.atleast_2d(p) @ T_CO[:3, :3].T + T_CO[:3, 3]  # noqa: E731
@@ -149,9 +162,9 @@ def main():
             su = project(v.K, to_cam(samp))
             ax.scatter(su[:, 0], su[:, 1], s=5, c=c, alpha=0.5)
         ax.scatter(*uv, s=40, c=c, marker="x", zorder=5, label=name.split(":")[0])
-        for k in range(3):                                   # RGB triad: demo dash-dot, predictions solid
+        for k in range(3):                                   # RGB triad: demo dash-dot, predictions dashed
             tip = project(v.K, to_cam(p + Rp[:, k] * L_tcp))[0]
-            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=AXIS_COLORS[k], lw=2, ls="-." if samp is None else "-")
+            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=AXIS_COLORS[k], lw=2, ls="-." if samp is None else "--")
     pad = 1.2 * max(x1 - x0, y1 - y0)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     ax.set_xlim(max(cx - pad, 0), min(cx + pad, v.rgb.shape[1]))
@@ -179,7 +192,7 @@ def main():
             ax.scatter(*p, c=c, s=40, marker="x", depthshade=False, label=name if j == 0 else None)
             for k in range(3):
                 ax.plot(*np.stack([p, p + Rp[:, k] * L * 0.6]).T, c=AXIS_COLORS[k], lw=2,
-                        ls="-." if samp is None else "-")
+                        ls="-." if samp is None else "--")
         pts = np.vstack([P, corners_O] + [p[None] for _, _, p, _, _, _ in poses])
         mid, r = (pts.max(0) + pts.min(0)) / 2, (pts.max(0) - pts.min(0)).max() / 2
         ax.set_xlim(mid[0] - r, mid[0] + r), ax.set_ylim(mid[1] - r, mid[1] + r), ax.set_zlim(mid[2] - r, mid[2] + r)
@@ -191,14 +204,16 @@ def main():
             ax.set_yticklabels([]), ax.set_ylabel("")
         ax.set_title(f"({'bc'[j]}) merged cloud in the F2G object frame, "
                      f"{'side view' if j == 0 else 'top view'}\n"
-                     f"TCP axes x (approach) / y / z = R / G / B; demo dash-dot, predictions solid", fontsize=9)
+                     f"TCP axes x (approach) / y / z = R / G / B; demo dash-dot, predictions dashed", fontsize=9)
         if j == 0:
             ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(-0.05, 1.02))
     fig.suptitle(f"{e['task']} {e['episode']} {e['skill_id']} {e['skill']} ({e['arm']} arm), object {e['object']!r}; "
                  f"|t_WO - cloud centroid| = {np.linalg.norm(z['T_WO'][:3, 3] - z['centroid']):.3f} m; split {e['split']}"
                  + (" (training sample: predictions are not held-out)" if e["split"] == "train" else "")
                  + f"; K = {a.samples}", fontsize=10)
-    fig.tight_layout()
+    if notes:
+        fig.text(0.01, 0.01, "\n".join(notes), fontsize=9, va="bottom", ha="left")
+    fig.tight_layout(rect=(0, 0.035 * len(notes), 1, 1))
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     fig.savefig(a.out, dpi=140)
     print(a.out)
