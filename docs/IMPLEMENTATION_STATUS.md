@@ -1282,6 +1282,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     (`round5_tilt45/hq_video/`). Same outcomes as the originals: current S1 "closed on nothing", F2G success; 320 vs
     316 frames, so not bit-identical.
   - Tests: `tests/test_video_quality.py` plus the deploy tests, 47 passed.
+  - Same HD recording for the upright seed 104, trial 0 of both entry models (`mug_cardbox/hq_video_seed104/`).
+    F2G succeeds as in round 4. Current fails as in round 3, but now with both skills done and the mug not in the box,
+    where the original trial ended with "skill judged failed".
 
 ## SmolVLA binary gripper state and direction gripper action (2026-11-04)
 
