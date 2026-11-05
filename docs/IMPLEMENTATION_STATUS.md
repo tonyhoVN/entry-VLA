@@ -1325,3 +1325,33 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - 2026-11-05: Rewrote Project Note method tab (`t.4re5n6deb27a`, document `1wEjgzkl4x8bAMeRYQwtCPS6mS_A8Pr002V-5YQiFx5Y`) for paper explanation: all 15 skills with illustrative binary C/H/M/R/S/T/V/B evidence and examples, event-based inter-skill transitions, and within-skill MP/VLA phases. Explicitly separates semantic names from event families and missing observations from No. Verified 206 table cells, other tabs preserved (excluding expiring image URLs), and rendered PDF pages. No code/config/runtime changes.
 
 - 2026-11-05: Updated Project Note method tab with a five-family summary before skill identification; inserted a family column and grouped all 15 evidence rows by Grasp, Place, Contact, Held and Handover. Family is conditional on the shown example. Verified exact cell values, original paragraph text/other tables/tabs preserved, and PDF layout.
+
+## place_mug_cardbox SmolVLA on the 2026-11-04 demo set, binary/direction gripper (2026-11-05, user-requested)
+- **Why:** the mug demos were re-collected on 11-04 17:58 (arms start at the ready joints, gripper fully open). The
+  states, Stage 2 libraries, SmolVLA exports and entry-model caches on the server were all built from the deleted
+  11-03 set.
+- **Segmentation (server, GPU 1, 15 min, tmux `mug_seg_d1104`):** `DATASET=demo_custom_fr3duo_soft TASKS=place_mug_cardbox
+  bash scripts/phase_split/run_skill_library_gt.sh` (Qwen3.8 Stage 1, s2gt Stage 2 only, no wrist library). 20/20
+  libraries: pick_up -> place on the scene arm, all grounded (episodes with "insert" mapped to place). The old outputs
+  were moved (not deleted) to `data/entry_process/fr3duo_soft_stale_mug_demos_1103/`.
+- **Entry labels changed:** same arm per episode, but pick entries are earlier (frames 17-34 vs 34-45), the object-
+  relative entry TCP differs per episode by median 3.7 cm / 8 deg (pick) and 1.2 cm / 1.4 deg (place), and the pick
+  entry gripper is open 8.0 cm (was pre-closed to 5.3 cm). The entry-pose model and its caches
+  (`data/entry_train/robotwin_place_mug_cardbox_s2gt*`, frame-0 renders) still use the old set and need rebuilding.
+- **Data:** `scripts/smolvla/run_export_train_eval.sh` (new launcher: export -> dry-run -> train -> eval),
+  `data/smolvla/local/place_mug_cardbox_d1104_skill_wristhead_{train,val,test}`: 28 / 6 / 6 segments, 1244 / 251 / 245
+  frames, entry frame, no pre-entry rows, split val 14/16/18, test 11/13/17 (each has a left-arm episode).
+- **Run:** `configs/train/smolvla_place_mug_cardbox_d1104_bingrip.yaml`, 1000 steps, 6.2 min, peak 2.72 / 2.83 GB, mean
+  loss 1.37 (steps 1-100), 0.105 (401-500), 0.077 (901-1000). Checkpoint
+  `runs/smolvla/place_mug_cardbox_d1104_wristhead_bingrip_h16_s1000_seed0/checkpoint_001000` (contract: entry, binary,
+  direction). Logs `logs/smolvla/place_mug_cardbox_d1104_skill_wristhead/`.
+- **Offline eval (pose agreement on held-out demos, not task success; labels as trained):** val pos 1.31 cm, rot 2.2 deg,
+  gripper acc 0.69 (hold-pose baseline 1.36 cm, 0.7 deg, 0.57); test pos 0.97 cm, rot 1.1 deg, gripper 0.79 (hold
+  1.23 cm, 0.6 deg, 0.48). Not comparable with earlier runs (other demos, other gripper labels).
+- **Gripper label caveats found in the real data:** before every grasp the fingers sit at 73.5 mm for some frames
+  (below 79.5 mm), so the binary state reads "closed" while the gripper is still open. In 4/14 train picks the
+  direction rule emits a short close-then-open pulse before the real close. In 3/14 train place segments the
+  fingers end at 75.6-78.1 mm after release, so the state stays "closed" to the end. Open question for the user:
+  a larger closed margin (e.g. 10 mm) and/or a minimum travel for the direction rule.
+- **Not done:** deploy with this checkpoint (set `robotwin.policy.checkpoint` to it, `frame: entry`,
+  `gripper_state: binary`); entry-model rebuild on the new demos.
