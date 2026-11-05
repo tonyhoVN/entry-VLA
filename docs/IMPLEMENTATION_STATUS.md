@@ -1407,3 +1407,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   - Tilt: M2 follows the mug (median 37 deg), M1 stays vertical but still succeeds 8/10.
 - **Outputs:** `runs/deploy/mug_cardbox/round6_d1104/` plus the README round 6 section; on the server, and locally
   without .npz. SmolVLA servers stopped.
+
+## Stage 5 round 7 (2026-11-05, user-requested): mug leaning 45° with its rim towards the robot, 20 trials
+- **New scene.** `place_mug_cardbox_tilt45` gained `LEAN_YAW_DEG`. It turns the lean, handle and support plates
+  about the mug's bottom; the turn is mirrored per side, and 0 keeps the old scene (seed 100 re-checked: identical).
+  With a turned lean the handle points away from the box, and `tilt_info` records the bounding-box gaps to the box.
+  The new task `place_mug_cardbox_tilt45_rim2robot` uses −90°, so the rim faces the robot. It is linked on the server.
+  A 135° variant was tried and dropped: on seeds 100, 102 and 103 the mug or its plates hit the box.
+- **Scene check.** Seeds 100–104: the mug settles at 44.6–45.0° with no drift. It clears the box by ≥ 3.4 cm, and
+  the support plates by ≥ 1.6 cm. Stills: `runs/robotwin_diag/tilt45_rim2robot/`.
+- **Run.** Seeds 100–104 × 2 trials, otherwise as round 6 (d1104 SmolVLA, Method 1 seed 2 vs Method 2 seed 1).
+  - Method 1: 6/10 [0.31, 0.83]. Method 2: 1/10 [0.02, 0.40].
+  - Method 1 keeps a vertical grasp (46° off the mug axis) that pinches the rim.
+  - Method 2 tilts 29° (median), towards the robot in 8 of 10 trials, the opposite way to the mug axis.
+  - Details: `runs/deploy/mug_cardbox/README.md` round 7. Outputs: `runs/deploy/mug_cardbox/round7_tilt45_rim2robot/`
+    (local copy without .npz). Servers stopped.
