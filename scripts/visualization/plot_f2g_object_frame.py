@@ -5,12 +5,18 @@ Panels
   (a) head RGB: Qwen3-VL detection box (2D), F2G 3D bounding box (centred on t_CO, axes R_CO, extents = predicted size,
       the convention of F2G's demo.py), object axes (x red, y green = object up, z blue), F2G completed shape (dots)
   (b, c) the merged three-camera object cloud in the object frame (p_O = R_WOᵀ (p_W - t_WO)) from two viewpoints, with
-      the F2G box, the object axes and the demo entry TCP pose of this sample (its gripper z axis = approach)
-Reads the object-frame cache (build_object_frame_cache.py) and the frame-0 RGB-D; no models are run.
+      the F2G box, the object axes and the demo entry TCP pose of this sample (RoboTwin hand x axis = approach)
+Predictions (--ckpt, repeatable): each checkpoint's K DDIM samples for this sample, from the inputs stored in its own
+training cache (no re-detection), mapped to the world with that cache's frame (centroid or F2G object frame) and drawn
+with the demo entry: medoid (the deployed choice) as a TCP pose, the other samples as dots, errors to the demo in the
+legend (position m, gripper-symmetric rotation rad). Mark train-split samples as such: they are not held-out.
+Reads the caches and the frame-0 RGB-D; only the entry models are run (one forward pass each, GPU or CPU).
 
   python scripts/visualization/plot_f2g_object_frame.py \\
       --cache data/entry_train/robotwin_place_mug_cardbox_s2gt_objf --sample place_mug_cardbox/episode_0000000_S1_right.npz \\
-      --out runs/figures/f2g_object_frame/ep00_S1_right.png
+      --out runs/figures/f2g_object_frame/ep00_S1_right.png \
+      --ckpt objf_pointnet=runs/entry_diffusion/objf_compare/objf_textcloud_seed0/best.pt \
+      --ckpt centroid_stage4=runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt
 """
 
 import argparse
@@ -37,12 +43,58 @@ def project(K, P):
     return uv * [K[0, 0], K[1, 1]] + [K[0, 2], K[1, 2]]
 
 
+PRED_COLORS = ("magenta", "lime", "deepskyblue", "gold")
+
+
+def predict_from_cache(ckpt_path, sample, K, device, seed):
+    """World-frame samples (P (K, 3), R (K, 3, 3)) and the medoid index of one checkpoint on one cached sample."""
+    import torch
+    from entry_vla.evaluation.entry_pose_eval import medoid_order
+    from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    targs, fn = ck["args"], ck["feat_norm"]
+    index = json.load(open(os.path.join(targs["cache"], "index.json")))
+    z = np.load(os.path.join(targs["cache"], sample))
+    n = z["obj_points"].shape[0]
+    pts = z["obj_points"][np.linspace(0, n - 1, targs["n_points"]).astype(int)]
+    cf = z["crop_feat"].astype(np.float32)[:targs["max_views"]]
+    crop = np.zeros((targs["max_views"], cf.shape[1]), np.float32)
+    crop[:len(cf)] = (cf - fn["mu_v"]) / fn["sd_v"]
+    dev = torch.device(device if torch.cuda.is_available() else "cpu")
+    T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x)[None], dtype=dt, device=dev)  # noqa: E731
+    batch = {"obj_points": T(pts), "centroid": T(z["centroid"]), "crop_feat": T(crop),
+             "text_feat": T((z["text_feat"].astype(np.float32) - fn["mu_t"]) / fn["sd_t"]),
+             "crop_mask": T(np.arange(targs["max_views"]) < len(cf), torch.bool)}
+    if ck["config"].get("point_encoder", "pointnet") != "pointnet":
+        batch["geo_feat"] = T((z["geo_feat"].astype(np.float32) - fn["mu_g"]) / fn["sd_g"])
+    model = EntryDiffusion(EntryDiffusionConfig(**ck["config"])).to(dev).eval()
+    model.load_state_dict(ck["model"])
+    g = torch.Generator(device=dev).manual_seed(seed)
+    P, R = model.sample(batch, K, targs["ddim_steps"], targs["guidance"], g)
+    P, R = P[0].float().cpu().numpy().astype(float), R[0].float().cpu().numpy().astype(float)
+    med = int(medoid_order(P, R)[0])
+    if (index.get("pose_frame") or {}).get("kind") == "f2g_object":
+        T_WO = z["T_WO"].astype(float)
+        P, R = P @ T_WO[:3, :3].T + T_WO[:3, 3], T_WO[:3, :3] @ R
+        frame = "F2G object frame"
+    else:
+        P, frame = P + z["centroid"].astype(float), "centroid frame"
+    return P, R, med, {"frame": frame, "step": ck["step"], "split": next(
+        x["split"] for x in index["episodes"] if x["file"] == sample)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cache", default="data/entry_train/robotwin_place_mug_cardbox_s2gt_objf")
     ap.add_argument("--sample", default="place_mug_cardbox/episode_0000000_S1_right.npz", help="file in the cache index")
     ap.add_argument("--out", default="runs/figures/f2g_object_frame/ep00_S1_right.png")
+    ap.add_argument("--ckpt", action="append", default=[], help="NAME=path/best.pt, repeatable (max 4)")
+    ap.add_argument("--samples", type=int, default=16, help="K samples per checkpoint (1-64)")
+    ap.add_argument("--device", default="cuda:1")
+    ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
+    if len(a.ckpt) > len(PRED_COLORS) or not 1 <= a.samples <= 64:
+        raise SystemExit(f"at most {len(PRED_COLORS)} --ckpt and 1 <= --samples <= 64")
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -57,6 +109,22 @@ def main():
     v = load_frame0(f"{index['frame0']}/{e['task']}/{e['episode']}/frame0_rgbd.npz")[cam]
     R, t, size = z["f2g_R_cam_obj"].astype(float), z["f2g_t_cam_obj_m"].astype(float), z["f2g_size_m"].astype(float)
     det = json.loads(str(z["detections"]))[cam]
+    from entry_vla.data.object_frame import pose_to_object
+    from entry_vla.evaluation.entry_pose_eval import sym_geodesic
+    T_WO = z["T_WO"].astype(float)
+    T_CO = np.eye(4)
+    T_CO[:3, :3], T_CO[:3, 3] = R, t
+    p_E, R_E = z["tgt_pos_C"].astype(float), z["tgt_rot"].astype(float)          # demo entry, object frame
+    poses = [("demo entry", "black", p_E, R_E, None, "")]
+    for c, spec in zip(PRED_COLORS, a.ckpt):
+        name, path = spec.split("=", 1)
+        PW, RW, med, info = predict_from_cache(path, a.sample, a.samples, a.device, a.seed)
+        PO, RO = pose_to_object(T_WO, PW, RW)
+        ep_, er_ = np.linalg.norm(PO[med] - p_E), float(sym_geodesic(RO[med], R_E))
+        poses.append((f"{name} medoid ({info['frame']}): {ep_ * 100:.1f} cm, {er_:.2f} rad", c, PO[med], RO[med], PO,
+                      info["split"]))
+        print(json.dumps({"ckpt": name, "pos_err_m": round(ep_, 4), "rot_err_rad": round(er_, 3), **info}))
+    to_cam = lambda p: np.atleast_2d(p) @ T_CO[:3, :3].T + T_CO[:3, 3]  # noqa: E731
 
     fig = plt.figure(figsize=(17, 5.6))
     # (a) image
@@ -74,6 +142,16 @@ def main():
     for k in range(3):
         tip = project(v.K, t + R[:, k] * size.max() * 0.6)[0]
         ax.plot([o[0], tip[0]], [o[1], tip[1]], c=AXIS_COLORS[k], lw=2.5, label=f"object {'xyz'[k]}")
+    L_tcp = size.max() * 0.45
+    for name, c, p, Rp, samp, _ in poses:                    # TCP: marker + approach (hand x, RoboTwin) solid + hand z dotted
+        uv = project(v.K, to_cam(p))[0]
+        if samp is not None:
+            su = project(v.K, to_cam(samp))
+            ax.scatter(su[:, 0], su[:, 1], s=5, c=c, alpha=0.5)
+        ax.scatter(*uv, s=40, c=c, marker="x", zorder=5, label=name.split(":")[0])
+        for k, ls in ((0, "-"), (2, ":")):
+            tip = project(v.K, to_cam(p + Rp[:, k] * L_tcp))[0]
+            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=c, lw=2, ls=ls)
     pad = 1.2 * max(x1 - x0, y1 - y0)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     ax.set_xlim(max(cx - pad, 0), min(cx + pad, v.rgb.shape[1]))
@@ -87,7 +165,6 @@ def main():
     if C.max() > 1.0 or z["obj_points"][:, 3:6].max() > 1.0:
         C = np.clip(z["obj_points"][:, 3:6] / 255.0, 0, 1)
     corners_O = box_corners(np.eye(3), np.zeros(3), size)
-    p_E, R_E = z["tgt_pos_C"].astype(float), z["tgt_rot"].astype(float)
     L = size.max() * 0.6
     for j, (elev, azim) in enumerate(((20, -60), (89, -90))):
         ax = fig.add_subplot(1, 3, 2 + j, projection="3d")
@@ -96,11 +173,13 @@ def main():
             ax.plot(*corners_O[[p, q]].T, c="orange", lw=1.2)
         for k in range(3):
             ax.plot([0, L * (k == 0)], [0, L * (k == 1)], [0, L * (k == 2)], c=AXIS_COLORS[k], lw=2.5)
-        for k in range(3):                                      # entry TCP frame (shorter axes)
-            ax.plot(*np.stack([p_E, p_E + R_E[:, k] * L * 0.5]).T, c=AXIS_COLORS[k], lw=1.5, ls="--")
-        ax.scatter(*p_E, c="k", s=25, marker="x")
-        ax.text(*p_E, "  entry TCP (demo)", fontsize=7)
-        pts = np.vstack([P, corners_O, p_E[None]])
+        for name, c, p, Rp, samp, _ in poses:                   # entry TCP poses
+            if samp is not None:
+                ax.scatter(*samp.T, c=c, s=6, alpha=0.5, depthshade=False)
+            ax.scatter(*p, c=c, s=40, marker="x", depthshade=False, label=name if j == 0 else None)
+            for k, ls in ((0, "-"), (2, ":")):
+                ax.plot(*np.stack([p, p + Rp[:, k] * L * 0.6]).T, c=c, lw=2, ls=ls)
+        pts = np.vstack([P, corners_O] + [p[None] for _, _, p, _, _, _ in poses])
         mid, r = (pts.max(0) + pts.min(0)) / 2, (pts.max(0) - pts.min(0)).max() / 2
         ax.set_xlim(mid[0] - r, mid[0] + r), ax.set_ylim(mid[1] - r, mid[1] + r), ax.set_zlim(mid[2] - r, mid[2] + r)
         ax.set_box_aspect((1, 1, 1))
@@ -110,9 +189,14 @@ def main():
         if j == 1:                                              # top view: the up axis points at the viewer
             ax.set_yticklabels([]), ax.set_ylabel("")
         ax.set_title(f"({'bc'[j]}) merged cloud in the F2G object frame ({len(P)} pts)\n"
-                     f"{'view from the side' if j == 0 else 'top view (looking down -y_O)'}; solid: object axes + F2G box, dashed: entry TCP", fontsize=9)
+                     f"{'view from the side' if j == 0 else 'top view (looking down -y_O)'}; entry TCP x: solid = approach "
+                     f"(hand x), dotted = hand z", fontsize=9)
+        if j == 0:
+            ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(-0.05, 1.02))
     fig.suptitle(f"{e['task']} {e['episode']} {e['skill_id']} {e['skill']} ({e['arm']} arm), object {e['object']!r}; "
-                 f"|t_WO - cloud centroid| = {np.linalg.norm(z['T_WO'][:3, 3] - z['centroid']):.3f} m", fontsize=10)
+                 f"|t_WO - cloud centroid| = {np.linalg.norm(z['T_WO'][:3, 3] - z['centroid']):.3f} m; split {e['split']}"
+                 + (" (training sample: predictions are not held-out)" if e["split"] == "train" else "")
+                 + f"; K = {a.samples}", fontsize=10)
     fig.tight_layout()
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     fig.savefig(a.out, dpi=140)
