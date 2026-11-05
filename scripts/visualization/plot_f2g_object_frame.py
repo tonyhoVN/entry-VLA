@@ -2,7 +2,7 @@
 """Figure for one entry sample: the F2G-Pose estimate on the frame-0 head image and the object cloud in its frame.
 
 Panels
-  (a) head RGB: Qwen3-VL detection box (2D), F2G 3D bounding box (centred on t_CO, axes R_CO, extents = predicted size,
+  (a) head RGB (F2G only, no entry poses): Qwen3-VL detection box (2D), F2G 3D bounding box (centred on t_CO, axes R_CO, extents = predicted size,
       the convention of F2G's demo.py), object axes (x red, y green = object up, z blue), F2G completed shape (dots)
   (b, c) the merged three-camera object cloud in the object frame (p_O = R_WOᵀ (p_W - t_WO)) from two viewpoints, with
       the F2G box, the object axes and the demo entry TCP pose of this sample (RoboTwin hand x axis = approach)
@@ -137,7 +137,6 @@ def main():
         poses.append((f"{name} (medoid): {ep_ * 100:.1f} cm, {er_:.2f} rad from demo", c, PO[med], RO[med], PO,
                       info["split"]))
         print(json.dumps({"ckpt": name, "pos_err_m": round(ep_, 4), "rot_err_rad": round(er_, 3), **info}))
-    to_cam = lambda p: np.atleast_2d(p) @ T_CO[:3, :3].T + T_CO[:3, 3]  # noqa: E731
 
     fig = plt.figure(figsize=(17, 5.6))
     # (a) image
@@ -155,16 +154,6 @@ def main():
     for k in range(3):
         tip = project(v.K, t + R[:, k] * size.max() * 0.6)[0]
         ax.plot([o[0], tip[0]], [o[1], tip[1]], c=AXIS_COLORS[k], lw=2.5, label=f"object {'xyz'[k]}")
-    L_tcp = size.max() * 0.45
-    for name, c, p, Rp, samp, _ in poses:                    # TCP: marker (colour = model) + RGB axes
-        uv = project(v.K, to_cam(p))[0]
-        if samp is not None:
-            su = project(v.K, to_cam(samp))
-            ax.scatter(su[:, 0], su[:, 1], s=5, c=c, alpha=0.5)
-        ax.scatter(*uv, s=40, c=c, marker="x", zorder=5, label=name.split(":")[0])
-        for k in range(3):                                   # RGB triad: demo dash-dot, predictions dashed
-            tip = project(v.K, to_cam(p + Rp[:, k] * L_tcp))[0]
-            ax.plot([uv[0], tip[0]], [uv[1], tip[1]], c=AXIS_COLORS[k], lw=2, ls="-." if samp is None else "--")
     pad = 1.2 * max(x1 - x0, y1 - y0)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     ax.set_xlim(max(cx - pad, 0), min(cx + pad, v.rgb.shape[1]))
