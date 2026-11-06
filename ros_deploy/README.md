@@ -172,8 +172,12 @@ runs `20261106_115738`, `20261106_121928`, `20261106_120818`):
 | Cartesian hold drift over 2 s | ≤ 3.2 mm |
 | Entry prediction | about 8 s; 8 candidates at the mug; the arm on the mug's side |
 
-On 2026-11-06 the joint friction was lowered to 0.02 (step 2). Re-run these checks to see the effect. Lower joint
-friction also removes damping, so the joint 6 oscillation may grow rather than shrink.
+With joint friction 0.05 on all 15 joints (left arm, run `20261106_130100`; `physxJoint:jointFriction = 0.05`
+confirmed in the imported robot USD), the Cartesian hold drift grew to (11.6, 27.5, 27.2) mm in 2 s, and the MoveIt
+arrival error was 26 / 19 mm. At start-up, all joints were still (0.000 rad peak-to-peak). The joint-6 oscillation
+appears only after motion, so `--motion` now repeats the hold measurement after the MoveIt moves
+(`hold_after_motion` in `motion_check.json`). Franka's `fr3/dynamics.yaml` uses 0.05 (joints 1–4) and 0.01
+(joints 5–7).
 
 ## Step 5: Run the experiment
 

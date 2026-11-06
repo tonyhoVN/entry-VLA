@@ -51,7 +51,7 @@ def hold_check(s: DeploySession, hold_s: float) -> dict:
             "max_ptp": max(ptp.items(), key=lambda kv: kv[1])}
 
 
-def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float):
+def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hold_s: float):
     out = {}
     # 1. free phase + MoveIt to a small offset (down/forward) of the current hand_tcp, then back
     out["to_free"] = s.switch.to_phase("free", arm)
@@ -67,6 +67,9 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float):
         out[name] = {"planned": r["ok"], "error_code": r["error_code"], "duration_s": r["duration_s"], "executed": ex,
                      "err_at_success_mm": err_now, "settle": st,
                      "arrival_err_mm": float(np.linalg.norm(Tm[:3, 3] - T[:3, 3]) * 1e3)}
+    # 1b. hold after motion: at start-up the arms rest exactly at their start pose, so an oscillation only shows
+    #     once a joint has moved (Isaac 2026-11-06: joint 6 swung 0.12-0.16 rad after MoveIt motions)
+    out["hold_after_motion"] = hold_check(s, hold_s)
     # 2. gripper through MoveIt named states
     for st in ("close", "open"):
         res = s.moveit.gripper(arm, st)
@@ -128,7 +131,7 @@ def main():
         show("joint hold (peak-to-peak)", s.record("hold_check", hold_check(s, a.hold_s)))
         show("frame0", s.frame0())
         if a.motion:
-            show("motion", s.record("motion_check", motion_check(s, a.arm, a.cart_step_m, a.offset_m)))
+            show("motion", s.record("motion_check", motion_check(s, a.arm, a.cart_step_m, a.offset_m, a.hold_s)))
         if a.entry or a.vla:
             show("entry", s.predict_entry(a.skill))
             show("plan", s.plan_entry())
