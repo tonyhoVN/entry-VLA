@@ -2,7 +2,8 @@
 """Bounded checks of the ROS deployment, stage by stage, without the notebook (each flag adds a stage).
 
   --dry-run   config only: no ROS, no models (default when no other flag is given)
-  --ros       connect, observe (cameras, joints, TCP), FK-vs-TF benchmark, save the frame-0 RGB-D; no motion
+  --ros       connect, observe (cameras, joints, TCP), FK-vs-TF benchmark, joint motion while holding still
+              (--hold-s), save the frame-0 RGB-D; commands no motion
   --motion    controller switch free -> vla -> free, MoveIt plan + execute to a small offset of the current TCP,
               gripper close / open, a few Cartesian targets (offsets of --cart-step-m), back to the start; moves the robot
   --entry     one entry prediction (config entry.mode) on the live frame 0 and MoveIt planning of its candidates
@@ -29,6 +30,25 @@ from rosdeploy.session import DeploySession, _jsonable, load_config  # noqa: E40
 
 def show(title, d):
     print(f"\n== {title}\n{json.dumps(_jsonable(d), indent=1)[:4000]}", flush=True)
+
+
+def hold_check(s: DeploySession, hold_s: float) -> dict:
+    """Joint motion while both arms hold still under their trajectory controllers: peak-to-peak per joint over
+    ``hold_s`` seconds of node time (Isaac 2026-11-06: joint 6 swung 0.12-0.16 rad, the others < 0.03)."""
+    for a in ("left", "right"):
+        s.switch.to_phase("free", a)
+    rows, last = [], -1
+    t_end = s.io.now() + hold_s
+    while s.io.now() < t_end:
+        j = s.io.joints
+        if j.n != last:                          # one row per new /joint_states message
+            rows.append(dict(zip(j.names, j.position)))
+            last = j.n
+        s.io.sleep(0.005)
+    names = [n for n in rows[0] if "_fr3_joint" in n]
+    ptp = {n: float(np.ptp([r[n] for r in rows])) for n in names}
+    return {"hold_s": hold_s, "n_samples": len(rows), "ptp_rad": ptp,
+            "max_ptp": max(ptp.items(), key=lambda kv: kv[1])}
 
 
 def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float):
@@ -89,10 +109,12 @@ def main():
     ap.add_argument("--cart-step-m", type=float, default=0.01, help="Cartesian test step (<= 0.03)")
     ap.add_argument("--offset-m", type=float, default=0.05, help="MoveIt test offset (<= 0.10)")
     ap.add_argument("--bench-n", type=int, default=200, help="FK-vs-TF samples (<= 2000)")
+    ap.add_argument("--hold-s", type=float, default=5.0, help="--ros: joint peak-to-peak while holding (<= 30 s)")
     ap.add_argument("--skill", type=int, default=0, help="skill index of --entry / --vla")
     a = ap.parse_args()
-    if not (0 < a.cart_step_m <= 0.03 and 0 < a.offset_m <= 0.10 and 1 <= a.bench_n <= 2000):
-        raise SystemExit("bounds: 0 < --cart-step-m <= 0.03, 0 < --offset-m <= 0.10, 1 <= --bench-n <= 2000")
+    if not (0 < a.cart_step_m <= 0.03 and 0 < a.offset_m <= 0.10 and 1 <= a.bench_n <= 2000 and 0 < a.hold_s <= 30):
+        raise SystemExit("bounds: 0 < --cart-step-m <= 0.03, 0 < --offset-m <= 0.10, 1 <= --bench-n <= 2000, "
+                         "0 < --hold-s <= 30")
     cfg = load_config(a.config)
     if a.dry_run or not (a.ros or a.motion or a.entry or a.vla):
         show("dry run: config valid", {"skills": [s["id"] for s in cfg["skills"]], "entry_mode": cfg["entry"]["mode"],
@@ -103,6 +125,7 @@ def main():
         show("connect", s.connect())
         show("observe", s.observe())
         show("tcp benchmark (fk vs tf)", s.benchmark_tcp(a.arm, a.bench_n))
+        show("joint hold (peak-to-peak)", s.record("hold_check", hold_check(s, a.hold_s)))
         show("frame0", s.frame0())
         if a.motion:
             show("motion", s.record("motion_check", motion_check(s, a.arm, a.cart_step_m, a.offset_m)))
