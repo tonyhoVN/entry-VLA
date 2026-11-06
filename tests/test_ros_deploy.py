@@ -1,0 +1,144 @@
+"""Offline tests of ros_deploy/rosdeploy (numpy only: no ROS, no simulator, no models)."""
+
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path[:0] = [os.path.join(ROOT, "ros_deploy"), os.path.join(ROOT, "src")]
+
+from rosdeploy.frames import (FrameMap, SafetyError, T_HANDTCP_RTTCP, T_from_pose, T_from_xyz_yaw,  # noqa: E402
+                              check_target, gripper_opening, make_T, pose_from_T)
+from rosdeploy.images import CompressedColorDecoder, decode_color, decode_depth  # noqa: E402
+
+FM = FrameMap(T_from_xyz_yaw([0.0, -0.475, 0.755], 90.0))
+
+
+def _wxyz_T(p):
+    return T_from_pose(p[:3], [p[4], p[5], p[6], p[3]])
+
+
+def test_handtcp_to_robotwin_tcp_matches_demo_frame0():
+    # URDF FK of hand_tcp at the demo's frame-0 joints, mapped with T_HANDTCP_RTTCP, = RoboTwin's recorded TCP
+    from entry_vla.geometry.urdf import Urdf
+    fx = json.load(open(os.path.join(ROOT, "tests/fixtures/robotwin_mug_demo0_frame0_ee.json")))
+    u = Urdf(os.path.join(ROOT, "configs/robots/prismatic_fr3_duo_soft.urdf"))
+    for arm in ("left", "right"):
+        T = u.fk({f"{arm}_fr3_joint{i + 1}": v for i, v in enumerate(fx[arm]["q"])})
+        T_rail_ht = np.linalg.inv(T["rail_link"]) @ T[f"{arm}_fr3_hand_tcp"]
+        T_ee = _wxyz_T(fx[arm]["ee_pose_wxyz"])
+        T_tcp = T_ee.copy()
+        T_tcp[:3, 3] += T_ee[:3, 0] * fx["ee_back_offset_m"]          # RoboTwin TCP = ee + 0.12 m along x
+        got = FM.rt_tcp_W(T_rail_ht)
+        assert np.allclose(got[:3, 3], T_tcp[:3, 3], atol=2e-4), arm
+        assert np.allclose(got[:3, :3], T_tcp[:3, :3], atol=1e-3), arm
+
+
+def test_robotwin_tcp_axes():
+    # approach axis (hand_tcp z) is the RoboTwin TCP x axis; origin 0.0234 m behind hand_tcp
+    assert np.allclose(T_HANDTCP_RTTCP[:3, 0], [0, 0, 1])
+    assert np.isclose(T_HANDTCP_RTTCP[2, 3], -(0.195 - 0.1716))
+    assert np.isclose(np.linalg.det(T_HANDTCP_RTTCP[:3, :3]), 1.0)
+
+
+def test_frame_round_trip_and_camera():
+    rng = np.random.default_rng(0)
+    from scipy.spatial.transform import Rotation
+    for _ in range(5):
+        T = make_T(Rotation.random(random_state=rng.integers(1e6)).as_matrix(), rng.normal(size=3))
+        assert np.allclose(FM.hand_tcp_rail(FM.rt_tcp_W(T)), T)
+    # rail origin is the RoboTwin robot_pose position
+    assert np.allclose(FM.camera_W(np.eye(4))[:3, 3], [0.0, -0.475, 0.755])
+    # rail +x (arms' forward) is RoboTwin +y; rail +y (left arm) is RoboTwin -x
+    assert np.allclose(FM.T_W_rail[:3, 0], [0, 1, 0]) and np.allclose(FM.T_W_rail[:3, 1], [-1, 0, 0])
+
+
+def test_pose_msg_round_trip():
+    T = T_from_xyz_yaw([0.1, 0.2, 0.3], 37.0)
+    p, q = pose_from_T(T)
+    assert np.allclose(T_from_pose(p, q), T)
+
+
+def test_gripper_opening():
+    assert gripper_opening(["left_fr3_finger_joint1"], [0.035], "left") == pytest.approx(0.07)
+    assert gripper_opening(["right_fr3_finger_joint1", "right_fr3_finger_joint2"], [0.03, 0.02], "right") == pytest.approx(0.05)
+    assert gripper_opening(["left_fr3_joint1"], [0.0], "left") is None
+
+
+def test_safety():
+    s = {"max_step_m": 0.05, "max_step_rad": 0.35, "workspace_min": [0, -1, -0.1], "workspace_max": [1, 1, 1]}
+    T0 = T_from_xyz_yaw([0.3, 0.0, 0.3], 0)
+    check_target(T0, T_from_xyz_yaw([0.32, 0.0, 0.3], 5), s)
+    with pytest.raises(SafetyError):
+        check_target(T0, T_from_xyz_yaw([0.4, 0.0, 0.3], 0), s)        # 0.1 m jump
+    with pytest.raises(SafetyError):
+        check_target(T0, T_from_xyz_yaw([0.3, 0.0, 0.3], 40), s)       # 40 deg jump
+    with pytest.raises(SafetyError):
+        check_target(T_from_xyz_yaw([0.3, 0, -0.08], 0), T_from_xyz_yaw([0.3, 0, -0.11], 0), s)   # below the box
+
+
+def _img(h, w, enc, arr, pad=0):
+    step = w * arr.dtype.itemsize * (arr.shape[2] if arr.ndim == 3 else 1) + pad
+    rows = arr.reshape(h, -1).view(np.uint8)
+    buf = np.zeros((h, step), np.uint8)
+    buf[:, :rows.shape[1]] = rows
+    return SimpleNamespace(height=h, width=w, encoding=enc, step=step, data=buf.tobytes(), is_bigendian=0)
+
+
+def test_decode_images():
+    rgb = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
+    assert np.array_equal(decode_color(_img(4, 5, "rgb8", rgb, pad=3)), rgb)
+    assert np.array_equal(decode_color(_img(4, 5, "bgr8", rgb[..., ::-1].copy())), rgb)
+    mm = np.array([[0, 500], [1200, 65535]], np.uint16)
+    d, v = decode_depth(_img(2, 2, "16UC1", mm))
+    assert np.allclose(d, [[0, 0.5], [1.2, 65.535]]) and v.tolist() == [[False, True], [True, True]]
+    m = np.array([[np.nan, 0.7], [0.0, 1.5]], np.float32)
+    d, v = decode_depth(_img(2, 2, "32FC1", m))
+    assert v.tolist() == [[False, True], [False, True]] and d[0, 0] == 0.0 and d[1, 1] == pytest.approx(1.5)
+
+
+def test_decode_jpeg():
+    cv2 = pytest.importorskip("cv2")
+    rgb = np.zeros((16, 16, 3), np.uint8)
+    rgb[..., 0] = 200
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    out = CompressedColorDecoder()(SimpleNamespace(format="png", data=buf.tobytes()))
+    assert np.array_equal(out, rgb)
+
+
+def test_srdf_states_and_candidates():
+    from rosdeploy.entry import candidates, perceived_side
+    from rosdeploy.motion import srdf_group_states
+    srdf = ('<robot name="r"><group_state name="open" group="left_hand"><joint name="left_fr3_finger_joint1" '
+            'value="0.035"/></group_state></robot>')
+    assert srdf_group_states(srdf) == {("left_hand", "open"): {"left_fr3_finger_joint1": 0.035}}
+    T_rail = T_from_xyz_yaw([0.4, -0.2, 0.15], 0)
+    T_W = FM.rt_tcp_W(T_rail)
+    p, q = pose_from_T(T_W)
+    pred = {"candidates": [{"rank": 0, "pos_world": p.tolist(), "quat_xyzw": q.tolist(), "medoid_score": 1.0}],
+            "centroid_world": [0.12, -0.1, 0.8]}
+    c = candidates(pred, FM, 8)
+    assert np.allclose(c[0]["T_rail_handtcp"], T_rail)
+    assert perceived_side(pred, {"axis": 0, "positive": "right"}) == "right"
+
+
+def test_vla_chunk_identity_maps_to_entry():
+    # an entry-frame chunk of identity poses targets the handoff TCP itself
+    from entry_vla.deploy.smolvla_skill_client import policy_actions_to_world
+    T_rail = T_from_xyz_yaw([0.35, 0.3, 0.2], 10)
+    T_W_entry = FM.rt_tcp_W(T_rail)
+    A = np.tile(np.array([0, 0, 0, 1, 0, 0, 1, 0, 0, 0.9]), (16, 1))   # rot6d = R[:, :2] row-major
+    T_W, g_open = policy_actions_to_world("entry", T_W_entry, A, 0.5)
+    assert np.allclose(FM.hand_tcp_rail(T_W[0]), T_rail) and g_open[0] == 0.0     # 0.9 > 0.5 = close
+
+
+def test_config_validates():
+    from rosdeploy.session import load_config, validate
+    cfg = load_config(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"))
+    bad = dict(cfg, robot=dict(cfg["robot"], tcp_source="odom"))
+    with pytest.raises(ValueError):
+        validate(bad)
