@@ -75,7 +75,12 @@ Use this shell only for Isaac Sim. Every other terminal uses `ros_deploy/env/ros
 ```bash
 pip install --user jupyterlab ipykernel
 pip install --user "matplotlib-inline==0.1.6"   # 0.2.x needs matplotlib >= 3.7; the system has 3.5.1
+bash ros_deploy/env/install_ros_kernel.sh        # Jupyter kernel "ROS 2 Humble (ros_deploy)"
 ```
+
+The kernel runs the system Python 3.10 after sourcing `ros_env.sh`, so it finds `rclpy` and `moveit` even when the
+editor was not started from a ROS shell (the VS Code snap, for example). Select this kernel for the notebook; the
+default "Python 3 (ipykernel)" kernel only works when Jupyter itself was started from a `ros_env.sh` shell.
 
 Jupyter's `anyio` pytest plugin breaks the system pytest 6, so run the tests with `-p no:anyio` (step 4.1).
 
@@ -187,6 +192,9 @@ then open the notebook in terminal D:
 ```bash
 jupyter lab ros_deploy/notebooks/deploy_place_mug_cardbox.ipynb
 ```
+
+Or open it in VS Code and select the kernel **ROS 2 Humble (ros_deploy)** (step 1.4); the notebook names this kernel
+in its metadata, so `nbconvert` below uses it too.
 
 Run the cells in order. Each stage is one cell and shows its output:
 
@@ -320,6 +328,7 @@ cancelled as TIMED_OUT.
 |---|---|---|
 | `ros-humble-moveit-py` 2.5.10 | `sudo apt install ros-humble-moveit-py` (by the user). Before that, `env/install_moveit_py.sh` had unpacked the same .deb into `~/.local/opt/ros_humble_extra`; that copy is removed. | `sudo apt remove ros-humble-moveit-py` |
 | `jupyterlab` 4.6.6, `ipykernel` 7.3.0 | `pip install --user` (by the user) | `pip uninstall jupyterlab ipykernel` |
+| Jupyter kernel `ros2-humble-deploy` | `bash ros_deploy/env/install_ros_kernel.sh` (writes `~/.local/share/jupyter/kernels/ros2-humble-deploy/kernel.json`) | `jupyter kernelspec uninstall -y ros2-humble-deploy` |
 | `matplotlib-inline` 0.1.6 (was 0.2.2) | `pip install --user "matplotlib-inline==0.1.6"`. Version 0.2.2 calls `rcParams._get`, which the system matplotlib 3.5.1 lacks, so `import matplotlib.pyplot` failed in the kernel. | `pip install --user -U matplotlib-inline` (needs matplotlib ≥ 3.7) |
 
 ## Live check on Isaac Sim (2026-11-06)

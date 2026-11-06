@@ -141,7 +141,8 @@ if s.arm:
     s.cart.hold(s.arm); print(s.switch.to_phase("free", s.arm))"""),
     code("""s.close()"""),
 ]
-nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "python3", "display_name": "Python 3 (ROS 2 Humble)",
+nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "ros2-humble-deploy",  # env/install_ros_kernel.sh
+                                                               "display_name": "ROS 2 Humble (ros_deploy)",
                                                                "language": "python"}})
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy_place_mug_cardbox.ipynb")
 nbf.write(nb, out)
