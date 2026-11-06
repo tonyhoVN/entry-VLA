@@ -26,7 +26,7 @@ the 20-query loop runs continuously. Every stage also writes a JSON record to `r
 
 - `T_W_rail` is RoboTwin's `robot_pose` for fr3-duo-soft: position (0, −0.475, 0.755) with a yaw of +90°.
 - `T_handtcp_rttcp` is fixed. The RoboTwin TCP x axis is the approach axis (`hand_tcp` z), and its origin is
-  0.0234 m (0.195 − gripper_bias 0.1716) behind `hand_tcp`. I measured it from demo 0 of place_mug_cardbox by
+  0.0234 m (0.195 − gripper_bias 0.1716) behind `hand_tcp`. It was measured from demo 0 of place_mug_cardbox by
   comparing URDF forward kinematics of `hand_tcp` with RoboTwin's recorded pose. At frame 0 it matches to within
   0.2 mm for both arms (`tests/test_ros_deploy.py`).
 - Without this transform, the VLA's entry-frame actions would be applied along the wrong axes.
@@ -41,16 +41,38 @@ Both sources compute `hand_tcp` from the same `/joint_states`.
   `/robot_description`.
 - **TF** looks up `rail_link → hand_tcp`, which `robot_state_publisher` broadcasts.
 
-I measured both on Isaac Sim on 2026-11-06, with 200 samples per arm (`check_deploy.py --ros`):
+Measured on Isaac Sim on 2026-11-06 (notebook stage 1b, 200 samples):
 
 | | Data age, median / p95 | Lookup, median / p95 | Pose difference |
 |---|---|---|---|
-| FK | 0 / 16.7 ms | 0.4–0.5 / 0.8–1.0 ms | |
-| TF | 0 / 16.7 ms | 0.11–0.12 / 0.18 ms | ≤ 0.05 mm, ≤ 0.01° |
+| FK | 16.7 / 16.7 ms | 0.62 / 0.88 ms | |
+| TF | 16.7 / 16.7 ms | 0.14 / 0.22 ms | < 0.001 mm, 0° |
 
-The data age is the same because both sources update from the same joint messages, about 48 Hz here. TF is faster to
-look up and needs no URDF in the notebook, so the config uses `robot.tcp_source: tf`. FK is the fallback when TF is
-missing. Stage 1b of the notebook re-measures both on every setup, for example on the real robot.
+The data age is the same because both sources update from the same joint messages (one physics step, 1/60 s). TF is
+faster to look up and needs no URDF in this process, so the config uses `robot.tcp_source: tf`. FK is the fallback
+when TF is missing. Stage 1b re-measures both on every setup, for example on the real robot.
+
+## MoveIt from Python
+
+`moveit.backend` selects one of two Python clients with the same interface (plan to a pose, execute, named states):
+
+- **`moveit_py`** (default): the MoveIt Python API. MoveItCpp runs inside this process with the URDF and SRDF that
+  `move_group` publishes, plus the config package's kinematics, joint limits, OMPL pipeline and controller list. It
+  executes through the same FollowJointTrajectory controllers.
+- **`action`**: plain rclpy clients of `move_group`'s `/move_action` (plan only) and `/execute_trajectory`.
+
+Neither needs C++ code in this repository. Pose goals are solved as **IK seeded with the current joints, then a joint
+goal** (`moveit.pose_goal: ik_seeded`). OMPL's own pose-goal sampling picks a random IK branch: a plan to the arm's
+*current* pose changed the joints by up to 2.45 rad, against 0.004 rad with seeded IK. If seeded IK fails, the pose
+constraints are used.
+
+Two Humble problems are handled in `rosdeploy/motion.py`:
+
+- With sim time, MoveItCpp aborted at start-up (`qos_overrides./clock.subscription.durability could not be set`).
+  The `/clock` subscription declares its QoS parameters after the planning scene monitor has added a parameter
+  callback that rejects undeclared names. Declaring them in advance, at `rclcpp::ClockQoS` values, fixes it.
+- Destroying the MoveItPy object segfaults. `shutdown()` therefore stops its node but keeps the object, and
+  `check_deploy.py` exits with `os._exit`.
 
 ## Files
 
@@ -59,74 +81,97 @@ missing. Stage 1b of the notebook re-measures both on every setup, for example o
 | `rosdeploy/frames.py` | RoboTwin ↔ ROS frames, gripper opening, step and workspace safety checks (numpy) |
 | `rosdeploy/images.py` | decoding of raw, JPEG/PNG and Isaac's H.264 colour, and depth (16UC1 mm → m; 32FC1 m kept) |
 | `rosdeploy/ros_io.py` | the ROS node: cameras, `/joint_states`, TCP by FK or TF, latency benchmark |
-| `rosdeploy/motion.py` | controller switching, MoveIt through `move_group`'s actions (Python), Cartesian targets |
+| `rosdeploy/motion.py` | controller switching, MoveIt (`moveit_py` or `action`), Cartesian targets |
 | `rosdeploy/entry.py` | frame-0 RGB-D capture in the entry model's format; predictor modes ssh, local and file |
 | `rosdeploy/vla.py` | SmolVLA client: state and actions in the checkpoint's frame, mapped to `rail_link` |
 | `rosdeploy/session.py` | the stages, each storing its output |
 | `config/isaac_place_mug_cardbox.yaml` | topics, controllers, MoveIt, models, safety limits, skills |
 | `check_deploy.py` | the same stages from the command line, with bounded options (`--dry-run`, `--ros`, `--motion`, `--entry`, `--vla`) |
 | `notebooks/make_notebook.py` | writes the notebook |
+| `env/install_moveit_py.sh` | installs `moveit_py` without sudo (see below) |
+| `env/ros_env.sh` | the shell for the notebook and `check_deploy.py`: ROS 2, `dual_arm_ws`, `moveit_py` |
 
-MoveIt is called from Python through `move_group`'s actions (`/move_action` with plan-only goals, then
-`/execute_trajectory`). `moveit_py` is not installed on this machine.
+## Installed on this machine (2026-11-06)
+
+| Package | How | Undo |
+|---|---|---|
+| `ros-humble-moveit-py` 2.5.10 | `env/install_moveit_py.sh`: `apt-get download` + `dpkg -x` into `~/.local/opt/ros_humble_extra` (no sudo, not in dpkg's database; all its dependencies were already installed). `sudo apt install ros-humble-moveit-py` is equivalent. | `rm -rf ~/.local/opt/ros_humble_extra` |
+| `matplotlib-inline` 0.1.6 (was 0.2.2) | `pip install --user "matplotlib-inline==0.1.6"`. Version 0.2.2, pulled in by Jupyter, calls `rcParams._get`, which the system matplotlib 3.5.1 lacks, so `import matplotlib.pyplot` failed in the kernel. | `pip install --user -U matplotlib-inline` (needs matplotlib ≥ 3.7) |
+
+Jupyter itself (`jupyterlab` 4.6.6, `ipykernel` 7.3.0) was installed by the user. Its `anyio` pytest plugin breaks the
+system pytest 6, so run the tests with `python3 -m pytest -p no:anyio tests/test_ros_deploy.py`.
 
 ## Run (Isaac Sim)
 
 1. **Isaac Sim.** Use a shell without system ROS:
-   `unset PYTHONPATH AMENT_PREFIX_PATH; source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh scripts/run_simulation.py --task mug --seed 0`.
+   `source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh scripts/run_simulation.py --task mug --seed 0`.
    It runs in `direct_force_g_compensation` mode, which is that project's default.
 2. **ROS 2 control and MoveIt:**
-   `source /opt/ros/humble/setup.bash; source ~/Projects/dual_arm_ws/install/local_setup.bash; ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py`
-3. **SmolVLA server**, on the GPU server in `~/ws_tony/entry-VLA` (smolvla env):
+   `source /opt/ros/humble/setup.bash; source ~/Projects/dual_arm_ws/install/local_setup.bash; ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py`.
+   Check that the Cartesian controllers are loaded (`ros2 control list_controllers`). In one launch on 2026-11-06,
+   the spawner for the inactive controllers timed out and died. Load them by hand if so:
+   `ros2 run controller_manager spawner dual_arm_controller base_controller left_cartesian_controller right_cartesian_controller --inactive`.
+3. **SmolVLA server**, on the GPU server in `~/ws_tony/entry-VLA` (tmux `train_VLA_tony`, smolvla env):
    `~/miniconda3/envs/smolvla/bin/python scripts/smolvla/smolvla_policy_server.py --checkpoint runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000 --device cuda:1 --port 6030`.
    On this machine, open a tunnel to it: `ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84`.
 4. **Entry model.** No setup is needed. With `entry.mode: ssh`, every prediction copies the frame-0 npz to the
    server, runs `scripts/entry_model/predict_robotwin_entry.py` in the entrytrain env, and copies the JSON back.
-5. **Notebook.** In a shell with ROS and the workspace overlay sourced:
-   `cd ~/Projects/entryVLA; jupyter lab ros_deploy/notebooks`.
-   The system Python needs Jupyter first, which is not installed: `pip install --user jupyterlab ipykernel`.
-6. **Without the notebook:**
-   `python3 ros_deploy/check_deploy.py --ros --motion` (connection, cameras, TCP, controller switch, MoveIt,
-   gripper and Cartesian checks), then `--entry` and `--vla`.
+5. **Notebook:** `cd ~/Projects/entryVLA; source ros_deploy/env/ros_env.sh; jupyter lab ros_deploy/notebooks`.
+6. **Without the notebook:** in the same shell, `python3 ros_deploy/check_deploy.py --ros --motion --arm left`
+   (connection, cameras, TCP, controller switch, MoveIt, gripper and Cartesian checks), then `--entry` and `--vla`.
 
-## Live check on Isaac Sim (2026-11-06)
+## Live check on Isaac Sim (2026-11-06, second round)
 
-I ran `check_deploy.py --ros --motion` for each arm and `--entry` once, with Isaac Sim (headless, mug seed 0) and
-`simulation.launch.py` running. RViz did not start, because of a snap libpthread conflict; the rest of the stack ran.
+Isaac Sim ran headless (mug, seed 0) with `simulation.launch.py`, the `moveit_py` backend and the SmolVLA server.
+This round ran `check_deploy.py --ros --motion` for each arm and the whole notebook once (one episode, S1 then S2).
+The executed notebook is `runs/ros_deploy/notebook_run_20261106/deploy_place_mug_cardbox_executed.ipynb` and its
+records are in `runs/ros_deploy/20261106_120818/`. These are mechanism checks of one episode, not success rates.
 
-- **Cameras.** The head and both wrist cameras decode at 640 × 480, including Isaac's H.264, with depth in metres.
-  The focal lengths are 616.67 (head) and 390 (wrists), and the frame IDs match.
-- **Controller switching.** Every switch between `<arm>_arm_controller` and `<arm>_cartesian_controller` succeeded.
-- **MoveIt.** Planning and execution, and the gripper `close` and `open` states, all work.
-- **Entry model.** It ran over ssh in 8 s, with 5 s of that inside the model. The 8 candidates lie at the mug, which
-  is on the right, so the right arm was chosen. Rank 0 planned on the first try. Only the head view was used: the
-  predictor rejected both wrist detections, since in the start pose the wrist cameras look back at the robot.
-- **Not run.** The VLA phase (`--vla`, the notebook's stages 5–6), because no SmolVLA server was running.
+| Stage | Result |
+|---|---|
+| Observation | 3 cameras at 640 × 480 (H.264 decoded), depth in metres, both openings 0.07 m |
+| Entry S1 (ssh) | 7.9 s; right arm (mug centroid on the right); 8 candidates at the mug |
+| Plan + execute S1 | rank 0 planned in 21 ms; arrival after settling 11.5 mm / 3.2° (warning above 10 mm) |
+| Handoff | controller switch OK; policy latency 0.24–0.29 s per query |
+| VLA S1 | closed on the mug rim (query 6), lifted it, the mug slipped out (opening 0.009 → 0 m, query 13); safety stop at query 15 (target step 5.6 cm > 5 cm) |
+| Lift S1 | TIMED_OUT (fixed afterwards, see below) |
+| Entry S2 | 7.8 s; ranks 0–2 found no plan in 5 s each, rank 3 planned (rejections are in `plan_S2.json`) |
+| VLA S2 | ran without the mug; safety stop at query 5 (6.3 cm step) |
+| `ready` | rejected (fixed afterwards, see below) |
 
-The controllers track poorly in this setup. Neither problem is in this folder; both are in
-`dual_arm_ws/.../ros2_controllers.yaml`.
+`check_deploy.py --motion`, per arm: MoveIt plan and execute succeeded 4 of 4. The gripper closed to 0.000 m and
+opened to 0.070 m. The Cartesian hold drift was ≤ 3 mm in 2 s, down from 11 mm in the first round, after the
+`dynamics: {use_gravity: false}` change in `ros2_controllers.yaml`.
 
-- **Trajectory controller.** `<arm>_arm_controller` reports success while the arm still lags the plan by up to
-  0.7 rad, and the arm catches up 2–4 s later. The controller has no goal or path tolerances, so it never flags the
-  lag. `session.execute_entry` therefore measures the arrival error only after the arm settles, and warns above
-  1 cm or 0.05 rad.
-- **Cartesian controller.** `<arm>_cartesian_controller` does not hold its pose: it drifts about 11 mm in 2 s at a
-  constant target, mostly upward, and 1 cm steps leave 10–26 mm errors. These controllers set no `dynamics` block,
-  so they use crisp's default `use_gravity: true`. Isaac's `direct_force_g_compensation` mode also adds gravity, so
-  gravity is compensated twice. `dual_arm_controller_wbc` sets `use_gravity: false`. Adding
-  `dynamics: {use_gravity: false}` to `left/right_cartesian_controller` for the Isaac profile should remove the
-  drift; that change has not been tested.
+Fixes made during this round and checked live afterwards (not in a new full episode):
 
-## Known limits and open choices
+- `ready` moves each arm with its own trajectory controller. The two-arm trajectory went to `dual_arm_controller`,
+  which the bringup leaves inactive. Both arms now reach `ready`.
+- `vla_run` records a safety stop and ends the loop instead of raising, so the next cells still run.
+- The SmolVLA client reads replies from a numpy 2 server (`numpy._core` → `numpy.core`). The first run failed here.
+- For Isaac only, the config raises MoveIt's start tolerance to 0.2 rad and its execution-time scaling to 3.0. With
+  those, the 0.30 m lift and its return both succeed. Both values are commented in the config; the real robot should
+  keep the package values.
 
+## Open problems
+
+These limit what the Isaac runs can show about the method; none is in this folder.
+
+- **Wrist oscillation under the trajectory controller.** Joint 6 of both arms oscillates 0.12–0.16 rad peak-to-peak
+  while holding a pose (joint 7 up to 0.04 rad). Isaac's physics runs at 60 Hz (`PHYSICS_DT = 1/60`) and the
+  effort-mode PD (p 250, d 10) is closed over ROS at that rate, so delay is the likely cause. This produces the 5–20 mm
+  arrival errors and, at MoveIt's default 0.1 rad start tolerance, aborted 2 of 7 executions. Possible fixes are a
+  faster physics step or lower wrist gains. Neither has been tried.
+- **The mug renders black in Isaac.** The instruction and the training images show a beige mug, which is a visual
+  domain gap for the VLA (`cup_cardbox_isaac_sim`, mug material).
+- **Grasp slip.** In both runs the policy grasped the mug by its rim and lost it during the lift. Whether this comes
+  from the policy, the soft-finger contact or the mug's mass and friction in Isaac is not known.
 - **Gripper open width.** The SRDF `open` state is 0.035 m per finger, a 0.07 m opening. The policy was trained with
   0.08 m as open. The current checkpoint uses a continuous gripper state, so open reads as 0.125 instead of 0.
-  A binary checkpoint would read it as closed. The handoff record warns about this. Setting the SRDF `open` state
-  to 0.04 m per finger would match training.
-- **Scene geometry.** The Isaac scene is placed relative to the rail as RoboTwin's is. With the Isaac project's
-  `RAIL_HEIGHT_ABOVE_TABLE = None`, the table is 0.6 cm below the rail instead of RoboTwin's 1.5 cm, so objects sit
-  about 9 mm higher than the models saw in training.
-- **No termination.** The VLA phase always makes 20 queries. Safety stops (a step larger than 5 cm or 0.35 rad, or a
-  target outside the workspace box) hold the measured pose and stop the loop.
-- **Real robot.** Set `ros.use_sim_time: false` and the RealSense topics (raw `sensor_msgs/Image`, 16UC1 depth), and
-  check the hand-eye TF. Real depth is unconfirmed.
+  A binary checkpoint would read it as closed. Setting the SRDF `open` state to 0.04 m per finger would match.
+- **Scene geometry.** With the Isaac project's `RAIL_HEIGHT_ABOVE_TABLE = None`, the table is 0.6 cm below the rail
+  instead of RoboTwin's 1.5 cm, so objects sit about 9 mm higher than in training.
+- **No termination.** The VLA phase always makes 20 queries, unless a safety stop ends it earlier.
+- **Real robot.** Set `ros.use_sim_time: false`, the RealSense topics (raw `sensor_msgs/Image`, 16UC1 depth),
+  `moveit.moveit_py.controllers_file: config/moveit_controllers_real.yaml`, and null for the two Isaac tolerance
+  overrides. Check the hand-eye TF. Real depth is unconfirmed.

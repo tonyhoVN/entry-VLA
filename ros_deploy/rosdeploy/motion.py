@@ -1,8 +1,8 @@
-"""Commands: controller switching, MoveIt (Python action clients of the running move_group) and Cartesian targets.
+"""Commands: controller switching, MoveIt (Python) and Cartesian targets.
 
-* Free motion: ``<arm>_arm_controller`` (JointTrajectoryController) executes MoveIt plans. Planning and execution use
-  move_group's actions ``/move_action`` (moveit_msgs/MoveGroup, plan only) and ``/execute_trajectory``. This is pure
-  rclpy: moveit_py is not installed on this machine, and nothing here needs C++.
+* Free motion: ``<arm>_arm_controller`` (JointTrajectoryController) executes MoveIt plans. Two Python backends
+  (``moveit.backend``): ``moveit_py`` (MoveIt Python API, MoveItCpp in this process; default) and ``action``
+  (move_group's ``/move_action`` plan-only goals + ``/execute_trajectory``, pure rclpy). Neither needs C++ code here.
 * VLA phase: ``<arm>_cartesian_controller`` (crisp WholeBodyController) tracks ``geometry_msgs/PoseStamped`` targets
   of ``<arm>_fr3_hand_tcp`` in ``rail_link`` on ``/<arm>_cartesian_controller/target_pose``.
 * Gripper: MoveIt group ``<arm>_hand``, SRDF named state ``open`` / ``close``.
@@ -208,9 +208,229 @@ class MoveItClient:
     def gripper(self, arm: str, state: str, wait: bool = True):
         return self.move_named(self.m["hand_group"].format(arm=arm), state, wait)
 
-    def ready(self, wait: bool = True):
-        """Both arms to the SRDF 'ready' state (group dual_arm)."""
-        return self.move_named(self.m["ready_group"], self.m["ready_state"], wait, timeout_s=60.0)
+    def ready(self, wait: bool = True) -> Dict:
+        """Both arms to the SRDF 'ready' state, one arm group at a time (plan + execute in one MoveGroup goal): a
+        dual_arm trajectory would go to dual_arm_controller, which the bringup leaves inactive."""
+        state = self.named[(self.m["ready_group"], self.m["ready_state"])]
+        out = {}
+        for arm in ("left", "right"):
+            joints = {j: v for j, v in state.items() if j.startswith(f"{arm}_")}
+            goal = self._request(self.m["arm_group"].format(arm=arm), self.joint_goal(joints), False,
+                                 self.m["velocity_scaling"], self.m["acceleration_scaling"])
+            res = self._send(goal, 60.0)
+            out[arm] = {"ok": res.error_code.val == 1, "error_code": int(res.error_code.val)}
+        return out
+
+    def shutdown(self) -> None:
+        pass
+
+
+def _error_code(err, ok: bool) -> int:
+    """MoveItErrorCodes value of a moveit_py PlanSolution (msg-like ``.val`` or int-like; 99999 = FAILURE)."""
+    for get in (lambda e: e.val, int):
+        try:
+            return int(get(err))
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return 1 if ok else 99999
+
+
+class MoveItPyClient(MoveItClient):
+    """Same interface as MoveItClient, but planning and execution run in this process through the MoveIt Python API
+    (moveit_py, MoveItCpp). It loads the live URDF / SRDF that move_group uses, plus the moveit config package's
+    kinematics, joint limits, OMPL pipeline and controller list, and executes through the same
+    FollowJointTrajectory controllers. move_group is not needed by this client (it may still run for RViz).
+
+    Humble's moveit_py has no apt install on this machine without sudo: ros_deploy/env/install_moveit_py.sh unpacks
+    the ros-humble-moveit-py .deb into ~/.local/opt/ros_humble_extra, and ros_deploy/env/ros_env.sh adds it to the
+    paths.
+    """
+
+    def __init__(self, io, cfg: Dict):
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        from std_msgs.msg import String
+        self.io, self.cfg, self.m = io, cfg, cfg["moveit"]
+        self.named: Dict[Tuple[str, str], Dict[str, float]] = {}
+        self.srdf_xml: Optional[str] = None
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        io.node.create_subscription(String, self.m["semantic_topic"], self._on_srdf, latched)
+        self.robot = None                     # MoveItPy, created in wait_ready (needs the URDF and SRDF strings)
+        self._native: Dict[int, object] = {}  # id(trajectory msg) -> moveit RobotTrajectory, for execute()
+
+    def _on_srdf(self, msg):
+        self.srdf_xml = msg.data
+        self.named = srdf_group_states(msg.data)
+
+    def _config_dict(self) -> Dict:
+        """ROS parameters of the MoveItCpp node: live robot model + the moveit config package's yaml files."""
+        from moveit_configs_utils import MoveItConfigsBuilder
+        py = self.m.get("moveit_py", {})
+        b = MoveItConfigsBuilder(py.get("robot_name", "prismatic_fr3_duo"),
+                                 package_name=py.get("config_package", "prismatic_fr3_duo_moveit_config"))
+        b = (b.robot_description_kinematics().joint_limits()
+             .trajectory_execution(file_path=py.get("controllers_file", "config/moveit_controllers.yaml"))
+             .planning_pipelines(pipelines=["ompl"]))
+        mc = b._MoveItConfigsBuilder__moveit_configs           # builder pieces, without its own xacro run
+        d: Dict = {}
+        for part in (mc.robot_description_kinematics, mc.joint_limits, mc.trajectory_execution, mc.planning_pipelines):
+            d.update(part)
+        # optional override of MoveIt's start-state check (config comment explains the Isaac value)
+        for k in ("allowed_start_tolerance", "allowed_execution_duration_scaling"):
+            if py.get(k) is not None:
+                d["trajectory_execution"][k] = float(py[k])
+        # the same model as move_group: the URDF / SRDF strings it publishes
+        d["robot_description"], d["robot_description_semantic"] = self.io.urdf_xml, self.srdf_xml
+        # MoveItCpp reads planning_pipelines.pipeline_names (the builder writes a plain list)
+        d["planning_pipelines"] = {"pipeline_names": ["ompl"]}
+        d["planning_scene_monitor_options"] = {
+            "name": "planning_scene_monitor", "robot_description": "robot_description",
+            "joint_state_topic": self.cfg["robot"]["joint_states_topic"],
+            "attached_collision_object_topic": "/rosdeploy_moveit_py/planning_scene_monitor",
+            "publish_planning_scene_topic": "/rosdeploy_moveit_py/publish_planning_scene",
+            "monitored_planning_scene_topic": "/rosdeploy_moveit_py/monitored_planning_scene",
+            "wait_for_initial_state_timeout": 10.0}
+        d["plan_request_params"] = {
+            "planning_attempts": int(self.m["planning_attempts"]), "planning_pipeline": "ompl",
+            "planning_time": float(self.m["planning_time_s"]),
+            "max_velocity_scaling_factor": float(self.m["velocity_scaling"]),
+            "max_acceleration_scaling_factor": float(self.m["acceleration_scaling"])}
+        d["use_sim_time"] = bool(self.cfg["ros"]["use_sim_time"])
+        # Humble race: with sim time, the /clock subscription declares these QoS parameters after the planning scene
+        # monitor has added a parameter callback that rejects undeclared names -> InvalidParameterValueException
+        # (abort). Declaring them up front, at rclcpp::ClockQoS's values, makes the later declaration a plain get.
+        d["qos_overrides"] = {"/clock": {"subscription": {"depth": 1, "durability": "volatile",
+                                                         "history": "keep_last", "reliability": "best_effort"}}}
+        return d
+
+    def wait_ready(self, timeout_s: float = 10.0) -> None:
+        try:
+            from moveit.planning import MoveItPy
+        except ImportError as e:
+            raise ImportError("moveit_py not importable: source ros_deploy/env/ros_env.sh (or set moveit.backend: "
+                              "action to use move_group's actions)") from e
+        t0 = time.monotonic()
+        while (self.srdf_xml is None or self.io.urdf_xml is None) and time.monotonic() - t0 < timeout_s:
+            time.sleep(0.05)
+        if self.srdf_xml is None or self.io.urdf_xml is None:
+            raise TimeoutError(f"no URDF / SRDF on {self.cfg['robot']['description_topic']} / {self.m['semantic_topic']}")
+        if self.robot is None:
+            self.robot = MoveItPy(node_name="rosdeploy_moveit_py", config_dict=self._config_dict(),
+                                  provide_planning_service=False)
+
+    def _params(self, vel: float, acc: float):
+        from moveit.planning import PlanRequestParameters
+        p = PlanRequestParameters(self.robot)
+        p.planning_pipeline, p.planner_id = "ompl", self.m.get("planner_id") or ""
+        p.planning_attempts, p.planning_time = int(self.m["planning_attempts"]), float(self.m["planning_time_s"])
+        p.max_velocity_scaling_factor, p.max_acceleration_scaling_factor = float(vel), float(acc)
+        return p
+
+    def _plan(self, group: str, vel: float, acc: float, constraints=None, named: Optional[str] = None) -> Dict:
+        """Plan ``group`` from the current state to the goal constraints or SRDF state (no execution)."""
+        pc = self.robot.get_planning_component(group)
+        pc.set_start_state_to_current_state()
+        if named is not None:
+            pc.set_goal_state(configuration_name=named)
+        else:
+            pc.set_goal_state(motion_plan_constraints=[constraints])
+        t0 = time.perf_counter()
+        sol = pc.plan(self._params(vel, acc))
+        wall = time.perf_counter() - t0
+        ok = bool(sol) and sol.trajectory is not None
+        code = _error_code(sol.error_code, ok)
+        msg = sol.trajectory.get_robot_trajectory_msg() if ok else None
+        if ok:
+            # keep the native trajectory (and the msg, so its id stays unique) for execute(); newest 16 plans
+            self._native[id(msg)] = (msg, group, sol.trajectory)
+            while len(self._native) > 16:
+                self._native.pop(next(iter(self._native)))
+        jt = msg.joint_trajectory if ok else None
+        dur = jt.points[-1].time_from_start if ok and jt.points else None
+        return {"ok": ok, "error_code": code, "trajectory": msg, "n_points": len(jt.points) if ok else 0,
+                "duration_s": (dur.sec + 1e-9 * dur.nanosec) if dur else 0.0, "planning_time_s": wall, "wall_s": wall}
+
+    def seeded_ik(self, group: str, link: str, T_rail_link: np.ndarray) -> Optional[np.ndarray]:
+        """IK of ``link`` at the pose (rail_link = the robot model frame), seeded with the current joint state, so the
+        solution is the nearby configuration. None when IK fails."""
+        from geometry_msgs.msg import Pose
+        from moveit.core.robot_state import RobotState
+        # copy the monitored current state as the seed
+        with self.robot.get_planning_scene_monitor().read_only() as scene:
+            cur = scene.current_state
+            seed = RobotState(self.robot.get_robot_model())
+            seed.joint_positions = cur.joint_positions
+        p, q = pose_from_T(T_rail_link)
+        pose = Pose()
+        pose.position.x, pose.position.y, pose.position.z = map(float, p)
+        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = map(float, q)
+        if not seed.set_from_ik(group, pose, link, float(self.m.get("ik_timeout_s", 0.1))):
+            return None
+        return np.asarray(seed.get_joint_group_positions(group), float).ravel()
+
+    def plan_pose(self, arm: str, T_rail_handtcp: np.ndarray) -> Dict:
+        """Plan the arm to a hand_tcp pose. pose_goal 'ik_seeded' (default): seeded IK -> joint goal (nearest
+        configuration; OMPL's own pose-goal sampling picks random IK branches, up to 2.5 rad away on Isaac even for
+        the current pose). Falls back to the pose constraints if IK fails. 'constraints': pose constraints only."""
+        group, link = self.m["arm_group"].format(arm=arm), self.cfg["robot"]["tcp_link"].format(arm=arm)
+        vel, acc = self.m["velocity_scaling"], self.m["acceleration_scaling"]
+        if self.m.get("pose_goal", "ik_seeded") == "ik_seeded":
+            q = self.seeded_ik(group, link, T_rail_handtcp)
+            if q is not None:
+                names = self.robot.get_robot_model().get_joint_model_group(group).active_joint_model_names
+                r = self._plan(group, vel, acc, constraints=self.joint_goal(dict(zip(names, q))))
+                return {**r, "goal": "ik_seeded"}
+        r = self._plan(group, vel, acc, constraints=self.pose_goal(link, T_rail_handtcp))
+        return {**r, "goal": "constraints"}
+
+    def execute(self, trajectory, timeout_s: float = 60.0, blocking: bool = True) -> Dict:
+        if id(trajectory) not in self._native:
+            raise RuntimeError("moveit_py executes only plans made by this client (plan again)")
+        _, group, rt = self._native[id(trajectory)]
+        st = self.robot.execute(group, rt, blocking=blocking)
+        status = str(getattr(st, "status", st))
+        return {"ok": (not blocking) or status.upper().endswith("SUCCEEDED"), "status": status}
+
+    def move_named(self, group: str, state: str, wait: bool = True, timeout_s: float = 30.0) -> Optional[Dict]:
+        """Plan + execute ``group`` to an SRDF state. wait=False plans (short, joint goal) and starts the execution
+        without waiting, so the Cartesian stream keeps its period."""
+        if (group, state) not in self.named:
+            raise KeyError(f"SRDF has no state {state!r} for group {group!r} (has {sorted(self.named)})")
+        v = self.m["gripper_velocity_scaling"] if group != self.m["ready_group"] else self.m["velocity_scaling"]
+        r = self._plan(group, v, v, named=state)
+        if not r["ok"]:
+            return {"ok": False, "error_code": r["error_code"]}
+        ex = self.execute(r["trajectory"], timeout_s, blocking=wait)
+        return {**ex, "error_code": r["error_code"]} if wait else None
+
+    def ready(self, wait: bool = True) -> Dict:
+        """Both arms to the SRDF 'ready' state, one arm group at a time: a dual_arm trajectory would go to
+        dual_arm_controller, which the bringup leaves inactive (the per-arm controllers own the joints)."""
+        state = self.named[(self.m["ready_group"], self.m["ready_state"])]
+        out = {}
+        for arm in ("left", "right"):
+            group = self.m["arm_group"].format(arm=arm)
+            joints = {j: v for j, v in state.items() if j.startswith(f"{arm}_")}
+            r = self._plan(group, self.m["velocity_scaling"], self.m["acceleration_scaling"],
+                           constraints=self.joint_goal(joints))
+            out[arm] = self.execute(r["trajectory"], blocking=wait) if r["ok"] else {"ok": False, "error_code": r["error_code"]}
+        return out
+
+    def shutdown(self) -> None:
+        # Stop MoveItCpp's node, but keep the object: on Humble, destroying MoveItPy (TrajectoryExecutionManager's
+        # node) segfaults. check_deploy.py ends with os._exit for the same reason.
+        if self.robot is not None and not getattr(self, "_stopped", False):
+            self.robot.shutdown()
+            self._stopped = True
+
+
+def make_moveit(io, cfg: Dict):
+    """moveit.backend: moveit_py (MoveIt Python API, in process) | action (move_group's action servers)."""
+    backend = cfg["moveit"].get("backend", "moveit_py")
+    if backend == "moveit_py":
+        return MoveItPyClient(io, cfg)
+    if backend == "action":
+        return MoveItClient(io, cfg)
+    raise ValueError(f"moveit.backend must be moveit_py or action, got {backend!r}")
 
 
 # ===================================================================== Cartesian targets

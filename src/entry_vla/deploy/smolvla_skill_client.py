@@ -77,6 +77,21 @@ def actions_to_world(T_entry: np.ndarray, A: np.ndarray, threshold: float = 0.5)
     return T, (A[:, 9] <= threshold).astype(np.float64)
 
 
+def _loads_compat(buf: bytes) -> Any:
+    """Unpickle a server reply. A numpy >= 2 server pickles arrays under ``numpy._core``; a numpy 1.x client (the
+    system python of ROS 2 Humble has 1.21) only has ``numpy.core``, so those module paths are remapped."""
+    import io
+    import pickle
+
+    class _Unpickler(pickle.Unpickler):
+        def find_class(self, module, name):
+            if module.startswith("numpy._core") and int(np.__version__.split(".")[0]) < 2:
+                module = "numpy.core" + module[len("numpy._core"):]
+            return super().find_class(module, name)
+
+    return _Unpickler(io.BytesIO(buf)).load()
+
+
 def connect(port: int, authkey: str, host: str = "localhost") -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Request/reply callable over a multiprocessing connection (scripts/smolvla/smolvla_policy_server.py)."""
     from multiprocessing.connection import Client
@@ -86,7 +101,7 @@ def connect(port: int, authkey: str, host: str = "localhost") -> Callable[[Dict[
         conn.send(req)
         if not conn.poll(timeout_s):
             raise TimeoutError(f"SmolVLA server did not answer in {timeout_s} s")
-        rep = conn.recv()
+        rep = _loads_compat(conn.recv_bytes())
         if "error" in rep:
             raise RuntimeError(f"SmolVLA server: {rep['error']}")
         return rep

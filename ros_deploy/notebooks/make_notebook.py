@@ -21,7 +21,7 @@ session folder (`s.out`).
 | A | Isaac Sim (no system ROS in this shell) | `unset PYTHONPATH AMENT_PREFIX_PATH; source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh scripts/run_simulation.py --task mug --seed 0` |
 | B | ros2_control + MoveIt | `source /opt/ros/humble/setup.bash; source ~/Projects/dual_arm_ws/install/local_setup.bash; ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py` |
 | C | SmolVLA server (GPU server, smolvla env) + tunnel | on the server: `scripts/smolvla/smolvla_policy_server.py ...` (see ros_deploy/README.md); here: `ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84` |
-| D | this notebook | `source /opt/ros/humble/setup.bash; source ~/Projects/dual_arm_ws/install/local_setup.bash; cd ~/Projects/entryVLA; jupyter lab ros_deploy/notebooks` |
+| D | this notebook (ROS + dual_arm_ws + moveit_py) | `cd ~/Projects/entryVLA; source ros_deploy/env/ros_env.sh; jupyter lab ros_deploy/notebooks` |
 
 **Frames.** ROS commands are `<arm>_fr3_hand_tcp` in `rail_link`. The entry model and the VLA work in the RoboTwin
 world and the RoboTwin TCP. `rosdeploy.frames.FrameMap` converts between the two.
@@ -86,7 +86,7 @@ right arm). Candidates are ranked by medoid score."""),
 print({k: ent[k] for k in ("skill", "arm", "source", "centroid_world", "n_object_points", "wall_s")})
 for c in ent["candidates"]:
     print(c["rank"], "hand_tcp rail", np.round(c["hand_tcp_rail_xyz"], 3), "| RoboTwin TCP W", np.round(c["rt_tcp_W_xyz"], 3))"""),
-    md("## Stage 4: free motion with MoveIt\nThis cell switches the arm to `<arm>_arm_controller`, then plans the candidates in rank order and keeps the first plan that succeeds. Rejected candidates stay in the record. It only plans; the arm does not move yet."),
+    md("## Stage 4: free motion with MoveIt\nThis cell switches the arm to `<arm>_arm_controller`, then plans the candidates in rank order and keeps the first plan that succeeds. Rejected candidates stay in the record. Planning uses the MoveIt Python API (`moveit.backend: moveit_py`): IK seeded with the current joints gives the nearest arm configuration, which becomes a joint goal for OMPL. It only plans; the arm does not move yet."),
     code("""pl = s.plan_entry(); print(json.dumps(pl, indent=1))
 if s.plan is not None:
     jt = s.plan["trajectory"].joint_trajectory
@@ -118,8 +118,9 @@ for a in ax[2:]: a.axis("off")
 plt.show(); print("latency", round(ch["latency_s"], 3), "s; state", np.round(ch["state"], 3))"""),
     md("### Stage 6b: execute that chunk\nThis sends the first `n_action_steps` targets, one every `step_dt_s`, with a step and workspace check on each target. The gripper follows the chunk's open/close command."),
     code("""s.vla_execute()"""),
-    md("### Stage 6c: continuous execution\nThis cell runs `execution.vla_calls` (20) query-then-execute cycles. There is no termination check yet (TASK.md)."),
-    code("""res = s.vla_run(progress=lambda i, r: print(i, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}))"""),
+    md("### Stage 6c: continuous execution\nThis cell runs `execution.vla_calls` (20) query-then-execute cycles. There is no termination check yet (TASK.md). A safety stop (step or workspace limit) holds the measured pose, ends the loop and is stored in the record (`res[\"safety_stop\"]`)."),
+    code("""res = s.vla_run(progress=lambda i, r: print(i, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}))
+print("safety stop:", res["safety_stop"])"""),
     md("## Stage 7: back to the planner\nThis switches back to the trajectory controller, then lifts the TCP straight up (`lift_after_m`) with MoveIt."),
     code("""s.end_vla()"""),
     code("""s.lift()"""),

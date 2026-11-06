@@ -69,6 +69,7 @@ class RobotIO:
         self.joints = JointSnapshot()
         self._lock = threading.Lock()
         self._urdf = None
+        self.urdf_xml: Optional[str] = None        # /robot_description string (moveit_py backend)
         self._decoders: Dict[str, CompressedColorDecoder] = {}
         self._subscribe()
         # spin the node in the background so notebook cells can block on futures and sleeps
@@ -120,6 +121,7 @@ class RobotIO:
         with os.fdopen(fd, "w") as f:
             f.write(m.data)
         self._urdf = Urdf(path)
+        self.urdf_xml = m.data                     # kept for moveit_py (same model as move_group)
         self.urdf_source = self.cfg["robot"]["description_topic"]
 
     def _on_color(self, k, m):
@@ -178,6 +180,7 @@ class RobotIO:
         """Fallback when /robot_description is not published: FK from a URDF file."""
         from entry_vla.geometry.urdf import Urdf
         self._urdf, self.urdf_source = Urdf(os.path.expanduser(path)), path
+        self.urdf_xml = open(os.path.expanduser(path)).read()
 
     # ------------------------------------------------------------ robot state
     def joint_map(self) -> Dict[str, float]:

@@ -51,6 +51,20 @@ controllers:
   resend_period_s: 0.0                         # > 0: re-publish the current waypoint at this period within its slot
 
 moveit:
+  backend: moveit_py                 # moveit_py (MoveIt Python API in this process; source ros_deploy/env/ros_env.sh)
+                                     # | action (move_group's /move_action + /execute_trajectory, pure rclpy)
+  moveit_py:                         # where the MoveItCpp node takes kinematics, limits, OMPL and controllers from
+    robot_name: prismatic_fr3_duo
+    config_package: prismatic_fr3_duo_moveit_config
+    controllers_file: config/moveit_controllers.yaml   # real robot: config/moveit_controllers_real.yaml
+    allowed_start_tolerance: 0.2     # rad; null = the package value (0.1). Isaac: the wrists (joint 6) oscillate
+                                     # 0.12-0.16 rad peak-to-peak under the trajectory controller (60 Hz physics),
+                                     # so 0.1 aborted 2 of 7 executions on 2026-11-06
+    allowed_execution_duration_scaling: 3.0   # null = package value (1.2). Isaac: the arm lags the plan by 2-4 s,
+                                     # so the 0.30 m lift after S1 was cancelled as TIMED_OUT at 1.2
+  pose_goal: ik_seeded               # moveit_py: ik_seeded (IK from the current joints -> joint goal, nearest branch;
+                                     # pose constraints if IK fails) | constraints (OMPL samples random IK branches)
+  ik_timeout_s: 0.1
   move_action: /move_action
   execute_action: /execute_trajectory
   semantic_topic: /robot_description_semantic

@@ -142,3 +142,15 @@ def test_config_validates():
     bad = dict(cfg, robot=dict(cfg["robot"], tcp_source="odom"))
     with pytest.raises(ValueError):
         validate(bad)
+
+
+def test_smolvla_reply_from_numpy2_server_unpickles():
+    """A numpy>=2 server pickles arrays under numpy._core; the numpy 1.x client must still read them."""
+    import pickle
+    from entry_vla.deploy.smolvla_skill_client import _loads_compat
+    A = np.arange(6, dtype=np.float32).reshape(2, 3)
+    buf = pickle.dumps({"actions": A, "latency_s": 0.1}, protocol=0)       # text protocol: module names in plain text
+    if int(np.__version__.split(".")[0]) < 2:
+        buf = buf.replace(b"numpy.core", b"numpy._core")                  # what a numpy 2 server would send
+    rep = _loads_compat(buf)
+    assert np.array_equal(rep["actions"], A) and rep["latency_s"] == 0.1

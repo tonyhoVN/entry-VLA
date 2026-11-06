@@ -36,6 +36,8 @@ def validate(cfg: Dict) -> None:
         raise ValueError(f"config misses sections {miss}")
     if cfg["robot"]["tcp_source"] not in ("fk", "tf"):
         raise ValueError("robot.tcp_source must be fk or tf")
+    if cfg["moveit"].get("backend", "moveit_py") not in ("moveit_py", "action"):
+        raise ValueError("moveit.backend must be moveit_py or action")
     if cfg["entry"]["mode"] not in ("ssh", "local", "file"):
         raise ValueError("entry.mode must be ssh, local or file")
     for k in cfg["entry"]["frame0_cameras"].values():
@@ -95,21 +97,22 @@ class DeploySession:
 
     # ------------------------------------------------------------ stage 0: connect
     def connect(self, timeout_s: float = 15.0) -> Dict:
-        from .motion import CartesianCommander, ControllerSwitcher, MoveItClient
+        from .motion import CartesianCommander, ControllerSwitcher, make_moveit
         from .ros_io import RobotIO
         self.io = RobotIO(self.cfg)
         self.switch = ControllerSwitcher(self.io, self.cfg)
-        self.moveit = MoveItClient(self.io, self.cfg)
+        self.moveit = make_moveit(self.io, self.cfg)
         self.cart = CartesianCommander(self.io, self.cfg)
         self.io.wait_for("joints", timeout_s)
         try:
-            self.io.wait_for("urdf", 3.0)
+            self.io.wait_for("urdf", 10.0)
         except TimeoutError:
             # no /robot_description publisher: FK from the configured URDF file (recorded)
             self.io.load_urdf_file(self.cfg["robot"]["urdf_fallback"])
         self.moveit.wait_ready(timeout_s)
         return self.record("connect", {"controllers": self.switch.states(), "urdf_source": self.io.urdf_source,
                                        "srdf_states": sorted(f"{g}/{s}" for g, s in self.moveit.named),
+                                       "moveit_backend": self.cfg["moveit"].get("backend", "moveit_py"),
                                        "use_sim_time": self.cfg["ros"]["use_sim_time"]})
 
     # ------------------------------------------------------------ stage 1: observation
@@ -296,13 +299,21 @@ class DeploySession:
     def vla_run(self, n_calls: Optional[int] = None, progress=None) -> Dict:
         """Continuous execution: query + execute, n_calls times (TASK.md: 20, no termination check)."""
         n_calls = int(n_calls or self.cfg["execution"]["vla_calls"])
+        stop = None
         for i in range(n_calls):
             self.vla_query()
-            row = self.vla_execute()
+            try:
+                row = self.vla_execute()
+            except SafetyError as ex:
+                # the arm already holds its measured pose; end the loop but keep the record (and the next cells)
+                stop = {"query": i, "reason": str(ex)}
+                if progress:
+                    progress(i, self.vla_steps[-1])
+                break
             if progress:
                 progress(i, row)
-        return self.record(f"vla_{self.skill['id']}", {"arm": self.arm, "steps": self.vla_steps,
-                                                        "client_log": self.vla.log[-n_calls:]})
+        return self.record(f"vla_{self.skill['id']}", {"arm": self.arm, "n_calls": n_calls, "safety_stop": stop,
+                                                        "steps": self.vla_steps, "client_log": self.vla.log[-n_calls:]})
 
     def end_vla(self) -> Dict:
         """VLA -> planner: hold the measured pose, switch back to the trajectory controller."""
@@ -327,5 +338,7 @@ class DeploySession:
     def close(self):
         if self.vla is not None:
             self.vla.close()
+        if self.moveit is not None:
+            self.moveit.shutdown()             # moveit_py: stops its MoveItCpp node
         if self.io is not None:
             self.io.shutdown()

@@ -49,7 +49,9 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float):
                      "arrival_err_mm": float(np.linalg.norm(Tm[:3, 3] - T[:3, 3]) * 1e3)}
     # 2. gripper through MoveIt named states
     for st in ("close", "open"):
-        out[f"gripper_{st}"] = {"result": s.moveit.gripper(arm, st), "opening_m": s.io.opening(arm)}
+        res = s.moveit.gripper(arm, st)
+        s.io.sleep(1.0)                          # /joint_states lags the hand controller's success by ~0.5 s
+        out[f"gripper_{st}"] = {"result": res, "opening_m": s.io.opening(arm)}
     # 3. VLA phase: Cartesian controller, 5 targets stepping +x then back, at the policy's waypoint period
     s.arm = arm
     out["to_vla"] = s.switch.to_phase("vla", arm)
@@ -119,4 +121,15 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    rc = 0
+    try:
+        main()
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        rc = 1
+    # skip interpreter teardown: Humble's moveit_py segfaults when its MoveItCpp object is destroyed
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(rc)
