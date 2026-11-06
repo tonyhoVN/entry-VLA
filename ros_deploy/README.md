@@ -95,7 +95,7 @@ Two Humble problems are handled in `rosdeploy/motion.py`:
 
 | Package | How | Undo |
 |---|---|---|
-| `ros-humble-moveit-py` 2.5.10 | `env/install_moveit_py.sh`: `apt-get download` + `dpkg -x` into `~/.local/opt/ros_humble_extra` (no sudo, not in dpkg's database; all its dependencies were already installed). `sudo apt install ros-humble-moveit-py` is equivalent. | `rm -rf ~/.local/opt/ros_humble_extra` |
+| `ros-humble-moveit-py` 2.5.10 | `sudo apt install ros-humble-moveit-py` (by the user, 2026-11-06). Before that, `env/install_moveit_py.sh` had unpacked the same .deb into `~/.local/opt/ros_humble_extra` without sudo; that copy is removed. `env/ros_env.sh` uses the system copy and falls back to the user-local one. | `sudo apt remove ros-humble-moveit-py` |
 | `matplotlib-inline` 0.1.6 (was 0.2.2) | `pip install --user "matplotlib-inline==0.1.6"`. Version 0.2.2, pulled in by Jupyter, calls `rcParams._get`, which the system matplotlib 3.5.1 lacks, so `import matplotlib.pyplot` failed in the kernel. | `pip install --user -U matplotlib-inline` (needs matplotlib ≥ 3.7) |
 
 Jupyter itself (`jupyterlab` 4.6.6, `ipykernel` 7.3.0) was installed by the user. Its `anyio` pytest plugin breaks the
