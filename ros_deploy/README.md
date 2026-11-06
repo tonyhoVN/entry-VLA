@@ -118,7 +118,43 @@ system pytest 6, so run the tests with `python3 -m pytest -p no:anyio tests/test
    server, runs `scripts/entry_model/predict_robotwin_entry.py` in the entrytrain env, and copies the JSON back.
 5. **Notebook:** `cd ~/Projects/entryVLA; source ros_deploy/env/ros_env.sh; jupyter lab ros_deploy/notebooks`.
 6. **Without the notebook:** in the same shell, `python3 ros_deploy/check_deploy.py --ros --motion --arm left`
-   (connection, cameras, TCP, controller switch, MoveIt, gripper and Cartesian checks), then `--entry` and `--vla`.
+   (connection, cameras, TCP, joint hold, controller switch, MoveIt, gripper and Cartesian checks), then `--entry`
+   and `--vla`.
+
+## Re-verifying after a simulator change
+
+Use this after editing the Isaac project, for example the robot URDF. On 2026-11-06 the arm joint friction in
+`cup_cardbox_isaac_sim/env/urdf/prismatic_fr3_duo_soft.urdf` was changed from 0.2 to 0.02.
+
+1. **Rebuild the scene.** `run_simulation.py` opens the pre-built `assets/generated/cup_cardbox_scene.usda`, so an
+   edited URDF has no effect until the scene is rebuilt. In the Isaac shell:
+   `source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh env/build_scene.py`.
+   The robot import is cached by a hash of the URDF's content. It should print `Imported soft-gripper dual-FR3
+   asset`. `Using cached robot asset` means the URDF was not re-read.
+2. **Start Isaac Sim and MoveIt** as in run steps 1 and 2, and check that the Cartesian controllers are loaded.
+3. **Arm checks, both arms:**
+   `source ros_deploy/env/ros_env.sh; python3 ros_deploy/check_deploy.py --ros --motion --arm left`, then
+   `--arm right`. Compare with the baseline below. `hold_check.json` gives each joint's peak-to-peak motion while
+   both arms hold still under their trajectory controllers (`--hold-s`, 5 s by default).
+4. **Grasp test, only if step 3 looks fine.** Start the SmolVLA server and tunnel (run step 3). Then run the
+   notebook, or `check_deploy.py --entry --vla`. In the S1 records (`vla_S1.json`, `vla_S1_*.npz`), check whether
+   the opening stays above 0 after the lift.
+
+Baseline with joint friction 0.2 (Isaac, mug seed 0; runs `20261106_115738`, `20261106_121928`, `20261106_120818`):
+
+| Check | Value at friction 0.2 |
+|---|---|
+| Joint 6 peak-to-peak while holding | 0.12 rad (left), 0.16 rad (right); joint 7 up to 0.04 rad, others < 0.025 rad |
+| MoveIt arrival error after settling (5 cm offset and back) | 10–20 mm |
+| Cartesian hold drift over 2 s | ≤ 3.2 mm |
+| Gripper close / open | 0.000 / 0.070 m |
+| S1 grasp | mug grasped at the rim, lifted, slipped out after ~0.3 s (two episodes) |
+
+URDF `<dynamics friction>` is joint friction. It does not change the contact between the finger pads and the mug, so
+on its own it is not expected to fix the grasp slip. Lower joint friction also removes damping, so the joint 6
+oscillation may grow rather than shrink. If the mug still slips, the contact side is the next place to look: the
+finger-pad and mug materials, the mug's mass, and `OBJECT_STATIC_FRICTION` / `OBJECT_DYNAMIC_FRICTION` used in
+`scripts/run_simulation.py`.
 
 ## Live check on Isaac Sim (2026-11-06, second round)
 
