@@ -4,15 +4,23 @@ This folder runs the place_mug_cardbox pipeline of the RoboTwin deployment throu
 first on the Isaac Sim scene `~/Projects/cup_cardbox_isaac_sim` and then meant for the real fr3-duo, which has the
 same ROS interfaces.
 
-The skills run in order (S1 pick up the mug, then S2 insert it into the box). Each skill has two phases:
+The skills run in order (S1 pick up the mug, then S2 insert it into the box). Only the operational-space
+controllers `<arm>_cartesian_controller` (crisp WholeBodyController) move the arms, in both phases. They are
+activated once when the session connects, and nothing switches afterwards. Every arm motion goes through one action
+queue (a `hand_tcp` target in `rail_link` plus an optional gripper command) that is popped every 0.06 s of sim time
+(`execution.step_dt_s`). Each skill has two phases:
 
 1. **Free motion.** The entry-pose diffusion model predicts ranked entry poses from the live frame-0 RGB-D. MoveIt
-   plans to them in rank order and the first candidate that plans is executed by `<arm>_arm_controller`
-   (JointTrajectoryController). MoveIt replaces RoboTwin's cuRobo here.
-2. **VLA phase.** At the entry pose the arm stops and settles, and the controller switches to
-   `<arm>_cartesian_controller` (crisp WholeBodyController). The SmolVLA skill policy is queried 20 times. Each query
-   returns 16 targets; the first 8 are sent as `PoseStamped` targets, one every 0.06 s. The gripper uses the MoveIt
-   group `<arm>_hand` with the named states `open` and `close`. There is no termination check yet.
+   plans to them in rank order (planning only; MoveIt replaces RoboTwin's cuRobo here). The first plan found is
+   resampled with cubic interpolation every 0.06 s, each joint vector is turned into a `hand_tcp` target by forward
+   kinematics, and the targets go into the queue.
+2. **VLA phase.** At the entry pose the arm stops and settles. The SmolVLA skill policy is queried 20 times. Each query
+   returns 16 waypoints, already 0.06 s apart; the first 8 go into the queue unchanged, each with its gripper command.
+   The gripper uses the MoveIt group `<arm>_hand` with the named states `open` and `close`. There is no termination
+   check yet.
+
+Before 2026-11-07 the free motion was executed by `<arm>_arm_controller` (JointTrajectoryController) with a switch
+to the Cartesian controller at the handoff. The live results in the reference part were measured with that design.
 
 The guide below goes in order: install (step 1), create the scene (step 2), start the stack (step 3), test it
 (step 4), then run the experiment (step 5). Reference material (frames, design choices, measured results, open
@@ -126,8 +134,9 @@ Before going on, check in terminal D that all controllers are loaded:
 ros2 control list_controllers
 ```
 
-`left/right_arm_controller` must be active, and `left/right_cartesian_controller` must be listed as inactive. In one
-launch on 2026-11-06, the spawner of the inactive controllers timed out and died. Load them by hand if so:
+After the launch, `left/right_arm_controller` are active and `left/right_cartesian_controller` must be listed (as
+inactive). The session's `connect()` swaps them in one STRICT switch, with the measured TCP as the first target. In
+one launch on 2026-11-06, the spawner of the inactive controllers timed out and died. Load them by hand if so:
 
 ```bash
 ros2 run controller_manager spawner dual_arm_controller base_controller left_cartesian_controller right_cartesian_controller --inactive
@@ -159,13 +168,14 @@ python3 ros_deploy/check_deploy.py --vla            # entry, MoveIt to it, hando
 
 | Flag | What it checks | Record |
 |---|---|---|
-| `--ros` | connection, cameras, joint states, TCP (FK vs TF), joint motion while holding still, frame-0 RGB-D | `connect`, `observe`, `tcp_benchmark`, `hold_check`, `frame0` |
-| `--motion` | controller switch, MoveIt 5 cm offset and back, gripper close / open, Cartesian steps and hold | `motion_check` |
+| `--ros` | connection and Cartesian controller activation, cameras, joint states, TCP (FK vs TF), joint motion while holding still, frame-0 RGB-D | `connect`, `observe`, `tcp_benchmark`, `hold_check`, `frame0` |
+| `--motion` | MoveIt 5 cm offset and back through the queue (interpolation, FK, step sizes, tracking error at the queue's end, arrival after settling), hold after motion, gripper close / open, Cartesian steps and hold | `motion_check` |
 | `--entry` | entry prediction over ssh, MoveIt planning of the candidates | `entry_S1`, `plan_S1` |
 | `--vla` | the above, plus execution, handoff and one 8-waypoint VLA chunk | `execute_S1`, `handoff_S1`, `vla_S1_000.npz` |
 
 Compare with these values, measured on 2026-11-06 with joint friction 0.2 in the Isaac URDF (Isaac, mug seed 0;
-runs `20261106_115738`, `20261106_121928`, `20261106_120818`):
+runs `20261106_115738`, `20261106_121928`, `20261106_120818`). They were measured with the earlier design (trajectory
+controller for free motion), so the MoveIt rows are not yet values for the queue:
 
 | Check | Expected |
 |---|---|
@@ -200,18 +210,20 @@ Run the cells in order. Each stage is one cell and shows its output:
 
 | Stage | Cell | Shows |
 |---|---|---|
-| 0 | `s.connect()` | controllers, URDF source, SRDF states, MoveIt backend |
+| 0 | `s.connect()` | Cartesian controllers activated for both arms, URDF source, SRDF states, MoveIt backend |
 | 1 | `s.observe()`, `s.benchmark_tcp()` | camera images and depth, TCPs, gripper openings, TCP source timing |
 | 2 | `s.frame0()` | frame-0 RGB-D in the entry model's format, top view of the back-projected points |
 | 3 | `s.predict_entry(0)` | ranked entry candidates for S1 and the chosen arm |
-| 4 | `s.plan_entry()`, `s.execute_entry()` | the planned joint trajectory; arrival error after settling |
-| 5 | `s.handoff()` | controller switch, entry TCP, policy reset, gripper-width warning |
+| 4 | `s.plan_entry()` | the planned (coarse) joint trajectory, rejected candidates |
+| 4b | `s.prepare_entry()` | MoveIt knots vs the cubic resampling, the queued `hand_tcp` targets, largest step, plan end vs goal |
+| 4c | `s.execute_entry()` | the queue popped through the Cartesian controller; arrival error after settling |
+| 5 | `s.handoff()` | settle, Cartesian controller still active, entry TCP, policy reset, gripper-width warning |
 | 6a | `s.vla_query()` | one chunk: targets against the measured TCP, gripper predictions, the two input images |
-| 6b | `s.vla_execute()` | that chunk executed: tracking error, gripper command, opening |
+| 6b | `s.vla_execute()` | that chunk queued unchanged and executed: tracking error, gripper command, opening |
 | 6c | `s.vla_run()` | the remaining queries (20 in total) in one loop; a safety stop ends it and is recorded |
-| 7 | `s.end_vla()`, `s.lift()` | switch back to the trajectory controller, lift with MoveIt |
+| 7 | `s.end_vla()`, `s.lift()` | hold the measured pose (no switch); lift: MoveIt plan through the queue |
 | S2 | the same cells with `skill_idx=1` | insertion into the box, same arm and same frame 0 |
-| end | `s.ready()`, `s.close()` | both arms to `ready`; the emergency cell holds the arm and switches back |
+| end | `s.ready()`, `s.close()` | both arms to `ready` at the same time; the emergency cell `s.stop()` empties the queue and holds both arms |
 
 To run the whole notebook without the browser and keep its outputs:
 
@@ -236,7 +248,8 @@ Copy the config and change:
 - `ros.use_sim_time: false`;
 - the camera topics (RealSense: raw `sensor_msgs/Image`, `16UC1` depth in mm);
 - `moveit.moveit_py.controllers_file: config/moveit_controllers_real.yaml`;
-- null for the two Isaac tolerance overrides (`allowed_start_tolerance`, `allowed_execution_duration_scaling`).
+- null for the two Isaac tolerance overrides (`allowed_start_tolerance`, `allowed_execution_duration_scaling`; they
+  now affect only the hand executions).
 
 Check the hand-eye TF before the first run. Real depth is unconfirmed.
 
@@ -279,14 +292,45 @@ The data age is the same because both sources update from the same joint message
 faster to look up and needs no URDF in this process, so the config uses `robot.tcp_source: tf`. FK is the fallback
 when TF is missing. Stage 1b re-measures both on every setup, for example on the real robot.
 
+## Action queue: one controller for both phases
+
+The Cartesian controller tracks one `hand_tcp` pose target at a time. Both phases therefore produce a list of such
+targets 0.06 s apart (`execution.step_dt_s`, the control period of the RoboTwin demos), and one loop sends them
+(`rosdeploy/action_queue.py`):
+
+1. **Free motion: plan → fine joint path → targets.** MoveIt returns a coarse, time-parameterised joint trajectory
+   (positions and velocities at a few knots). Each segment between two knots is replaced by the cubic polynomial that
+   matches the positions and velocities at both ends (cubic Hermite interpolation; without velocities, finite
+   differences with zero velocity at the start and goal). It is sampled at 0.06, 0.12, … s and at the plan's final
+   time, so the last target is the goal itself. Forward kinematics with the URDF from `/robot_description` (the model
+   the controllers use) turns each joint vector into a `hand_tcp` pose in `rail_link`. The other joints (the other
+   arm, the fingers, the rail) keep their measured values. The plan's speed (`moveit.velocity_scaling`) therefore sets
+   the speed of the queued path.
+2. **VLA phase: waypoints as they are.** The policy's waypoints are already 0.06 s apart, so the first
+   `n_action_steps` (8) go into the queue unchanged, each with its open/close command.
+3. **Popping.** Every 0.06 s of node time (sim time on Isaac), the loop takes the head of each arm's queue and
+   publishes it, so both arms can move in the same time slot (used by `ready`). A slot that starts late shifts the
+   later ones; none is skipped. When the queue is empty, the controller keeps the last target. A gripper command is
+   sent to MoveIt (non-blocking) only when it differs from the current one.
+4. **Safety.** Every target is checked against the previous one (the first against the measured TCP): at most
+   `safety.max_step_m` (5 cm) and `max_step_rad` (0.35 rad), inside the workspace box. A failed check holds every
+   moving arm at its measured pose and clears the queue. `s.prepare_entry()` reports the largest step before anything
+   moves.
+
+The Cartesian controller tracks only the TCP. The 7-DoF arm's elbow (its null space) is not commanded, so it can
+differ from the configuration MoveIt planned, and MoveIt's collision check holds only approximately for the links
+between the base and the hand.
+
 ## MoveIt from Python
 
-`moveit.backend` selects one of two Python clients with the same interface (plan to a pose, execute, named states):
+MoveIt only **plans** the arm motions; the action queue executes them. MoveIt still executes the hand groups (`open`
+/ `close`) through `<arm>_hand_controller`. `moveit.backend` selects one of two Python clients with the same
+interface (plan to a pose or joint goal, named states):
 
 - **`moveit_py`** (default): the MoveIt Python API. MoveItCpp runs inside this process with the URDF and SRDF that
-  `move_group` publishes, plus the config package's kinematics, joint limits, OMPL pipeline and controller list. It
-  executes through the same FollowJointTrajectory controllers.
-- **`action`**: plain rclpy clients of `move_group`'s `/move_action` (plan only) and `/execute_trajectory`.
+  `move_group` publishes, plus the config package's kinematics, joint limits, OMPL pipeline and controller list.
+- **`action`**: plain rclpy clients of `move_group`'s `/move_action` (plan only; the hands through plan-and-execute
+  goals).
 
 Neither needs C++ code in this repository. Pose goals are solved as **IK seeded with the current joints, then a joint
 goal** (`moveit.pose_goal: ik_seeded`). OMPL's own pose-goal sampling picks a random IK branch: a plan to the arm's
@@ -302,8 +346,8 @@ Two Humble problems are handled in `rosdeploy/motion.py`:
   `check_deploy.py` exits with `os._exit`.
 
 For Isaac only, the config raises MoveIt's start tolerance to 0.2 rad and its execution-time scaling to 3.0. With the
-package values (0.1 rad, 1.2), the wrist oscillation aborted 2 of 7 executions, and the 0.30 m lift after S1 was
-cancelled as TIMED_OUT.
+package values (0.1 rad, 1.2), the wrist oscillation aborted 2 of 7 arm executions under the earlier design, and the
+0.30 m lift after S1 was cancelled as TIMED_OUT. They now affect only the hand executions.
 
 ## Files
 
@@ -312,7 +356,8 @@ cancelled as TIMED_OUT.
 | `rosdeploy/frames.py` | RoboTwin ↔ ROS frames, gripper opening, step and workspace safety checks (numpy) |
 | `rosdeploy/images.py` | decoding of raw, JPEG/PNG and Isaac's H.264 colour, and depth (16UC1 mm → m; 32FC1 m kept) |
 | `rosdeploy/ros_io.py` | the ROS node: cameras, `/joint_states`, TCP by FK or TF, latency benchmark |
-| `rosdeploy/motion.py` | controller switching, MoveIt (`moveit_py` or `action`), Cartesian targets |
+| `rosdeploy/motion.py` | Cartesian controller activation, MoveIt planning (`moveit_py` or `action`) and hand execution, Cartesian targets |
+| `rosdeploy/action_queue.py` | the action queue and its pop loop, cubic resampling of MoveIt plans, FK to `hand_tcp` targets (numpy, tested offline) |
 | `rosdeploy/entry.py` | frame-0 RGB-D capture in the entry model's format; predictor modes ssh, local and file |
 | `rosdeploy/vla.py` | SmolVLA client: state and actions in the checkpoint's frame, mapped to `rail_link` |
 | `rosdeploy/session.py` | the stages, each storing its output |
@@ -331,7 +376,7 @@ cancelled as TIMED_OUT.
 | Jupyter kernel `ros2-humble-deploy` | `bash ros_deploy/env/install_ros_kernel.sh` (writes `~/.local/share/jupyter/kernels/ros2-humble-deploy/kernel.json`) | `jupyter kernelspec uninstall -y ros2-humble-deploy` |
 | `matplotlib-inline` 0.1.6 (was 0.2.2) | `pip install --user "matplotlib-inline==0.1.6"`. Version 0.2.2 calls `rcParams._get`, which the system matplotlib 3.5.1 lacks, so `import matplotlib.pyplot` failed in the kernel. | `pip install --user -U matplotlib-inline` (needs matplotlib ≥ 3.7) |
 
-## Live check on Isaac Sim (2026-11-06)
+## Live check on Isaac Sim (2026-11-06, earlier design: trajectory controller for free motion)
 
 Isaac Sim ran headless (mug, seed 0) with `simulation.launch.py`, the `moveit_py` backend and the SmolVLA server,
 with joint friction 0.2. The whole notebook ran once (one episode, S1 then S2). The executed notebook is
@@ -366,7 +411,7 @@ All checks passed, with the values in the table of step 4.2.
 
 These limit what the Isaac runs can show about the method; none is in this folder.
 
-- **Wrist oscillation under the trajectory controller.** Joint 6 of both arms oscillates 0.12–0.16 rad peak-to-peak
+- **Wrist oscillation under the trajectory controller** (earlier design; the arms no longer use it). Joint 6 of both arms oscillated 0.12–0.16 rad peak-to-peak
   while holding a pose. Isaac's physics runs at 60 Hz (`PHYSICS_DT = 1/60`) and the effort-mode PD (p 250, d 10) is
   closed over ROS at that rate, so delay is the likely cause. This produces the 1–2 cm arrival errors. Possible fixes
   are a faster physics step or lower wrist gains. Neither has been tried. The joint friction change to 0.02 has not

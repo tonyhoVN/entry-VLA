@@ -154,3 +154,110 @@ def test_smolvla_reply_from_numpy2_server_unpickles():
         buf = buf.replace(b"numpy.core", b"numpy._core")                  # what a numpy 2 server would send
     rep = _loads_compat(buf)
     assert np.array_equal(rep["actions"], A) and rep["latency_s"] == 0.1
+
+
+# ------------------------------------------------------------------ action queue (operational controllers, both phases)
+from rosdeploy.action_queue import (ActionQueue, cubic_resample, fk_poses, joint_trajectory_arrays,  # noqa: E402
+                                    path_steps, run_queue)
+
+
+def _cubic(t):
+    # one cubic per joint (2 joints): position and velocity
+    a, b, c, d = np.array([0.1, -0.4]), np.array([0.0, 0.2]), np.array([0.9, -0.3]), np.array([-0.5, 0.1])
+    t = np.asarray(t)[:, None]
+    return a + b * t + c * t**2 + d * t**3, b + 2 * c * t + 3 * d * t**2
+
+
+def test_cubic_resample_reproduces_a_cubic_and_ends_at_the_goal():
+    t = np.array([0.0, 0.35, 0.8, 1.3])
+    q, qd = _cubic(t)
+    tau, qs = cubic_resample(t, q, qd, 0.06)
+    # samples every 0.06 s from dt (the start is not repeated), the plan's end time last
+    assert np.isclose(tau[0], 0.06) and np.isclose(tau[-1], 1.3)
+    assert np.allclose(np.diff(tau[:-1]), 0.06) and tau[-1] - tau[-2] <= 0.06 + 1e-9
+    # Hermite with exact velocities reproduces a cubic exactly; the last sample is the goal
+    assert np.allclose(qs, _cubic(tau)[0], atol=1e-12)
+    assert np.allclose(qs[-1], q[-1])
+
+
+def test_cubic_resample_without_velocities_hits_knots_and_rests_at_ends():
+    t = np.array([0.0, 0.12, 0.24, 0.36])
+    q = np.array([[0.0], [0.1], [0.3], [0.4]])
+    tau, qs = cubic_resample(t, q, None, 0.12)
+    assert np.allclose(tau, [0.12, 0.24, 0.36]) and np.allclose(qs[:, 0], [0.1, 0.3, 0.4])
+    # a duplicate time is dropped, a single point returns itself
+    tau2, _ = cubic_resample(np.array([0.0, 0.0, 0.5]), np.array([[0.0], [0.0], [1.0]]), None, 0.25)
+    assert np.allclose(tau2, [0.25, 0.5])
+    tau1, q1 = cubic_resample(np.array([0.0]), np.array([[0.7]]), None, 0.06)
+    assert len(tau1) == 1 and q1[0, 0] == 0.7
+
+
+def test_joint_trajectory_arrays_reads_a_moveit_trajectory_msg():
+    pt = lambda s, ns, q, v: SimpleNamespace(time_from_start=SimpleNamespace(sec=s, nanosec=ns), positions=q, velocities=v)
+    jt = SimpleNamespace(joint_names=["a", "b"], points=[pt(0, 0, [0, 1], [0, 0]), pt(0, 500_000_000, [1, 2], [1, 1])])
+    names, t, q, qd = joint_trajectory_arrays(jt)
+    assert names == ["a", "b"] and np.allclose(t, [0, 0.5]) and q.shape == (2, 2) and qd.shape == (2, 2)
+    jt.points[1].velocities = []                         # missing velocities -> None (finite differences later)
+    assert joint_trajectory_arrays(jt)[3] is None
+
+
+def test_fk_poses_match_the_urdf_and_keep_other_joints():
+    from entry_vla.geometry.urdf import Urdf
+    u = Urdf(os.path.join(ROOT, "configs/robots/prismatic_fr3_duo_soft.urdf"))
+    names = [f"left_fr3_joint{i}" for i in range(1, 8)]
+    Q = np.array([[0, -0.785, 0, -2.356, 0, 1.571, 0.785], [0.1, -0.6, 0.05, -2.2, 0.0, 1.6, 0.7]])
+    rest = {f"right_fr3_joint{i}": 0.3 for i in range(1, 8)}
+    P = fk_poses(u, "rail_link", "left_fr3_hand_tcp", names, Q, rest)
+    for row, T_got in zip(Q, P):
+        T = u.fk({**rest, **dict(zip(names, row))})
+        assert np.allclose(T_got, np.linalg.inv(T["rail_link"]) @ T["left_fr3_hand_tcp"])
+    dp, _ = path_steps(P[0], P)
+    assert np.isclose(dp, np.linalg.norm(P[1][:3, 3] - P[0][:3, 3]))
+
+
+class _Clock:
+    """Fake node clock: time only advances when the queue runner sleeps."""
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def _T(x):
+    T = np.eye(4)
+    T[0, 3] = x
+    return T
+
+
+def test_run_queue_pops_both_arms_each_step_with_gripper_commands():
+    q, clk, sent, grip = ActionQueue(), _Clock(), [], []
+    q.push("left", [_T(0.1), _T(0.2), _T(0.3)], gripper=["open", None, "close"], source="vla")
+    q.push("right", [_T(0.5), _T(0.6)], source="free")
+    out = run_queue(q, lambda a, T: sent.append((round(clk.now(), 6), a, T[0, 3])), lambda a: np.eye(4), clk.now,
+                    0.06, on_gripper=lambda a, g: grip.append((a, g)), sleep=clk.sleep)
+    assert out["n_popped"] == {"left": 3, "right": 2} and q.pending() == 0
+    # one pop per arm per slot; slots start every 0.06 s of node time
+    slots = sorted({t for t, _, _ in sent})
+    assert len(slots) == 3 and np.allclose(np.diff(slots), 0.06, atol=2e-3)
+    assert [(a, x) for t, a, x in sent if t == slots[0]] == [("left", 0.1), ("right", 0.5)]
+    assert grip == [("left", "open"), ("left", "close")]       # None keeps the current command
+
+
+def test_run_queue_safety_stop_holds_and_clears():
+    q, clk, held = ActionQueue(), _Clock(), []
+
+    def publish(arm, T):
+        if T[0, 3] > 0.25:
+            raise SafetyError("step too large")
+
+    q.push("left", [_T(0.1), _T(0.2), _T(0.9), _T(1.0)])
+    q.push("right", [_T(0.5)] * 4)
+    with pytest.raises(SafetyError):
+        run_queue(q, publish, lambda a: held.append(a), clk.now, 0.06, sleep=clk.sleep)
+    assert sorted(held) == ["left", "right"] and q.pending() == 0
+    with pytest.raises(ValueError):
+        q.push("left", [_T(0.1)], gripper=["shut"])

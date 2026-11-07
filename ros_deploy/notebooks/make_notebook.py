@@ -26,7 +26,14 @@ session folder (`s.out`).
 **Frames.** ROS commands are `<arm>_fr3_hand_tcp` in `rail_link`. The entry model and the VLA work in the RoboTwin
 world and the RoboTwin TCP. `rosdeploy.frames.FrameMap` converts between the two.
 
-**Emergency.** The last cell holds the arm at its measured pose and switches back to the trajectory controller."""),
+**Control.** Only the operational-space controllers `<arm>_cartesian_controller` move the arms, in both phases. They
+are activated once in stage 0 and never switched. Every motion goes through one action queue (hand_tcp target +
+gripper command) that is popped every `execution.step_dt_s` (0.06 s of sim time):
+- free motion: MoveIt plans a coarse joint trajectory, which is resampled with cubic interpolation every `step_dt_s`
+  and turned into hand_tcp targets by forward kinematics;
+- VLA phase: the predicted waypoints go into the queue as they are (they are already `step_dt_s` apart).
+
+**Emergency.** The second-to-last cell (`s.stop()`) empties the queue and holds both arms at their measured pose."""),
     code("""# setup: repo paths, config, session (no ROS calls yet)
 import os, sys, json
 import numpy as np
@@ -39,7 +46,7 @@ CONFIG = "ros_deploy/config/isaac_place_mug_cardbox.yaml"
 s = DeploySession(CONFIG)
 print("session folder:", s.out)
 print("skills:", [(k["id"], k["skill"], k["arm"]) for k in s.cfg["skills"]], "| entry mode:", s.cfg["entry"]["mode"])"""),
-    md("## Stage 0: connect\nThis cell creates the ROS node and clients, then waits for `/joint_states`, the URDF and `move_group`."),
+    md("## Stage 0: connect\nThis cell creates the ROS node and clients, waits for `/joint_states`, the URDF and MoveIt, then activates both arms' Cartesian controllers (one STRICT switch that also deactivates `<arm>_arm_controller`). Each arm first gets its measured TCP as the target, so nothing moves."),
     code("""s.connect()"""),
     md("""## Stage 1: observation
 Cameras (RGB + aligned depth + K), the TCP of both arms and the gripper opening from `/joint_states`.
@@ -86,22 +93,36 @@ right arm). Candidates are ranked by medoid score."""),
 print({k: ent[k] for k in ("skill", "arm", "source", "centroid_world", "n_object_points", "wall_s")})
 for c in ent["candidates"]:
     print(c["rank"], "hand_tcp rail", np.round(c["hand_tcp_rail_xyz"], 3), "| RoboTwin TCP W", np.round(c["rt_tcp_W_xyz"], 3))"""),
-    md("## Stage 4: free motion with MoveIt\nThis cell switches the arm to `<arm>_arm_controller`, then plans the candidates in rank order and keeps the first plan that succeeds. Rejected candidates stay in the record. Planning uses the MoveIt Python API (`moveit.backend: moveit_py`): IK seeded with the current joints gives the nearest arm configuration, which becomes a joint goal for OMPL. It only plans; the arm does not move yet."),
+    md("## Stage 4: free motion with MoveIt\nThis cell plans the candidates in rank order and keeps the first plan that succeeds. Rejected candidates stay in the record. Planning uses the MoveIt Python API (`moveit.backend: moveit_py`): IK seeded with the current joints gives the nearest arm configuration, which becomes a joint goal for OMPL. MoveIt only plans; it never executes arm motions."),
     code("""pl = s.plan_entry(); print(json.dumps(pl, indent=1))
 if s.plan is not None:
     jt = s.plan["trajectory"].joint_trajectory
     t = [p.time_from_start.sec + 1e-9 * p.time_from_start.nanosec for p in jt.points]
     plt.plot(t, [p.positions for p in jt.points]); plt.legend(jt.joint_names, fontsize=7); plt.xlabel("s"); plt.ylabel("rad")
     plt.title("planned joint trajectory"); plt.show()"""),
-    code("""# execute the plan (the arm moves to the entry pose)
-s.execute_entry()"""),
+    md("""### Stage 4b: plan -> queue (no motion)
+The coarse plan is resampled with cubic Hermite interpolation (MoveIt's positions and velocities at each knot) every
+`step_dt_s`, and each joint vector becomes a hand_tcp target in `rail_link` by forward kinematics (the URDF from
+`/robot_description`). The record gives the largest step between targets (the safety check allows `max_step_m`) and
+how far the plan's last point is from the candidate pose."""),
+    code("""prep = s.prepare_entry(); print(json.dumps(prep, indent=1))
+P = s.prep
+fig, ax = plt.subplots(1, 2, figsize=(13, 4))
+ax[0].plot(P["t_coarse"], P["q_coarse"], "o", ms=4); ax[0].set_prop_cycle(None); ax[0].plot(P["t"], P["q"], "-")
+ax[0].set_xlabel("s"); ax[0].set_ylabel("rad"); ax[0].set_title("joints: MoveIt knots (o), cubic every step_dt_s (-)")
+xyz = P["poses"][:, :3, 3]
+for i, lab in enumerate("xyz"): ax[1].plot(P["t"], xyz[:, i], ".-", ms=3, label=lab)
+ax[1].legend(); ax[1].set_xlabel("s"); ax[1].set_ylabel("m"); ax[1].set_title("queued hand_tcp targets (rail_link)")
+plt.show()"""),
+    md("### Stage 4c: execute\nThe queue is popped every `step_dt_s` through the Cartesian controller. The cell then waits for the arm to settle and measures the arrival error against the candidate pose."),
+    code("""s.execute_entry()"""),
     md("""## Stage 5: handoff, planner to VLA
 This cell does the following, in order:
-1. Waits until the arm stops and settles, then flushes the queues.
-2. Sends the measured pose as the target.
-3. Switches `<arm>_arm_controller` to `<arm>_cartesian_controller` in a single STRICT switch.
-4. Records the entry TCP, which is the frame of the VLA's entry-frame actions.
-5. Resets the policy history.
+1. Waits until the arm stops and settles, then flushes the camera and joint queues and empties the action queue.
+2. Checks that the arm's Cartesian controller is still active (there is no switch) and sends the measured pose as the
+   target.
+3. Records the entry TCP, which is the frame of the VLA's entry-frame actions.
+4. Resets the policy history.
 
 A warning appears if the open gripper is narrower than the training's 0.08 m (the SRDF `open` state is 0.07 m)."""),
     code("""s.handoff()"""),
@@ -116,12 +137,12 @@ ax[1].plot(ch["actions"][:, 9], "o-"); ax[1].axhline(s.cfg["vla"]["gripper_thres
 ax[2].imshow(ch["obs"]["wrist"]); ax[2].set_title("wrist"); ax[3].imshow(ch["obs"]["head"]); ax[3].set_title("head")
 for a in ax[2:]: a.axis("off")
 plt.show(); print("latency", round(ch["latency_s"], 3), "s; state", np.round(ch["state"], 3))"""),
-    md("### Stage 6b: execute that chunk\nThis sends the first `n_action_steps` targets, one every `step_dt_s`, with a step and workspace check on each target. The gripper follows the chunk's open/close command."),
+    md("### Stage 6b: execute that chunk\nThe first `n_action_steps` waypoints go into the action queue as they are (no interpolation), each with its open/close command, and are popped one every `step_dt_s` with a step and workspace check on each target. The gripper command goes to MoveIt only when it flips."),
     code("""s.vla_execute()"""),
     md("### Stage 6c: continuous execution\nThis cell runs `execution.vla_calls` (20) query-then-execute cycles. There is no termination check yet (TASK.md). A safety stop (step or workspace limit) holds the measured pose, ends the loop and is stored in the record (`res[\"safety_stop\"]`)."),
     code("""res = s.vla_run(progress=lambda i, r: print(i, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}))
 print("safety stop:", res["safety_stop"])"""),
-    md("## Stage 7: back to the planner\nThis switches back to the trajectory controller, then lifts the TCP straight up (`lift_after_m`) with MoveIt."),
+    md("## Stage 7: back to the planner\nThis empties the queue and holds the measured pose (no controller switch), then lifts the TCP straight up (`lift_after_m`): a MoveIt plan, interpolated and popped from the queue like stage 4."),
     code("""s.end_vla()"""),
     code("""s.lift()"""),
     md("""## Next skill (S2: insert the mug into the box)
@@ -130,15 +151,14 @@ The RoboTwin deployment predicts every skill's entry from the same frame 0, so s
     code("""ent2 = s.predict_entry(skill_idx=1)
 print({k: ent2[k] for k in ("skill", "arm", "centroid_world", "wall_s")})"""),
     code("""s.plan_entry()"""),
-    code("""s.execute_entry(); s.handoff()"""),
+    code("""s.prepare_entry(); s.execute_entry(); s.handoff()"""),
     code("""res2 = s.vla_run(progress=lambda i, r: print(i, r["track_err_m"], r["gripper_cmd"], r["safety_stop"]))"""),
     code("""s.end_vla(); s.lift()"""),
     md("## Finish"),
-    code("""s.ready()        # both arms to the SRDF 'ready' state
+    code("""s.ready()        # both arms to the SRDF 'ready' joints: one plan per arm, popped together from the queue
 print("records:", sorted(os.listdir(s.out)))"""),
-    code("""# EMERGENCY / reset: hold the measured pose and return the arm to its trajectory controller
-if s.arm:
-    s.cart.hold(s.arm); print(s.switch.to_phase("free", s.arm))"""),
+    code("""# EMERGENCY / reset: empty the action queue and hold both arms at their measured pose
+print(s.stop())"""),
     code("""s.close()"""),
 ]
 nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "ros2-humble-deploy",  # env/install_ros_kernel.sh

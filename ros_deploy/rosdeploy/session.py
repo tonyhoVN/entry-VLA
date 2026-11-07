@@ -1,9 +1,12 @@
 """One deployment session: every stage is one method that stores its output, so a notebook can run, inspect and
 re-run the stages one by one. Records go to <out_root>/<timestamp>/ (stage JSONs, frame-0 npz, VLA chunks).
 
-Stages: connect -> observe (+ TCP source benchmark) -> frame0 -> predict_entry -> plan_entry -> execute_entry ->
-handoff (stop, settle, flush, switch to the Cartesian controller, reset the policy) -> vla_step / vla_run ->
-end_vla (switch back) -> lift / ready.
+Stages: connect (activates both arms' Cartesian controllers, once) -> observe (+ TCP source benchmark) -> frame0 ->
+predict_entry -> plan_entry -> prepare_entry -> execute_entry -> handoff (stop, settle, flush, reset the policy) ->
+vla_query / vla_execute / vla_run -> end_vla (hold) -> lift / ready.
+
+Every arm motion goes through one ActionQueue (rosdeploy.action_queue) popped every execution.step_dt_s by the
+operational-space controllers: interpolated MoveIt plans in free motion, the policy's waypoints in the VLA phase.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import yaml
 
+from .action_queue import ActionQueue, cubic_resample, joint_trajectory_arrays, path_steps
 from .frames import FrameMap, SafetyError, pose_step
 
 SRDF_OPEN_WARNING = ("measured open width {w:.4f} m < {thr:.4f} m: the policy's gripper state reads this as "
@@ -84,6 +88,9 @@ class DeploySession:
         self.io = self.switch = self.moveit = self.cart = self.vla = None
         self.T_W_entry: Optional[np.ndarray] = None
         self.gripper_cmd: Dict[str, Optional[str]] = {"left": None, "right": None}
+        self.queue = ActionQueue()                 # EE targets + gripper commands of both arms, popped every step_dt_s
+        self.plan = None
+        self.prep: Optional[Dict] = None           # the last interpolated plan (for plots)
 
     # ------------------------------------------------------------ bookkeeping
     def record(self, stage: str, data: Dict) -> Dict:
@@ -110,10 +117,58 @@ class DeploySession:
             # no /robot_description publisher: FK from the configured URDF file (recorded)
             self.io.load_urdf_file(self.cfg["robot"]["urdf_fallback"])
         self.moveit.wait_ready(timeout_s)
-        return self.record("connect", {"controllers": self.switch.states(), "urdf_source": self.io.urdf_source,
+        # the operational-space controllers run the whole session: activate them now (no switch later)
+        ops = self.activate_operational()
+        return self.record("connect", {"controllers": self.switch.states(), "operational": ops,
+                                       "urdf_source": self.io.urdf_source,
                                        "srdf_states": sorted(f"{g}/{s}" for g, s in self.moveit.named),
                                        "moveit_backend": self.cfg["moveit"].get("backend", "moveit_py"),
                                        "use_sim_time": self.cfg["ros"]["use_sim_time"]})
+
+    def activate_operational(self) -> Dict[str, str]:
+        """Both arms: target = measured TCP, then Cartesian controllers on / arm trajectory controllers off (one STRICT
+        switch), then the measured TCP again so the controllers start from where the arms are."""
+        for a in ("left", "right"):
+            self.cart.hold(a)                      # a fresh target before the controller starts
+        st = self.switch.activate_operational(("left", "right"))
+        for a in ("left", "right"):
+            self.cart.hold(a)
+        return st
+
+    # ------------------------------------------------------------ queue helpers
+    def _gripper(self, arm: str, want: str) -> None:
+        """Queue callback: MoveIt open / close only when the command flips (non-blocking, the queue keeps its period)."""
+        if want != self.gripper_cmd[arm]:
+            self.moveit.gripper(arm, want, wait=False)
+            self.gripper_cmd[arm] = want
+
+    def run_queue(self) -> Dict:
+        """Pop the queued actions of both arms every step_dt_s (node clock) until the queue is empty."""
+        return self.cart.run_queue(self.queue, float(self.cfg["execution"]["step_dt_s"]), self._gripper)
+
+    def queue_plan(self, arm: str, plan: Dict, source: str = "free") -> Dict:
+        """Coarse MoveIt joint trajectory -> cubic resampling every step_dt_s -> FK -> hand_tcp targets in the queue.
+        Returns the fine path (times, joints, poses) and the largest step between targets (what the safety check
+        will see; the first step is from the measured TCP)."""
+        dt = float(self.cfg["execution"]["step_dt_s"])
+        names, t, q, qd = joint_trajectory_arrays(plan["trajectory"].joint_trajectory)
+        t_fine, q_fine = cubic_resample(t, q, qd, dt)        # one joint vector per step_dt_s, last one = the goal
+        poses = self.io.fk_path(arm, names, q_fine)          # hand_tcp in rail_link (URDF FK)
+        dp, dr = path_steps(self.io.tcp(arm), poses)
+        self.queue.push(arm, poses, gripper=None, source=source)
+        self.prep = {"arm": arm, "names": names, "t_coarse": t, "q_coarse": q, "t": t_fine, "q": q_fine, "poses": poses}
+        return {"arm": arm, "n_coarse": len(t), "n_fine": len(t_fine), "duration_s": float(t_fine[-1]),
+                "velocities_from_plan": qd is not None, "max_step_m": dp, "max_step_deg": float(np.degrees(dr)),
+                "queued": self.queue.pending(arm)}
+
+    def _run_and_settle(self, arms) -> Dict:
+        """Run the queue; on a safety stop the arms already hold their measured pose. Then settle every arm."""
+        try:
+            run, err = self.run_queue(), None
+        except SafetyError as ex:
+            run, err = None, str(ex)
+        st = {a: self.settle(a) for a in arms}
+        return {"run": run, "safety_stop": err, "settle": st}
 
     # ------------------------------------------------------------ stage 1: observation
     def observe(self, wait_cameras_s: float = 15.0) -> Dict:
@@ -179,9 +234,8 @@ class DeploySession:
 
     # ------------------------------------------------------------ stage 4: free motion (MoveIt)
     def plan_entry(self) -> Dict:
-        """Switch the arm to its trajectory controller, then plan the candidates in rank order (first success wins;
-        rejected ones stay in the record)."""
-        self.switch.to_phase("free", self.arm)
+        """Plan (MoveIt, no execution) the candidates in rank order (first success wins; rejected ones stay in the
+        record)."""
         tried = []
         self.plan = None
         for c in self.cands:
@@ -193,20 +247,33 @@ class DeploySession:
                 break
         return self.record(f"plan_{self.skill['id']}", {"arm": self.arm, "tried": tried, "planned": self.plan is not None})
 
-    def execute_entry(self, timeout_s: float = 60.0) -> Dict:
+    def prepare_entry(self) -> Dict:
+        """Interpolate the entry plan and fill the queue (no motion yet): cubic resampling at step_dt_s + FK."""
         if self.plan is None:
             raise RuntimeError("no successful plan (plan_entry first)")
-        r = self.moveit.execute(self.plan["trajectory"], timeout_s)
-        # the trajectory controller can report success while the arm still lags the plan: measure after settling
-        st = self.settle()
+        self.queue.clear(self.arm)
+        q = self.queue_plan(self.arm, self.plan)
+        # FK of the plan's last point vs the candidate: what MoveIt's goal tolerance / IK left over
+        dp, dr = pose_step(self.prep["poses"][-1], self.plan_cand["T_rail_handtcp"])
+        return self.record(f"prepare_{self.skill['id']}", {**q, "plan_end_vs_goal_m": dp,
+                                                           "plan_end_vs_goal_deg": float(np.degrees(dr))})
+
+    def execute_entry(self) -> Dict:
+        """Pop the queued entry path every step_dt_s through the Cartesian controller, settle, measure the arrival."""
+        if not self.queue.pending(self.arm):
+            self.prepare_entry()
+        r = self._run_and_settle([self.arm])
         T = self.io.tcp(self.arm)
         dp, dr = pose_step(T, self.plan_cand["T_rail_handtcp"])
-        rec = {**r, **st, "arrival_err_m": dp, "arrival_err_deg": float(np.degrees(dr))}
+        rec = {**r, "arrival_err_m": dp, "arrival_err_deg": float(np.degrees(dr))}
         tol = self.cfg["execution"]
         if dp > float(tol["arrival_tol_m"]) or dr > float(tol["arrival_tol_rad"]):
             rec["warning"] = (f"arrival error {dp * 1e3:.1f} mm / {np.degrees(dr):.1f} deg above "
                               f"{float(tol['arrival_tol_m']) * 1e3:.0f} mm / {np.degrees(float(tol['arrival_tol_rad'])):.1f} deg")
-        return self.record(f"execute_{self.skill['id']}", rec)
+        self.record(f"execute_{self.skill['id']}", rec)
+        if r["safety_stop"]:
+            raise SafetyError(f"entry motion stopped: {r['safety_stop']} (record execute_{self.skill['id']})")
+        return rec
 
     # ------------------------------------------------------------ stage 5: handoff
     def settle(self, arm: Optional[str] = None) -> Dict:
@@ -230,11 +297,14 @@ class DeploySession:
         return {"settled": settled, "settle_s": self.io.now() - t0}
 
     def handoff(self) -> Dict:
-        """Planner -> VLA: settle, switch to the Cartesian controller (target = measured TCP), record the entry TCP,
-        reset the policy history."""
+        """Planner -> VLA: settle, empty the queue, hold the measured TCP (the same Cartesian controller keeps running),
+        record the entry TCP, reset the policy history."""
         st = self.settle()
-        self.cart.hold(self.arm)                         # a fresh target before the controller starts
-        ctrl = self.switch.to_phase("vla", self.arm)
+        self.queue.clear(self.arm)
+        ctrl = self.switch.arm_states((self.arm,))
+        cart = self.cfg["controllers"]["cartesian"].format(arm=self.arm)
+        if ctrl.get(cart) != "active":
+            raise RuntimeError(f"{cart} is {ctrl.get(cart)}: run s.activate_operational() (connect does it)")
         T_hold = self.cart.hold(self.arm)
         self.T_W_entry = self.fm.rt_tcp_W(T_hold)
         if self.vla is None:
@@ -266,22 +336,19 @@ class DeploySession:
         return self.chunk
 
     def vla_execute(self, chunk: Optional[Dict] = None) -> Dict:
-        """Execute the first n_action_steps waypoints of a chunk; the gripper follows the chunk's binary command."""
+        """Queue the first n_action_steps waypoints of a chunk as they are (already spaced by step_dt_s, no
+        interpolation), each with its binary gripper command, and pop them every step_dt_s."""
         ch = chunk or self.chunk
         e = self.cfg["execution"]
         n = min(int(e["n_action_steps"]), len(ch["T_rail_handtcp"]))
-        def on_step(k):
-            # MoveIt open / close only when the command flips (non-blocking: the pose stream keeps its period)
-            want = "open" if ch["gripper_open"][k] > 0.5 else "close"
-            if want != self.gripper_cmd[self.arm]:
-                self.moveit.gripper(self.arm, want, wait=False)
-                self.gripper_cmd[self.arm] = want
+        grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][:n]]
+        self.queue.clear(self.arm)
+        self.queue.push(self.arm, ch["T_rail_handtcp"][:n], gripper=grip, source="vla")
         t0 = self.io.now()
         try:
-            self.cart.stream(self.arm, ch["T_rail_handtcp"][:n], float(e["step_dt_s"]), on_step)
+            self.run_queue()
             err = None
-        except SafetyError as ex:
-            self.cart.hold(self.arm)                   # stop at the measured pose
+        except SafetyError as ex:                      # the arm already holds its measured pose
             err = str(ex)
         T_end = self.io.tcp(self.arm)
         dp, dr = pose_step(T_end, ch["T_rail_handtcp"][n - 1])
@@ -316,24 +383,44 @@ class DeploySession:
                                                         "steps": self.vla_steps, "client_log": self.vla.log[-n_calls:]})
 
     def end_vla(self) -> Dict:
-        """VLA -> planner: hold the measured pose, switch back to the trajectory controller."""
-        self.cart.hold(self.arm)
-        return self.record(f"end_vla_{self.skill['id']}", {"controllers": self.switch.to_phase("free", self.arm)})
+        """End of the VLA phase: empty the queue and hold the measured pose (no controller switch)."""
+        self.queue.clear(self.arm)
+        T = self.cart.hold(self.arm)
+        return self.record(f"end_vla_{self.skill['id']}", {"hold_hand_tcp_rail_xyz": T[:3, 3],
+                                                            "controllers": self.switch.arm_states((self.arm,))})
 
     # ------------------------------------------------------------ stage 7: retreat
     def lift(self, dz: Optional[float] = None) -> Dict:
-        """Straight-up TCP goal (rail z) planned and executed with MoveIt."""
+        """Straight-up TCP goal (rail z): MoveIt plan -> interpolated targets in the queue -> Cartesian controller."""
         dz = float(self.skill.get("lift_after_m", 0.0) if dz is None else dz)
         T = self.io.tcp(self.arm).copy()
         T[2, 3] += dz
         r = self.moveit.plan_pose(self.arm, T)
-        ex = self.moveit.execute(r["trajectory"]) if r["ok"] else None
-        return self.record(f"lift_{self.skill['id']}", {"dz": dz, "planned": r["ok"], "executed": ex})
+        rec = {"dz": dz, "planned": r["ok"], "error_code": r["error_code"]}
+        if r["ok"]:
+            self.queue.clear(self.arm)
+            rec["queue"] = self.queue_plan(self.arm, r, source="lift")
+            rec.update(self._run_and_settle([self.arm]))
+            rec["arrival_err_m"] = pose_step(self.io.tcp(self.arm), T)[0]
+        return self.record(f"lift_{self.skill['id']}", rec)
 
     def ready(self) -> Dict:
+        """Both arms to the SRDF ready joints: one plan per arm (both from the current state), queued and popped
+        together, so both arms move at the same time."""
+        out = {}
+        self.queue.clear()
         for a in ("left", "right"):
-            self.switch.to_phase("free", a)
-        return self.record("ready", {"result": self.moveit.ready()})
+            r = self.moveit.plan_ready(a)
+            out[a] = {"planned": r["ok"], "error_code": r["error_code"]}
+            if r["ok"]:
+                out[a]["queue"] = self.queue_plan(a, r, source="ready")
+        out.update(self._run_and_settle([a for a in ("left", "right") if out[a]["planned"]]))
+        return self.record("ready", out)
+
+    def stop(self) -> Dict:
+        """Emergency / reset: drop every queued action and hold both arms at their measured pose."""
+        self.queue.clear()
+        return {a: self.cart.hold(a)[:3, 3].round(4).tolist() for a in ("left", "right")}
 
     def close(self):
         if self.vla is not None:

@@ -2,10 +2,12 @@
 """Bounded checks of the ROS deployment, stage by stage, without the notebook (each flag adds a stage).
 
   --dry-run   config only: no ROS, no models (default when no other flag is given)
-  --ros       connect, observe (cameras, joints, TCP), FK-vs-TF benchmark, joint motion while holding still
-              (--hold-s), save the frame-0 RGB-D; commands no motion
-  --motion    controller switch free -> vla -> free, MoveIt plan + execute to a small offset of the current TCP,
-              gripper close / open, a few Cartesian targets (offsets of --cart-step-m), back to the start; moves the robot
+  --ros       connect (activates both arms' Cartesian controllers; they hold the measured TCP), observe (cameras,
+              joints, TCP), FK-vs-TF benchmark, joint motion while holding still (--hold-s), save the frame-0 RGB-D;
+              commands no motion
+  --motion    MoveIt plan to a small offset of the current TCP and back, each interpolated (cubic, step_dt_s) + FK
+              and popped from the action queue by the Cartesian controller; gripper close / open; a few Cartesian
+              targets (offsets of --cart-step-m) through the same queue; moves the robot
   --entry     one entry prediction (config entry.mode) on the live frame 0 and MoveIt planning of its candidates
               (planning only, no execution)
   --vla       handoff + ONE policy query and its execution (needs the SmolVLA server); moves the robot
@@ -25,6 +27,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
 
 import numpy as np  # noqa: E402
 
+from rosdeploy.frames import SafetyError  # noqa: E402
 from rosdeploy.session import DeploySession, _jsonable, load_config  # noqa: E402
 
 
@@ -33,10 +36,9 @@ def show(title, d):
 
 
 def hold_check(s: DeploySession, hold_s: float) -> dict:
-    """Joint motion while both arms hold still under their trajectory controllers: peak-to-peak per joint over
-    ``hold_s`` seconds of node time (Isaac 2026-11-06: joint 6 swung 0.12-0.16 rad, the others < 0.03)."""
-    for a in ("left", "right"):
-        s.switch.to_phase("free", a)
+    """Joint motion while both arms hold their target under the Cartesian controllers (active since connect):
+    peak-to-peak per joint over ``hold_s`` seconds of node time. (Under the trajectory controllers, Isaac
+    2026-11-06: joint 6 swung 0.12-0.16 rad after a motion, the others < 0.03.)"""
     rows, last = [], -1
     t_end = s.io.now() + hold_s
     while s.io.now() < t_end:
@@ -52,21 +54,27 @@ def hold_check(s: DeploySession, hold_s: float) -> dict:
 
 
 def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hold_s: float):
-    out = {}
-    # 1. free phase + MoveIt to a small offset (down/forward) of the current hand_tcp, then back
-    out["to_free"] = s.switch.to_phase("free", arm)
+    out = {"controllers": s.switch.arm_states((arm,))}
+    # 1. free motion: MoveIt plan to a small offset (down/forward) of the current hand_tcp, then back; each plan is
+    #    resampled (cubic, step_dt_s), turned into hand_tcp targets by FK and popped from the queue
     T0 = s.io.tcp(arm)
     T1 = T0.copy()
     T1[:3, 3] += [offset_m, 0.0, -offset_m]
     for name, T in (("moveit_offset", T1), ("moveit_back", T0)):
         r = s.moveit.plan_pose(arm, T)
-        ex = s.moveit.execute(r["trajectory"]) if r["ok"] else None
-        err_now = float(np.linalg.norm(s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3)
-        st = s.settle(arm)                       # success is reported before the arm has caught up
-        Tm = s.io.tcp(arm)
-        out[name] = {"planned": r["ok"], "error_code": r["error_code"], "duration_s": r["duration_s"], "executed": ex,
-                     "err_at_success_mm": err_now, "settle": st,
-                     "arrival_err_mm": float(np.linalg.norm(Tm[:3, 3] - T[:3, 3]) * 1e3)}
+        row = {"planned": r["ok"], "error_code": r["error_code"], "duration_s": r["duration_s"]}
+        if r["ok"]:
+            s.queue.clear(arm)
+            row["queue"] = s.queue_plan(arm, r)
+            try:
+                row["run"] = s.run_queue()
+            except SafetyError as ex:            # the arm holds its measured pose
+                row["safety_stop"] = str(ex)
+            # error right when the last target was sent (tracking lag), then after settling
+            row["err_at_queue_end_mm"] = float(np.linalg.norm(s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3)
+            row["settle"] = s.settle(arm)
+            row["arrival_err_mm"] = float(np.linalg.norm(s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3)
+        out[name] = row
     # 1b. hold after motion: at start-up the arms rest exactly at their start pose, so an oscillation only shows
     #     once a joint has moved (Isaac 2026-11-06: joint 6 swung 0.12-0.16 rad after MoveIt motions)
     out["hold_after_motion"] = hold_check(s, hold_s)
@@ -75,12 +83,11 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
         res = s.moveit.gripper(arm, st)
         s.io.sleep(1.0)                          # /joint_states lags the hand controller's success by ~0.5 s
         out[f"gripper_{st}"] = {"result": res, "opening_m": s.io.opening(arm)}
-    # 3. VLA phase: Cartesian controller, 5 targets stepping +x then back, at the policy's waypoint period
+    # 3. VLA-style targets: steps of +x then back through the same queue (each target queued 5 times = 5 periods,
+    #    so the tracking can be read before the next one)
     s.arm = arm
-    out["to_vla"] = s.switch.to_phase("vla", arm)
     T_hold = s.cart.hold(arm)
     s.io.sleep(0.5)
-    dt = float(s.cfg["execution"]["step_dt_s"])
     path = []
     for k in list(range(1, 4)) + [2, 1, 0]:
         T = T_hold.copy()
@@ -88,14 +95,13 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
         path.append(T)
     track = []
     for T in path:
-        s.cart.stream(arm, [T], dt * 5)          # 5 periods per target so tracking can be read
+        s.queue.push(arm, [T] * 5, source="check")
+        s.run_queue()
         track.append(np.round((s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3, 1).tolist())
     s.io.sleep(2.0)
     drift = np.round((s.io.tcp(arm)[:3, 3] - path[-1][:3, 3]) * 1e3, 1).tolist()
     # a steady +z offset at a constant target points at double gravity compensation (sim + controller)
     out["cartesian"] = {"step_m": step_m, "track_err_xyz_mm_after_each": track, "hold_err_xyz_mm_after_2s": drift}
-    s.io.sleep(0.5)
-    out["back_to_free"] = s.switch.to_phase("free", arm)
     return out
 
 
@@ -136,6 +142,7 @@ def main():
             show("entry", s.predict_entry(a.skill))
             show("plan", s.plan_entry())
         if a.vla:
+            show("prepare entry (interpolated path in the queue)", s.prepare_entry())
             show("execute entry", s.execute_entry())
             show("handoff", s.handoff())
             s.vla_query()

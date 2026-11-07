@@ -45,10 +45,10 @@ cameras:                             # Isaac Sim topics (cup_cardbox_isaac_sim, 
 
 controllers:
   manager: /controller_manager
-  trajectory: "{arm}_arm_controller"           # free motion (MoveIt execution)
-  cartesian: "{arm}_cartesian_controller"      # VLA phase
+  trajectory: "{arm}_arm_controller"           # not used: deactivated at connect (claims the same joints)
+  cartesian: "{arm}_cartesian_controller"      # operational-space controller of BOTH phases, activated at connect
   cartesian_target_topic: "/{arm}_cartesian_controller/target_pose"   # ros2_controllers.yaml: topics.target_pose ~/target_pose
-  resend_period_s: 0.0                         # > 0: re-publish the current waypoint at this period within its slot
+  resend_period_s: 0.0                         # > 0: re-publish the current queued target at this period within its slot
 
 moveit:
   backend: moveit_py                 # moveit_py (MoveIt Python API in this process; source ros_deploy/env/ros_env.sh)
@@ -57,11 +57,10 @@ moveit:
     robot_name: prismatic_fr3_duo
     config_package: prismatic_fr3_duo_moveit_config
     controllers_file: config/moveit_controllers.yaml   # real robot: config/moveit_controllers_real.yaml
-    allowed_start_tolerance: 0.2     # rad; null = the package value (0.1). Isaac: the wrists (joint 6) oscillate
-                                     # 0.12-0.16 rad peak-to-peak under the trajectory controller (60 Hz physics),
-                                     # so 0.1 aborted 2 of 7 executions on 2026-11-06
-    allowed_execution_duration_scaling: 3.0   # null = package value (1.2). Isaac: the arm lags the plan by 2-4 s,
-                                     # so the 0.30 m lift after S1 was cancelled as TIMED_OUT at 1.2
+    # The two values below only affect MoveIt *executions*, which are now the hand groups only (arm plans go
+    # through the Cartesian action queue). Set for the earlier arm executions on Isaac (2026-11-06).
+    allowed_start_tolerance: 0.2     # rad; null = the package value (0.1)
+    allowed_execution_duration_scaling: 3.0   # null = package value (1.2)
   pose_goal: ik_seeded               # moveit_py: ik_seeded (IK from the current joints -> joint goal, nearest branch;
                                      # pose constraints if IK fails) | constraints (OMPL samples random IK branches)
   ik_timeout_s: 0.1
@@ -77,7 +76,7 @@ moveit:
   planning_attempts: 5
   pos_tol_m: 0.005                             # goal region of the hand_tcp position (sphere radius)
   rot_tol_rad: 0.02                            # per-axis orientation tolerance
-  velocity_scaling: 0.2
+  velocity_scaling: 0.2              # arm plans: also sets the speed of the queued free-motion path
   acceleration_scaling: 0.2
   gripper_velocity_scaling: 1.0
 
@@ -120,15 +119,16 @@ vla:                                 # scripts/smolvla/smolvla_policy_server.py 
 execution:
   vla_calls: 20                      # TASK.md: no termination check yet; a fixed number of policy queries
   n_action_steps: 8                  # waypoints executed per query (of the 16 predicted)
-  step_dt_s: 0.06                    # waypoint period (the demos' control period)
+  step_dt_s: 0.06                    # queue pop period of both phases (the demos' control period); free-motion
+                                     # plans are resampled at this period
   settle_vel_rad_s: 0.02             # handoff: arm joint speeds below this ...
   settle_time_s: 0.3                 # ... for this long
-  settle_timeout_s: 8.0              # Isaac: the arm caught up ~2-4 s after the trajectory controller's "success"
+  settle_timeout_s: 8.0              # after the last queued target: wait for the arm to stop (tracking lag)
   arrival_tol_m: 0.01                # after settling, the entry pose is checked against these (warning in the record)
   arrival_tol_rad: 0.05
   flush_s: 0.2                       # wait so camera / joint queues hold post-stop data
 
-safety:                              # checked on every Cartesian target (hand_tcp, rail_link)
+safety:                              # checked on every queued Cartesian target of both phases (hand_tcp, rail_link)
   max_step_m: 0.05
   max_step_rad: 0.35
   workspace_min: [0.0, -0.75, -0.01]
@@ -140,7 +140,7 @@ skills:                              # the place_mug_cardbox plan (runs/deploy/m
     arm: auto                        # auto (perceived side) | left | right
     instruction: pick up the medium beige mug                          # the training (library) command
     entry_object: mug                # the detector prompt of the entry model
-    lift_after_m: 0.30               # after the VLA phase: lift the TCP straight up (MoveIt)
+    lift_after_m: 0.30               # after the VLA phase: lift the TCP straight up (MoveIt plan -> queue)
     prediction_file: null            # entry.mode file only
   - id: S2
     skill: insert

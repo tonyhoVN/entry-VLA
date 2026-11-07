@@ -1,13 +1,14 @@
-"""Commands: controller switching, MoveIt (Python) and Cartesian targets.
+"""Commands: controller activation, MoveIt (Python, planning only for the arms) and Cartesian targets.
 
-* Free motion: ``<arm>_arm_controller`` (JointTrajectoryController) executes MoveIt plans. Two Python backends
-  (``moveit.backend``): ``moveit_py`` (MoveIt Python API, MoveItCpp in this process; default) and ``action``
-  (move_group's ``/move_action`` plan-only goals + ``/execute_trajectory``, pure rclpy). Neither needs C++ code here.
-* VLA phase: ``<arm>_cartesian_controller`` (crisp WholeBodyController) tracks ``geometry_msgs/PoseStamped`` targets
-  of ``<arm>_fr3_hand_tcp`` in ``rail_link`` on ``/<arm>_cartesian_controller/target_pose``.
-* Gripper: MoveIt group ``<arm>_hand``, SRDF named state ``open`` / ``close``.
-The two arm controllers claim the same joints, so the phase switch deactivates one and activates the other in one
-STRICT switch_controller call.
+* Arms: only the operational-space controllers ``<arm>_cartesian_controller`` (crisp WholeBodyController) are used,
+  for free motion and the VLA phase alike. They track ``geometry_msgs/PoseStamped`` targets of ``<arm>_fr3_hand_tcp``
+  in ``rail_link`` on ``/<arm>_cartesian_controller/target_pose``. Both are activated once at connect (one STRICT
+  switch that also deactivates ``<arm>_arm_controller``, which claims the same joints) and stay active.
+* Free motion: MoveIt only plans (two Python backends, ``moveit.backend``: ``moveit_py``, MoveItCpp in this process,
+  default; ``action``, move_group's ``/move_action`` plan-only goals). The plan is resampled and turned into
+  Cartesian targets by rosdeploy.action_queue; the arm trajectory controllers never execute it.
+* Targets of both phases go through one ActionQueue, popped every ``execution.step_dt_s`` (CartesianCommander).
+* Gripper: MoveIt group ``<arm>_hand``, SRDF named state ``open`` / ``close`` (executed by ``<arm>_hand_controller``).
 """
 
 from __future__ import annotations
@@ -65,18 +66,18 @@ class ControllerSwitcher:
         if not res.ok:
             raise RuntimeError(f"switch_controller refused: activate {act}, deactivate {deact}")
 
-    def to_phase(self, phase: str, arm: str) -> Dict[str, str]:
-        """phase 'free' = arm trajectory controller active; 'vla' = arm Cartesian controller active."""
+    def arm_states(self, arms: Sequence[str] = ("left", "right")) -> Dict[str, str]:
+        """States of the arms' Cartesian and trajectory controllers."""
+        c, st = self.cfg["controllers"], self.states()
+        names = [c[k].format(arm=a) for a in arms for k in ("cartesian", "trajectory")]
+        return {n: st.get(n, "not loaded") for n in names}
+
+    def activate_operational(self, arms: Sequence[str] = ("left", "right")) -> Dict[str, str]:
+        """Cartesian controllers active, arm trajectory controllers inactive, in one STRICT switch (they claim the
+        same joints). Called once at connect; nothing switches afterwards."""
         c = self.cfg["controllers"]
-        traj, cart = c["trajectory"].format(arm=arm), c["cartesian"].format(arm=arm)
-        if phase == "free":
-            self.switch([traj], [cart])
-        elif phase == "vla":
-            self.switch([cart], [traj])
-        else:
-            raise ValueError(f"phase must be free or vla, got {phase!r}")
-        st = self.states()
-        return {traj: st[traj], cart: st[cart]}
+        self.switch([c["cartesian"].format(arm=a) for a in arms], [c["trajectory"].format(arm=a) for a in arms])
+        return self.arm_states(arms)
 
 
 # ===================================================================== MoveIt
@@ -182,8 +183,26 @@ class MoveItClient:
                 "n_points": len(jt.points), "duration_s": (dur.sec + 1e-9 * dur.nanosec) if dur else 0.0,
                 "planning_time_s": float(res.planning_time), "wall_s": time.perf_counter() - t0}
 
+    def plan_joints(self, arm: str, joints: Dict[str, float]) -> Dict:
+        """Plan (no execution) the arm group to a joint goal."""
+        goal = self._request(self.m["arm_group"].format(arm=arm), self.joint_goal(joints), True,
+                             self.m["velocity_scaling"], self.m["acceleration_scaling"])
+        t0 = time.perf_counter()
+        res = self._send(goal, float(self.m["planning_time_s"]) + 10.0)
+        jt = res.planned_trajectory.joint_trajectory
+        dur = jt.points[-1].time_from_start if jt.points else None
+        return {"ok": res.error_code.val == 1, "error_code": int(res.error_code.val), "trajectory": res.planned_trajectory,
+                "n_points": len(jt.points), "duration_s": (dur.sec + 1e-9 * dur.nanosec) if dur else 0.0,
+                "planning_time_s": float(res.planning_time), "wall_s": time.perf_counter() - t0}
+
+    def plan_ready(self, arm: str) -> Dict:
+        """Plan (no execution) one arm to its joints of the SRDF ready state (``moveit.ready_group/ready_state``)."""
+        state = self.named[(self.m["ready_group"], self.m["ready_state"])]
+        return self.plan_joints(arm, {j: v for j, v in state.items() if j.startswith(f"{arm}_")})
+
     def execute(self, trajectory, timeout_s: float = 60.0) -> Dict:
-        """Execute a planned RobotTrajectory through the active trajectory controller (blocks)."""
+        """Execute a planned RobotTrajectory through its trajectory controller (blocks). Used for the hand groups
+        only: arm plans go through the Cartesian action queue."""
         g = self._types[1].Goal()
         g.trajectory = trajectory
         handle = wait_future(self.execute_cli.send_goal_async(g), 10.0, "ExecuteTrajectory goal")
@@ -208,19 +227,6 @@ class MoveItClient:
     def gripper(self, arm: str, state: str, wait: bool = True):
         return self.move_named(self.m["hand_group"].format(arm=arm), state, wait)
 
-    def ready(self, wait: bool = True) -> Dict:
-        """Both arms to the SRDF 'ready' state, one arm group at a time (plan + execute in one MoveGroup goal): a
-        dual_arm trajectory would go to dual_arm_controller, which the bringup leaves inactive."""
-        state = self.named[(self.m["ready_group"], self.m["ready_state"])]
-        out = {}
-        for arm in ("left", "right"):
-            joints = {j: v for j, v in state.items() if j.startswith(f"{arm}_")}
-            goal = self._request(self.m["arm_group"].format(arm=arm), self.joint_goal(joints), False,
-                                 self.m["velocity_scaling"], self.m["acceleration_scaling"])
-            res = self._send(goal, 60.0)
-            out[arm] = {"ok": res.error_code.val == 1, "error_code": int(res.error_code.val)}
-        return out
-
     def shutdown(self) -> None:
         pass
 
@@ -236,14 +242,14 @@ def _error_code(err, ok: bool) -> int:
 
 
 class MoveItPyClient(MoveItClient):
-    """Same interface as MoveItClient, but planning and execution run in this process through the MoveIt Python API
-    (moveit_py, MoveItCpp). It loads the live URDF / SRDF that move_group uses, plus the moveit config package's
-    kinematics, joint limits, OMPL pipeline and controller list, and executes through the same
+    """Same interface as MoveItClient, but planning (and the hand execution) run in this process through the MoveIt
+    Python API (moveit_py, MoveItCpp). It loads the live URDF / SRDF that move_group uses, plus the moveit config
+    package's kinematics, joint limits, OMPL pipeline and controller list. Arm plans are only planned here (the
+    action queue executes them through the Cartesian controllers); the hand groups execute through their
     FollowJointTrajectory controllers. move_group is not needed by this client (it may still run for RViz).
 
-    Humble's moveit_py has no apt install on this machine without sudo: ros_deploy/env/install_moveit_py.sh unpacks
-    the ros-humble-moveit-py .deb into ~/.local/opt/ros_humble_extra, and ros_deploy/env/ros_env.sh adds it to the
-    paths.
+    Install: ``sudo apt install ros-humble-moveit-py`` (or ros_deploy/env/install_moveit_py.sh without sudo); shell:
+    ``source ros_deploy/env/ros_env.sh``.
     """
 
     def __init__(self, io, cfg: Dict):
@@ -402,18 +408,10 @@ class MoveItPyClient(MoveItClient):
         ex = self.execute(r["trajectory"], timeout_s, blocking=wait)
         return {**ex, "error_code": r["error_code"]} if wait else None
 
-    def ready(self, wait: bool = True) -> Dict:
-        """Both arms to the SRDF 'ready' state, one arm group at a time: a dual_arm trajectory would go to
-        dual_arm_controller, which the bringup leaves inactive (the per-arm controllers own the joints)."""
-        state = self.named[(self.m["ready_group"], self.m["ready_state"])]
-        out = {}
-        for arm in ("left", "right"):
-            group = self.m["arm_group"].format(arm=arm)
-            joints = {j: v for j, v in state.items() if j.startswith(f"{arm}_")}
-            r = self._plan(group, self.m["velocity_scaling"], self.m["acceleration_scaling"],
-                           constraints=self.joint_goal(joints))
-            out[arm] = self.execute(r["trajectory"], blocking=wait) if r["ok"] else {"ok": False, "error_code": r["error_code"]}
-        return out
+    def plan_joints(self, arm: str, joints: Dict[str, float]) -> Dict:
+        """Plan (no execution) the arm group from the current state to a joint goal."""
+        return self._plan(self.m["arm_group"].format(arm=arm), self.m["velocity_scaling"],
+                          self.m["acceleration_scaling"], constraints=self.joint_goal(joints))
 
     def shutdown(self) -> None:
         # Stop MoveItCpp's node, but keep the object: on Humble, destroying MoveItPy (TrajectoryExecutionManager's
@@ -435,7 +433,8 @@ def make_moveit(io, cfg: Dict):
 
 # ===================================================================== Cartesian targets
 class CartesianCommander:
-    """Publishes hand_tcp targets (rail_link) to an arm's Cartesian controller, with step / workspace checks."""
+    """Publishes hand_tcp targets (rail_link) to the arms' Cartesian controllers, with step / workspace checks, and
+    runs the action queue (one pop per arm every step_dt_s)."""
 
     def __init__(self, io, cfg: Dict):
         from geometry_msgs.msg import PoseStamped
@@ -466,15 +465,11 @@ class CartesianCommander:
         self.publish(arm, T, check=False)
         return T
 
-    def stream(self, arm: str, targets: Sequence[np.ndarray], dt: float, on_step=None) -> None:
-        """Publish waypoints every ``dt`` seconds of node time (each re-sent until its slot ends)."""
-        for k, T in enumerate(targets):
-            t_end = self.io.now() + float(dt)
-            self.publish(arm, T)
-            if on_step is not None:
-                on_step(k)
-            resend = float(self.cfg["controllers"].get("resend_period_s", 0.0))
-            while self.io.now() < t_end:
-                time.sleep(resend if resend > 0 else 0.001)
-                if resend > 0 and self.io.now() < t_end:
-                    self.publish(arm, T, check=False)
+    def run_queue(self, queue, dt: float, on_gripper=None) -> Dict:
+        """Pop one queued action per arm every ``dt`` seconds of node time until the queue is empty
+        (rosdeploy.action_queue.run_queue: on a SafetyError the arms hold their measured pose and the queue is
+        cleared)."""
+        from .action_queue import run_queue
+        return run_queue(queue, self.publish, self.hold, self.io.now, dt, on_gripper,
+                         resend=lambda arm, T: self.publish(arm, T, check=False),
+                         resend_period_s=float(self.cfg["controllers"].get("resend_period_s", 0.0)))

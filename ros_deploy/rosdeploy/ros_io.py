@@ -197,6 +197,14 @@ class RobotIO:
         link = self.cfg["robot"]["tcp_link"].format(arm=arm)
         return np.linalg.inv(T[self.base]) @ T[link], stamp
 
+    def fk_path(self, arm: str, names, Q) -> np.ndarray:
+        """hand_tcp poses (N, 4, 4) in rail_link for joint rows Q (columns = names), every other joint at its current
+        /joint_states value. Same URDF model as tcp_fk (the /robot_description the controllers use)."""
+        from .action_queue import fk_poses
+        if self._urdf is None:
+            raise RuntimeError("no URDF yet (wait_for('urdf') or load_urdf_file)")
+        return fk_poses(self._urdf, self.base, self.cfg["robot"]["tcp_link"].format(arm=arm), names, Q, self.joint_map())
+
     def tcp_tf(self, arm: str, timeout_s: float = 0.1):
         """(T_rail_handtcp, stamp of the transform) from the newest TF."""
         from rclpy.duration import Duration
