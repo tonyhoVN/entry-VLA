@@ -5,11 +5,17 @@ Frames (``T_AB`` maps frame B -> A; 4x4 homogeneous; ROS quaternions are (x, y, 
 * ``rail``  the robot's ``rail_link``. MoveIt goals and the Cartesian controllers' ``PoseStamped`` targets use it.
 * ``W``     the RoboTwin world. The entry-pose model and the SmolVLA skill policy were trained there.
             ``T_W_rail`` = RoboTwin ``robot_pose`` of fr3-duo-soft: (0, -0.475, 0.755), yaw +90 deg.
-* ``hand_tcp``  URDF link ``<arm>_fr3_hand_tcp`` (0.195 m below the hand). The ROS controllers track it.
+* ``hand_tcp``  URDF link ``<arm>_fr3_hand_tcp`` of the ROS robot description: 0.1716 m below the hand
+                (``ROS_HAND_TCP_M``; dual_arm_ws prismatic_fr3_duo.yaml ``tcp_xyz``, since 2026-11-07, was 0.195).
+                The ROS controllers and MoveIt track it.
 * ``rt_tcp``    RoboTwin's TCP (``robot.get_<arm>_tcp_pose()``). Entry poses and VLA states / actions are this
-                frame. Measured from demo 0 of place_mug_cardbox (URDF FK of ``hand_tcp`` vs the recorded pose,
-                exact at frame 0 for both arms): x = the approach axis (hand_tcp z), and the origin is
-                0.0234 m = 0.195 - gripper_bias 0.1716 behind hand_tcp along the approach axis.
+                frame. Measured from demo 0 of place_mug_cardbox (URDF FK vs the recorded pose, exact at frame 0
+                for both arms): origin gripper_bias = 0.1716 m below the hand, x = the approach axis (hand_tcp z).
+                With the ROS hand_tcp at 0.1716 the two frames share their origin; only the axes differ
+                (``T_HANDTCP_RTTCP`` is a pure rotation).
+
+RoboTwin's own URDF (configs/robots/prismatic_fr3_duo_soft.urdf, used to train and to mount RoboTwin's wrist
+cameras) keeps its hand_tcp at 0.195 (``ROBOTWIN_HAND_TCP_M``); it is not used by the ROS side.
 """
 
 from __future__ import annotations
@@ -19,9 +25,12 @@ from typing import Dict, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+# hand -> hand_tcp distance along the hand's z axis in the ROS URDF and in RoboTwin's URDF
+ROS_HAND_TCP_M = 0.1716             # = RoboTwin's gripper_bias, so hand_tcp and the RoboTwin TCP share an origin
+ROBOTWIN_HAND_TCP_M = 0.195
 # hand_tcp -> RoboTwin TCP (fixed, both arms): rotation columns = rt_tcp axes in hand_tcp, offset along -z
 R_HANDTCP_RTTCP = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
-RT_TCP_OFFSET_M = 0.195 - 0.1716
+RT_TCP_OFFSET_M = ROS_HAND_TCP_M - 0.1716   # 0: the ROS hand_tcp is at the RoboTwin TCP origin (was 0.195 - 0.1716)
 
 
 def make_T(R: np.ndarray, p: Sequence[float]) -> np.ndarray:

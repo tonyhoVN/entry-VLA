@@ -2,9 +2,10 @@
 entry candidates.
 
 Everything is drawn in the RoboTwin world W (where the entry model works), in metres. Each candidate is drawn as a
-gripper outline in its hand_tcp frame (Franka hand: z = approach, y = finger direction): two fingers 8 cm apart
-whose tips meet the TCP, a palm 5 cm behind, and a stem behind the palm. The selected candidate is red, the others
-grey.
+gripper outline in its hand_tcp frame (Franka hand: z = approach, y = finger direction), placed from the URDF: the
+soft pads (8 cm apart, open) run from 0.058 m below the hand to their tips at 0.208 m, and a stem goes back to the
+hand. The hand_tcp (= the RoboTwin TCP origin, 0.1716 m below the hand) is the dot. The selected candidate is red,
+the others grey.
 """
 
 from __future__ import annotations
@@ -13,9 +14,15 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-# gripper outline in the hand_tcp frame (polyline, metres)
-_GRIPPER = np.array([[0, 0.04, 0], [0, 0.04, -0.05], [0, -0.04, -0.05], [0, -0.04, 0],   # fingers + palm
-                     [np.nan] * 3, [0, 0, -0.05], [0, 0, -0.12]])                         # stem
+# gripper outline in the hand_tcp frame (polyline, metres), from the URDF: distances below the hand
+_PAD_TIP, _PAD_BASE = 0.208, 0.0584                  # soft pad tips / pad link origin below the hand
+try:
+    from .frames import ROS_HAND_TCP_M as _TCP
+except ImportError:                                  # viz used without the package (plots only)
+    _TCP = 0.1716
+_TIP, _PALM, _HAND = _PAD_TIP - _TCP, _PAD_BASE - _TCP, -_TCP
+_GRIPPER = np.array([[0, 0.04, _TIP], [0, 0.04, _PALM], [0, -0.04, _PALM], [0, -0.04, _TIP],   # pads + palm
+                     [np.nan] * 3, [0, 0, _PALM], [0, 0, _HAND]])                               # stem to the hand
 OBJECT_COLOR, BOX_COLOR, SELECTED_COLOR, OTHER_COLOR = "tab:blue", "tab:green", "tab:red", "0.6"
 
 

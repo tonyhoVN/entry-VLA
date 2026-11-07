@@ -271,14 +271,19 @@ Check the hand-eye TF before the first run. Real depth is unconfirmed.
 
 | Side | Base frame | End-effector frame | Used by |
 |---|---|---|---|
-| ROS | `rail_link` | `<arm>_fr3_hand_tcp` (0.195 m below the hand) | MoveIt goals, Cartesian controller targets |
+| ROS | `rail_link` | `<arm>_fr3_hand_tcp` (0.1716 m below the hand, since 2026-11-07; was 0.195) | MoveIt goals, Cartesian controller targets |
 | Models | RoboTwin world W | RoboTwin TCP | entry-pose model, SmolVLA state and actions |
 
 - `T_W_rail` is RoboTwin's `robot_pose` for fr3-duo-soft: position (0, −0.475, 0.755) with a yaw of +90°.
-- `T_handtcp_rttcp` is fixed. The RoboTwin TCP x axis is the approach axis (`hand_tcp` z), and its origin is
-  0.0234 m (0.195 − gripper_bias 0.1716) behind `hand_tcp`. It was measured from demo 0 of place_mug_cardbox by
-  comparing URDF forward kinematics of `hand_tcp` with RoboTwin's recorded pose. At frame 0 it matches to within
-  0.2 mm for both arms (`tests/test_ros_deploy.py`).
+- `T_handtcp_rttcp` is fixed. The RoboTwin TCP sits gripper_bias = 0.1716 m below the hand, with its x axis along
+  the approach (`hand_tcp` z). This was measured from demo 0 of place_mug_cardbox by comparing URDF forward kinematics
+  with RoboTwin's recorded pose; at frame 0 it matches to within 0.2 mm for both arms (`tests/test_ros_deploy.py`).
+- Since 2026-11-07 the ROS `hand_tcp` is at 0.1716 m too (`tcp_xyz` in
+  `dual_arm_ws/src/prismatic_fr3_duo_description/config/prismatic_fr3_duo.yaml`, the generated URDF, and the Isaac
+  copy), so the two frames share their origin and `T_handtcp_rttcp` is a pure rotation (offset 0; before, 0.0234 m).
+  The RoboTwin TCP that the models receive and command is unchanged (checked: 0 µm over 42 poses). RoboTwin's own
+  URDF (`configs/robots/prismatic_fr3_duo_soft.urdf`) keeps 0.195, because its wrist cameras are mounted on that
+  frame.
 - Without this transform, the VLA's entry-frame actions would be applied along the wrong axes.
 - Camera poses for the entry model are `T_WC = T_W_rail · T_rail_C`, with `T_rail_C` taken from TF.
 - ROS quaternions are (x, y, z, w). The predictor's JSON uses xyzw too.

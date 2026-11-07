@@ -23,13 +23,18 @@ def _wxyz_T(p):
 
 
 def test_handtcp_to_robotwin_tcp_matches_demo_frame0():
-    # URDF FK of hand_tcp at the demo's frame-0 joints, mapped with T_HANDTCP_RTTCP, = RoboTwin's recorded TCP
+    # FK of the ROS hand_tcp (ROS_HAND_TCP_M below the hand, yawed like RoboTwin's) at the demo's frame-0 joints,
+    # mapped with T_HANDTCP_RTTCP, = RoboTwin's recorded TCP. RoboTwin's URDF keeps hand_tcp at 0.195, so the ROS
+    # hand_tcp is built from its hand link + the ROS offset (same chain up to the hand).
     from entry_vla.geometry.urdf import Urdf
+    from rosdeploy.frames import ROBOTWIN_HAND_TCP_M, ROS_HAND_TCP_M
     fx = json.load(open(os.path.join(ROOT, "tests/fixtures/robotwin_mug_demo0_frame0_ee.json")))
     u = Urdf(os.path.join(ROOT, "configs/robots/prismatic_fr3_duo_soft.urdf"))
     for arm in ("left", "right"):
         T = u.fk({f"{arm}_fr3_joint{i + 1}": v for i, v in enumerate(fx[arm]["q"])})
-        T_rail_ht = np.linalg.inv(T["rail_link"]) @ T[f"{arm}_fr3_hand_tcp"]
+        T_rail_rt_ht = np.linalg.inv(T["rail_link"]) @ T[f"{arm}_fr3_hand_tcp"]       # RoboTwin URDF: 0.195
+        T_rail_ht = T_rail_rt_ht.copy()                                                 # ROS URDF: 0.1716
+        T_rail_ht[:3, 3] -= T_rail_rt_ht[:3, 2] * (ROBOTWIN_HAND_TCP_M - ROS_HAND_TCP_M)
         T_ee = _wxyz_T(fx[arm]["ee_pose_wxyz"])
         T_tcp = T_ee.copy()
         T_tcp[:3, 3] += T_ee[:3, 0] * fx["ee_back_offset_m"]          # RoboTwin TCP = ee + 0.12 m along x
@@ -39,9 +44,9 @@ def test_handtcp_to_robotwin_tcp_matches_demo_frame0():
 
 
 def test_robotwin_tcp_axes():
-    # approach axis (hand_tcp z) is the RoboTwin TCP x axis; origin 0.0234 m behind hand_tcp
+    # approach axis (hand_tcp z) is the RoboTwin TCP x axis; same origin (the ROS hand_tcp is at gripper_bias)
     assert np.allclose(T_HANDTCP_RTTCP[:3, 0], [0, 0, 1])
-    assert np.isclose(T_HANDTCP_RTTCP[2, 3], -(0.195 - 0.1716))
+    assert np.allclose(T_HANDTCP_RTTCP[:3, 3], 0.0)
     assert np.isclose(np.linalg.det(T_HANDTCP_RTTCP[:3, :3]), 1.0)
 
 
@@ -459,9 +464,9 @@ def test_entry_plot_uses_the_saved_cloud_or_the_approximation(tmp_path):
             "candidates": [{"rank": 0, "position_world": [0, 0, 0.9], "quat_xyzw": [1, 0, 0, 0], "medoid_score": 1}]}
     P = approx_object_points(arr, pred)
     assert len(P) > 0 and np.all(P[:, 2] > 0.76)                     # the table is gone, the cube top stays
-    # the gripper outline: fingertips 8 cm apart at the TCP
+    # the gripper outline: pad tips 8 cm apart, 0.208 - 0.1716 m beyond the hand_tcp
     L = gripper_lines(np.eye(4))
-    assert np.allclose(L[0], [0, 0.04, 0]) and np.allclose(L[3], [0, -0.04, 0])
+    assert np.allclose(L[0], [0, 0.04, 0.208 - 0.1716]) and np.allclose(L[3], [0, -0.04, 0.208 - 0.1716])
     cands = [{"rank": 0, "T_rail_handtcp": np.eye(4)}]
     fig = plot_entry(P, cands, FM.T_W_rail, title="t")
     assert len(fig.axes) == 3
