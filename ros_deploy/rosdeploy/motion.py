@@ -7,7 +7,7 @@
 * Free motion: MoveIt only plans (two Python backends, ``moveit.backend``: ``moveit_py``, MoveItCpp in this process,
   default; ``action``, move_group's ``/move_action`` plan-only goals). The plan is resampled and turned into
   Cartesian targets by rosdeploy.action_queue; the arm trajectory controllers never execute it.
-* Targets of both phases go through one ActionQueue, popped every ``execution.step_dt_s`` by a QueueWorker thread
+* Targets of both phases go through one ActionQueue, popped every ``execution.control_dt_s`` by a QueueWorker thread
   that runs from connect to close (CartesianCommander.make_worker).
 * Gripper: MoveIt group ``<arm>_hand``, SRDF named state ``open`` / ``close`` (executed by ``<arm>_hand_controller``).
 """
@@ -446,10 +446,18 @@ class CartesianCommander:
         self.last: Dict[str, np.ndarray] = {}
         self.log: List[Dict] = []
 
-    def publish(self, arm: str, T_rail_handtcp: np.ndarray, check: bool = True) -> None:
+    def publish(self, arm: str, T_rail_handtcp: np.ndarray, check: bool = True, elapsed_s: Optional[float] = None) -> None:
+        """Send one target. The step limits (safety.max_step_m / max_step_rad) are per execution.step_dt_s; a target
+        sent ``elapsed_s`` after the previous one may step that fraction of the limit, times safety.interp_margin
+        (interpolation can be locally faster than the waypoint spacing), at most the full limit. None = full limit."""
         if check:
+            s = self.cfg["safety"]
+            if elapsed_s is not None:
+                scale = min(1.0, float(elapsed_s) / float(self.cfg["execution"]["step_dt_s"])
+                            * float(s.get("interp_margin", 2.0)))
+                s = dict(s, max_step_m=float(s["max_step_m"]) * scale, max_step_rad=float(s["max_step_rad"]) * scale)
             # the first target of a phase is checked against the measured TCP
-            check_target(self.last.get(arm, self.io.tcp(arm)), T_rail_handtcp, self.cfg["safety"])
+            check_target(self.last.get(arm, self.io.tcp(arm)), T_rail_handtcp, s)
         p, q = pose_from_T(T_rail_handtcp)
         m = self._msg()
         m.header.frame_id = self.cfg["robot"]["base_frame"]
@@ -467,8 +475,8 @@ class CartesianCommander:
         return T
 
     def make_worker(self, queue, dt: float, on_gripper=None):
-        """The QueueWorker thread that pops ``queue`` every ``dt`` seconds of node time into these publishers (on a
-        SafetyError the arms hold their measured pose and the queue is cleared)."""
+        """The QueueWorker thread that pops ``queue`` every ``dt`` (execution.control_dt_s) of node time into these
+        publishers (on a SafetyError the arms hold their measured pose and the queue is cleared)."""
         from .action_queue import QueueWorker
         return QueueWorker(queue, self.publish, self.hold, self.io.now, dt, on_gripper,
                            resend=lambda arm, T: self.publish(arm, T, check=False),

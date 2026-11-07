@@ -7,18 +7,19 @@ same ROS interfaces.
 The skills run in order (S1 pick up the mug, then S2 insert it into the box). Only the operational-space
 controllers `<arm>_cartesian_controller` (crisp WholeBodyController) move the arms, in both phases. They are
 activated once when the session connects, and nothing switches afterwards. Every arm motion goes through one action
-queue (a `hand_tcp` target in `rail_link` plus an optional gripper command) that is popped every 0.06 s of sim time
-(`execution.step_dt_s`). Each skill has two phases:
+queue (a `hand_tcp` target in `rail_link` plus an optional gripper command) that is popped every 2 ms of sim time
+(`execution.control_dt_s`, 500 Hz). Both phases are interpolated to that period; the VLA waypoints stay 0.06 s apart
+(`execution.step_dt_s`, the demos' control period). Each skill has two phases:
 
 1. **Free motion.** The entry-pose diffusion model predicts ranked entry poses from the live frame-0 RGB-D. MoveIt
    plans to them in rank order (planning only; MoveIt replaces RoboTwin's cuRobo here). The first plan found is
-   resampled with cubic interpolation every 0.06 s, each joint vector is turned into a `hand_tcp` target by forward
+   resampled with cubic interpolation every 2 ms, each joint vector is turned into a `hand_tcp` target by forward
    kinematics, and the targets go into the queue.
 2. **VLA phase, without a stop.** The SmolVLA client is connected when the session starts and the policy is reset
    before the entry motion, so nothing has to happen at the entry pose. The first query starts while the last 5
    entry targets (0.30 s) are still playing, which covers the policy's latency (about 0.25 s). The SmolVLA skill
-   policy is queried 20 times. Each query returns 16 waypoints, already 0.06 s apart; 8 of them go into the queue
-   unchanged, each with its gripper command. The gripper uses the MoveIt group `<arm>_hand` with the named states
+   policy is queried 20 times. Each query returns 16 waypoints, 0.06 s apart; 8 of them are interpolated every 2 ms
+   (cubic in position, slerp in rotation), each waypoint's gripper command on the first point of its segment. The gripper uses the MoveIt group `<arm>_hand` with the named states
    `open` and `close`. There is no termination check yet.
 
 A worker thread pops the queue from connect to close, so the arm never waits for the Python side (planning, policy
@@ -222,7 +223,7 @@ Run the cells in order. Each stage is one cell and shows its output:
 | 3 | `s.predict_entry(0)` | ranked entry candidates for S1 and the chosen arm |
 | 4 | `s.plan_entry()` | the planned (coarse) joint trajectory, rejected candidates |
 | 4b | `s.prepare_entry()` | MoveIt knots vs the cubic resampling, the entry targets, largest step, plan end vs goal; entry frame; policy reset; gripper-width warning (no motion) |
-| 5 | `s.run_skill()` | entry motion and 20 policy queries without a stop: per query latency, steps during the query, tracking error, starved ticks (time slots in which the arm waited); entry error at the first query; a safety stop ends it and is recorded |
+| 5 | `s.run_skill()` | entry motion and 20 policy queries without a stop: per query latency, steps during the query, the waypoint it started from, tracking error, starved time (the arm waited); entry error at the first query; a safety stop ends it and is recorded |
 | 6 | `s.end_vla()`, `s.lift()` | hold the measured pose (no switch); lift: MoveIt plan through the queue |
 | debug | `s.execute_entry()`, `s.vla_query()`, `s.vla_execute()`, `s.vla_run()` | step by step instead of stage 5; these stop between steps |
 | S2 | stages 3–6 with `skill_idx=1` | insertion into the box, same arm and same frame 0 |
@@ -303,41 +304,50 @@ when TF is missing. Stage 1b re-measures both on every setup, for example on the
 
 ## Action queue: one controller for both phases
 
-The Cartesian controller tracks one `hand_tcp` pose target at a time. Both phases therefore produce a list of such
-targets 0.06 s apart (`execution.step_dt_s`, the control period of the RoboTwin demos), and one loop sends them
-(`rosdeploy/action_queue.py`):
+The Cartesian controller tracks one `hand_tcp` pose target at a time. Both phases produce such targets every
+`execution.control_dt_s` = 2 ms (500 Hz), and one worker thread sends them (`rosdeploy/action_queue.py`). Two periods
+are involved: `step_dt_s` = 0.06 s is the spacing of the VLA waypoints (the control period of the RoboTwin demos,
+so the policy's motion keeps its trained speed); `control_dt_s` is the spacing of the points sent to the controller.
 
 1. **Free motion: plan → fine joint path → targets.** MoveIt returns a coarse, time-parameterised joint trajectory
    (positions and velocities at a few knots). Each segment between two knots is replaced by the cubic polynomial that
    matches the positions and velocities at both ends (cubic Hermite interpolation; without velocities, finite
-   differences with zero velocity at the start and goal). It is sampled at 0.06, 0.12, … s and at the plan's final
-   time, so the last target is the goal itself. Forward kinematics with the URDF from `/robot_description` (the model
-   the controllers use) turns each joint vector into a `hand_tcp` pose in `rail_link`. The other joints (the other
-   arm, the fingers, the rail) keep their measured values. The plan's speed (`moveit.velocity_scaling`) therefore sets
-   the speed of the queued path.
-2. **VLA phase: waypoints as they are.** The policy's waypoints are already 0.06 s apart, so the first
-   `n_action_steps` (8) go into the queue unchanged, each with its open/close command.
-3. **Popping.** A worker thread runs from `connect()` to `close()`. Every 0.06 s of node time (sim time on Isaac) it
-   takes the head of each arm's queue and publishes it, so both arms can move in the same time slot (used by
-   `ready`). The session only adds targets; it never sends them itself. When the queue is empty, the controller keeps
-   the last target. A gripper command goes to MoveIt only when it differs from the current one, and the MoveIt call
-   runs in a separate thread, so it never delays a time slot. Any failure inside the worker holds both arms and is
-   raised in the notebook cell; the worker does not die silently.
-4. **From free motion to the VLA phase, and between chunks.** A policy query takes about 0.25 s, about 4 time slots.
-   To keep the arm moving, each query starts when `execution.prefetch_steps` (5) targets are still queued:
-   - the first query starts during the last 5 entry targets; its waypoints are appended behind them;
-   - a later query starts during the last 5 targets of the previous chunk. Its waypoint 0 is the step right after its
-     observation, and `k` steps ran while the policy was thinking, so it replaces the rest of the previous chunk with
-     its waypoints `k … k + 7`.
+   differences with zero velocity at the start and goal). It is sampled every 2 ms and at the plan's final time, so
+   the last target is the goal itself. Forward kinematics with the URDF from `/robot_description` (the model the
+   controllers use) turns each joint vector into a `hand_tcp` pose in `rail_link` (0.24 ms per point, so about
+   0.6 s for a 5 s plan, spent before the motion starts). The other joints keep their measured values. The plan's
+   speed (`moveit.velocity_scaling`) sets the speed of the path.
+2. **VLA phase: waypoints → fine pose path.** The waypoints are the knots of a pose trajectory sampled every 2 ms:
+   a cubic in position (Catmull-Rom tangents) and slerp in rotation per segment. It starts at the target being sent
+   at that moment, with its current velocity, so the motion has no kink where a chunk takes over. Each waypoint's
+   gripper command sits on the first point of its segment.
+3. **Popping.** The worker runs from `connect()` to `close()`. When a point is due (node time = sim time on Isaac)
+   it sends the head of each arm's queue, so both arms can move together (used by `ready`). Isaac's `/clock` moves
+   in physics steps (1/200 s), so 2–3 points fall due at once; they are popped together and only the newest is sent.
+   The trajectory keeps its timing and nothing is sent in bursts, but on Isaac the effective rate is the physics
+   rate (200 Hz). On the real robot (wall clock) the 500 Hz holds, up to Python's thread jitter. When the queue is
+   empty, the controller keeps the last target. A gripper command goes to MoveIt only when it changes, from a
+   separate thread. Any failure inside the worker holds both arms and is raised in the notebook cell.
+4. **From free motion to the VLA phase, and between chunks.** A policy query takes about 0.25 s. Each query starts
+   when `prefetch_steps` × `step_dt_s` (5 × 0.06 = 0.30 s) of motion is still queued. The policy predicts from what
+   it observed, so its waypoint j is due (j + 1) × `step_dt_s` after the observation. When the chunk arrives, `e`
+   seconds have run, so it is used from waypoint k = ⌊e / `step_dt_s`⌋ (the next one if waypoint k is due in less
+   than half a step, so the first segment never shrinks to a jump), and it replaces whatever is still queued: for
+   the first query the last few entry targets (about 50 ms of motion at the end of the plan, where the arm is almost
+   stopped), later the rest of the previous chunk. Because the first observation is taken before the arm reaches the
+   entry pose, the policy may steer it back by a little (about 1–2 cm at velocity scaling 0.2); the record gives the
+   arm's distance to the entry pose at the first query.
 
-   The policy's entry frame is the commanded entry pose (the last entry target), which is known before the arm
-   arrives; it differs from the measured TCP by the tracking error, which the record reports at the first query. A
-   time slot that finds the queue empty during `run_skill` is counted as a starved tick. 0 starved ticks means the
-   targets reached the controller without a gap from the start of the entry motion to the end of the last chunk.
-5. **Safety.** Every target is checked against the previous one (the first against the measured TCP): at most
-   `safety.max_step_m` (5 cm) and `max_step_rad` (0.35 rad), inside the workspace box. A failed check holds both
-   arms at their measured pose, clears the queue, and blocks new targets until the session has seen the error.
-   `s.prepare_entry()` reports the largest step of the entry path before anything moves.
+   The policy's entry frame is the commanded entry pose (the last entry target). A due point that finds the queue
+   empty during `run_skill` counts as starved time (`starved_s`); 0 means no gap from the start of the entry motion
+   to the end of the last chunk.
+5. **Safety.** The limits `safety.max_step_m` (5 cm) and `max_step_rad` (0.35 rad) are per `step_dt_s`. They are
+   checked (a) on the VLA waypoints and on the fine free-motion path before anything is queued (for the 2 ms points
+   scaled by 2 ms / 60 ms × `interp_margin` = 2), and (b) on every sent target, scaled by the time since that arm's
+   previous target (merged points get the time they cover), at most the full limit. Every target must lie inside the
+   workspace box. A failed check holds both arms at their measured pose, clears the queue, and blocks new targets
+   until the session has seen the error. `s.prepare_entry()` reports the largest motion per `step_dt_s` and the top
+   speed of the entry path before anything moves.
 
 **Evaluation protocol.** The project's evaluation rules ask for "stop, settle, flush queues, reset policy history"
 after arrival. `execution.handoff: continuous` (the default here, for smooth execution) does not stop: the policy is

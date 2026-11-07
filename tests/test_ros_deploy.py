@@ -157,8 +157,8 @@ def test_smolvla_reply_from_numpy2_server_unpickles():
 
 
 # ------------------------------------------------------------------ action queue (operational controllers, both phases)
-from rosdeploy.action_queue import (ActionQueue, QueueWorker, cubic_resample, fk_poses,  # noqa: E402
-                                    joint_trajectory_arrays, path_steps)
+from rosdeploy.action_queue import (ActionQueue, QueueWorker, check_path, cubic_resample, fk_poses,  # noqa: E402
+                                    interp_waypoints, joint_trajectory_arrays, path_steps)
 
 
 def _cubic(t):
@@ -235,7 +235,7 @@ def _T(x):
 
 def test_worker_tick_pops_both_arms_with_gripper_and_counts_gaps():
     q, clk, sent, grip = ActionQueue(), _Clock(), [], []
-    w = QueueWorker(q, lambda a, T: sent.append((a, T[0, 3])), lambda a: np.eye(4), clk.now, 0.06,
+    w = QueueWorker(q, lambda a, T, el: sent.append((a, T[0, 3])), lambda a: np.eye(4), clk.now, 0.06,
                     on_gripper=lambda a, g: grip.append((a, g)))
     q.push("left", [_T(0.1), _T(0.2), _T(0.3)], gripper=["open", None, "close"], source="vla")
     q.push("right", [_T(0.5), _T(0.6)], source="free")
@@ -261,7 +261,7 @@ def test_queue_replace_supersedes_pending_actions():
 def test_worker_safety_stop_holds_clears_and_blocks_until_seen():
     q, clk, held, sent = ActionQueue(), _Clock(), [], []
 
-    def publish(arm, T):
+    def publish(arm, T, elapsed):
         if T[0, 3] > 0.25:
             raise SafetyError("step too large")
         sent.append(T[0, 3])
@@ -279,19 +279,31 @@ def test_worker_safety_stop_holds_clears_and_blocks_until_seen():
     assert w.error is None
 
 
-def _fake_session(tmp_path, prefetch, latency_s, dt):
+def _x_ref(t):
+    """Reference motion of the fake robot: entry path 0.20 -> 0.30 m in 0.4 s ending at rest (like a MoveIt plan),
+    then the fake policy's motion at 0.05 m/s."""
+    if t < 0.4:
+        s = t / 0.4
+        return 0.20 + 0.10 * (3 * s**2 - 2 * s**3)
+    return 0.30 + 0.05 * (t - 0.4)
+
+
+def _fake_session(tmp_path, prefetch, latency_s, dt, control_dt=None):
     """A DeploySession with fake io / policy / controller publish and a real QueueWorker thread (real time)."""
     import threading
     import time as _time
     from rosdeploy.session import DeploySession
     s = DeploySession(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"), out_dir=str(tmp_path))
-    s.cfg["execution"].update({"step_dt_s": dt, "prefetch_steps": prefetch, "n_action_steps": 8})
+    control_dt = control_dt or dt
+    s.cfg["execution"].update({"step_dt_s": dt, "control_dt_s": control_dt, "prefetch_steps": prefetch,
+                               "n_action_steps": 8})
     s.arm, s.gripper_cmd = "left", {"left": None, "right": None}
     sent = []
-    pose = {"T": _T(0.30)}
+    pose = {"T": _T(0.20)}
+    clock0 = {"t": _time.monotonic()}             # reset by the test when the entry path is pushed
 
-    def publish(arm, T):
-        sent.append((_time.monotonic(), arm, T[0, 3]))
+    def publish(arm, T, elapsed):
+        sent.append((_time.monotonic(), arm, T[0, 3], elapsed))
         pose["T"] = T                             # the fake arm tracks perfectly
 
     s.io = SimpleNamespace(tcp=lambda arm: pose["T"].copy(), opening=lambda arm: 0.08, now=_time.monotonic,
@@ -301,9 +313,10 @@ def _fake_session(tmp_path, prefetch, latency_s, dt):
         log = []
 
         def act(self, arm, instr, wrist, head, T_W_now, T_W_entry, w, fm):
+            # a time-consistent policy: waypoint j is the reference motion (j + 1) steps after the observation
+            t_obs = _time.monotonic() - clock0["t"]
             _time.sleep(latency_s)                # the policy thinks; the worker keeps popping
-            x0 = pose["T"][0, 3]
-            T = np.stack([_T(x0 + 0.001 * (k + 1)) for k in range(16)])
+            T = np.stack([_T(_x_ref(t_obs + (k + 1) * dt)) for k in range(16)])
             return {"T_rail_handtcp": T, "gripper_open": np.ones(16), "actions": np.zeros((16, 10)),
                     "state": np.zeros(10), "latency_s": latency_s}
 
@@ -313,42 +326,95 @@ def _fake_session(tmp_path, prefetch, latency_s, dt):
     from concurrent.futures import ThreadPoolExecutor
     s.moveit = SimpleNamespace(gripper=lambda arm, state, wait: None)
     s._grip_pool = ThreadPoolExecutor(max_workers=1)
-    s.worker = QueueWorker(s.queue, publish, lambda a: pose["T"], _time.monotonic, dt, s._gripper)
+    s.worker = QueueWorker(s.queue, publish, lambda a: pose["T"], _time.monotonic, control_dt, s._gripper)
     s.worker.start()
+    s._clock0 = clock0
     return s, sent
 
 
 def test_continuous_loop_keeps_the_queue_fed_and_aligns_chunks(tmp_path):
-    # entry path of 20 targets, then 4 policy queries; latency 2.5 steps < prefetch 5 steps -> no gap expected
-    dt = 0.02
-    s, sent = _fake_session(tmp_path, prefetch=5, latency_s=2.5 * dt, dt=dt)
+    import time as _time
+    # VLA steps 0.02 s, control points every 0.002 s; entry path, then 4 queries; latency 2.5 steps < prefetch 5
+    dt, cdt = 0.02, 0.002
+    s, sent = _fake_session(tmp_path, prefetch=5, latency_s=2.5 * dt, dt=dt, control_dt=cdt)
     try:
-        s.queue.push("left", [_T(0.20 + 0.005 * i) for i in range(20)], source="free")
-        res = s._vla_loop(4, T_entry_cmd=_T(0.295))
+        entry = [_T(_x_ref(cdt * (i + 1))) for i in range(200)]   # 0.4 s of entry motion at 2 ms, ends at rest
+        s._clock0["t"] = _time.monotonic()
+        s.queue.push("left", entry, source="free")
+        res = s._vla_loop(4, T_entry_cmd=entry[-1])
     finally:
         s.worker.stop()
-    assert res["safety_stop"] is None and res["starved_ticks_total"] == 0
+    assert res["safety_stop"] is None and res["starved_s_total"] == 0.0
     rows = res["steps"]
-    assert rows[0]["queued_from_waypoint"] == 0                 # first chunk appended behind the entry path
-    for r in rows[1:]:                                           # later chunks start at the steps that already ran
-        assert r["queued_from_waypoint"] == r["steps_during_query"] and 1 <= r["steps_during_query"] <= 5
-    # the free-motion targets all ran first, then the VLA targets, one per slot without a long pause
-    xs = [x for _, a, x in sent if a == "left"]
-    assert xs[:20] == pytest.approx([0.20 + 0.005 * i for i in range(20)])
-    times = np.array([tt for tt, a, _ in sent if a == "left"])
-    assert np.max(np.diff(times)) < 3 * dt
+    for r in rows:                     # every chunk starts at waypoint k = whole steps that ran (+1 if almost due)
+        k0 = int(r["steps_during_query"])
+        assert r["queued_from_waypoint"] in (k0, k0 + 1) and 1 <= r["queued_from_waypoint"] <= 6
+    assert rows[0]["superseded_s"] < 5 * dt                      # only the last entry targets were superseded
+    left = [(tt, x, el) for tt, a, x, el in sent if a == "left"]
+    xs = np.array([x for _, x, _ in left])
+    times = np.array([tt for tt, _, _ in left])
+    assert np.max(np.diff(times)) < dt                          # never a pause of a whole VLA step
+    # speed per sent target over the node time it covers (merged points included): the entry path peaks at
+    # 0.375 m/s, the policy moves 0.05 m/s. With correct time alignment the targets follow the reference without a
+    # jump or a reversal; a chunk misaligned by one waypoint would jump 1 mm in 2 ms (0.5 m/s on top)
+    speed = np.diff(xs) / np.array([el for _, _, el in left])[1:]
+    assert speed.max() < 0.45 and speed.min() > -0.02
+    assert abs(xs[-1] - _x_ref(times[-1] - s._clock0["t"])) < 0.003   # still on the reference at the end
 
 
 def test_prefetch_zero_shows_the_gap(tmp_path):
-    # prefetch 0: the query starts only when the queue is empty, so the latency shows up as starved ticks
+    import time as _time
+    # prefetch 0: the query starts only when the queue is empty, so the latency shows up as starved time
     dt = 0.02
-    s, _ = _fake_session(tmp_path, prefetch=0, latency_s=4 * dt, dt=dt)
+    s, _ = _fake_session(tmp_path, prefetch=0, latency_s=4 * dt, dt=dt, control_dt=0.002)  # noqa: F841
     try:
-        s.queue.push("left", [_T(0.20 + 0.005 * i) for i in range(5)], source="free")
+        s._clock0["t"] = _time.monotonic()
+        s.queue.push("left", [_T(0.20)] * 20, source="free")
         res = s._vla_loop(2)
     finally:
         s.worker.stop()
-    assert res["starved_ticks_total"] >= 4
+    assert res["starved_s_total"] >= 3 * dt
+
+
+def test_interp_waypoints_hits_waypoints_on_time_and_starts_with_the_given_velocity():
+    from scipy.spatial.transform import Rotation
+    T0 = _T(0.0)
+    W = []
+    for i in range(1, 4):
+        T = _T(0.01 * i)
+        T[:3, :3] = Rotation.from_rotvec([0, 0, 0.1 * i]).as_matrix()
+        W.append(T)
+    v0 = np.array([0.2, 0.0, 0.0])
+    poses, grip, tau = interp_waypoints(T0, W, [0.06, 0.12, 0.18], 0.002, v0, ["open", None, "close"])
+    assert np.isclose(tau[0], 0.002) and np.isclose(tau[-1], 0.18) and len(poses) == 90
+    for j, tk in enumerate([0.06, 0.12, 0.18]):                 # each waypoint exactly at its time
+        i = int(np.argmin(np.abs(tau - tk)))
+        assert np.allclose(poses[i], W[j], atol=1e-9)
+    assert np.allclose((poses[0][:3, 3] - T0[:3, 3]) / 0.002, v0, atol=0.01)   # continues the current velocity
+    # slerp: halfway through segment 1 the yaw is halfway between 0.1 and 0.2 rad
+    i = int(np.argmin(np.abs(tau - 0.09)))
+    assert np.isclose(Rotation.from_matrix(poses[i][:3, :3]).as_rotvec()[2], 0.15, atol=1e-6)
+    # each waypoint's gripper command sits on the first sample of its segment only
+    assert grip[0] == "open" and grip[30] is None and grip[60] == "close" and grip.count(None) == 88
+
+
+def test_check_path_scales_the_step_limit():
+    safety = {"max_step_m": 0.05, "max_step_rad": 0.35, "workspace_min": [-1, -1, -1], "workspace_max": [1, 1, 1]}
+    path = [_T(0.003 * i) for i in range(1, 5)]                  # 3 mm per point
+    check_path(_T(0.0), path, safety, scale=0.1)                # limit 5 mm: fine
+    with pytest.raises(SafetyError):
+        check_path(_T(0.0), path, safety, scale=0.05)           # limit 2.5 mm: stop
+
+
+def test_worker_merges_due_points_after_a_clock_jump():
+    q, sent = ActionQueue(), []
+    w = QueueWorker(q, lambda a, T, el: sent.append((T[0, 3], round(el, 4))), lambda a: np.eye(4), lambda: 0.0, 0.002)
+    q.push("left", [_T(0.001 * i) for i in range(1, 6)])
+    w.expect["left"] = True
+    w.tick(3)                                                   # 3 points due at once (a 6 ms /clock step)
+    assert sent == [(0.003, 0.006)] and q.pending("left") == 2  # only the newest of the 3 is sent
+    w.tick(3)                                                   # 2 left, 3 due: one due point found nothing
+    assert q.pending("left") == 0 and w.starved["left"] == 1
 
 
 def test_worker_failure_is_reported_not_hung():

@@ -1,15 +1,19 @@
 """Action queue of the operational-space (Cartesian) controllers: hand_tcp targets + gripper commands, one action
-popped per arm every ``execution.step_dt_s`` of node time.
+popped per arm every ``execution.control_dt_s`` (0.002 s = 500 Hz) of node time.
+
+Two periods: ``step_dt_s`` (0.06 s) is the spacing of the VLA waypoints (the demos' control period);
+``control_dt_s`` (0.002 s) is the spacing of the points sent to the controller. Both phases are interpolated to it.
 
 Both phases feed the same queue, so each arm's ``<arm>_cartesian_controller`` stays active for the whole session
 (no controller switch between free motion and the VLA phase):
 
-* free motion: MoveIt plans a coarse joint trajectory -> cubic (Hermite) resampling every step_dt_s -> forward
+* free motion: MoveIt plans a coarse joint trajectory -> cubic (Hermite) resampling every control_dt_s -> forward
   kinematics -> hand_tcp poses in rail_link -> queue.
-* VLA phase: the policy's predicted waypoints are already spaced by step_dt_s, so they go into the queue unchanged,
-  each with its gripper command.
+* VLA phase: the policy's waypoints (step_dt_s apart) are the knots of a pose trajectory (cubic in position, slerp
+  in rotation) that starts at the target being sent and is sampled every control_dt_s -> queue, each waypoint's
+  gripper command on the first point of its segment.
 
-A QueueWorker thread plays the role of the controller's input: from connect to close it pops every step_dt_s,
+A QueueWorker thread plays the role of the controller's input: from connect to close it pops every control_dt_s,
 whatever the session does meanwhile (planning, policy queries). The session only pushes or replaces actions, so the
 arm never waits for the Python side between the free motion and the VLA phase, or between policy chunks.
 
@@ -83,6 +87,11 @@ class ActionQueue:
             self.popped[arm] += 1
             return self.q[arm].popleft()
 
+    def tail(self, arm: str) -> Optional[np.ndarray]:
+        """The last queued target of ``arm`` (None if its queue is empty)."""
+        with self._lock:
+            return self.q[arm][-1].T.copy() if self.q[arm] else None
+
     def pending(self, arm: Optional[str] = None) -> int:
         with self._lock:
             return len(self.q[arm]) if arm else sum(len(d) for d in self.q.values())
@@ -97,12 +106,17 @@ class QueueWorker:
     """Pops one action per arm every ``dt`` seconds of ``now()`` (node clock = sim time on Isaac), in its own thread
     from ``start()`` to ``stop()``. An empty queue sends nothing: the controller keeps its last target.
 
-    ``publish`` checks and sends a target and raises SafetyError on a too-large step or outside the workspace. Then
-    every arm holds its measured pose, the queue is cleared, and the error is stored; the session's next ``wait_*``
-    re-raises it. ``expect[arm] = True`` marks a continuous phase: a tick that finds that arm's queue empty is counted
-    in ``starved[arm]`` (a gap in the motion)."""
+    Time, not ticks, decides how many points are due: when the clock advances by more than ``dt`` at once (Isaac's
+    /clock moves in physics steps, e.g. 5 ms at 200 Hz), the due points are popped together and only the newest is
+    sent, so the trajectory keeps its timing in node time and nothing is sent in bursts.
 
-    def __init__(self, queue: ActionQueue, publish: Callable[[str, np.ndarray], None], hold: Callable[[str], np.ndarray],
+    ``publish(arm, T, elapsed_s)`` checks and sends a target (``elapsed_s`` = node time since that arm's previous
+    target, which scales the step limit) and raises SafetyError on a too-large step or outside the workspace. Then
+    every arm holds its measured pose, the queue is cleared, and the error is stored; the session's next ``wait_*``
+    re-raises it. ``expect[arm] = True`` marks a continuous phase: a due point that finds that arm's queue empty is
+    counted in ``starved[arm]`` (a gap in the motion, in units of dt)."""
+
+    def __init__(self, queue: ActionQueue, publish: Callable[[str, np.ndarray, float], None], hold: Callable[[str], np.ndarray],
                  now: Callable[[], float], dt: float, on_gripper: Optional[Callable[[str, str], None]] = None,
                  resend: Optional[Callable[[str, np.ndarray], None]] = None, resend_period_s: float = 0.0):
         self.queue, self.publish, self.hold, self.now, self.dt = queue, publish, hold, now, float(dt)
@@ -112,33 +126,56 @@ class QueueWorker:
         self.expect = {a: False for a in ARMS}
         self.starved = {a: 0 for a in ARMS}
         self.last: Dict[str, np.ndarray] = {}           # last target sent per arm (for re-sending)
+        self._prev: Dict[str, Tuple[float, np.ndarray]] = {}   # (time, target) before the last one: velocity
+        self._t_last: Dict[str, float] = {}             # node time of the last target per arm
+        self.max_catch_up_s = 0.5                       # a larger clock jump re-anchors instead of popping through
         self._run = False
         self._thread: Optional[threading.Thread] = None
 
     # ---------------------------------------------------------------- one time slot
-    def tick(self) -> None:
+    def tick(self, n_due: int = 1) -> None:
+        """``n_due`` points are due per arm (more than 1 after a clock jump): pop them, send the newest."""
         self.ticks += 1
         if self.error is not None:
             # a safety stop is not yet seen by the session: send nothing, drop what was pushed meanwhile
             self.queue.clear()
             return
+        t = self.now()
         for arm in ARMS:
-            a = self.queue.pop(arm)
-            if a is None:
-                if self.expect[arm]:
-                    self.starved[arm] += 1             # the policy / planner was late: the arm holds its last target
+            acts = []
+            for _ in range(int(n_due)):
+                a = self.queue.pop(arm)
+                if a is None:
+                    break
+                acts.append(a)
+            if self.expect[arm]:
+                self.starved[arm] += int(n_due) - len(acts)    # due points with nothing queued: the arm waited
+            if not acts:
                 continue
+            a = acts[-1]                                       # the newest due point
+            elapsed = t - self._t_last.get(arm, t - self.dt * len(acts))
             try:
-                self.publish(arm, a.T)                 # step + workspace check, then the PoseStamped
+                self.publish(arm, a.T, max(elapsed, self.dt))  # (time-scaled) step + workspace check, PoseStamped
             except SafetyError as ex:
-                for b in ARMS:                         # stop at the measured pose, drop everything queued
+                for b in ARMS:                                 # stop at the measured pose, drop everything queued
                     self.hold(b)
                 self.queue.clear()
                 self.error = ex
                 return
-            self.last[arm] = a.T
-            if a.gripper is not None and self.on_gripper is not None:
-                self.on_gripper(arm, a.gripper)        # must not block (the session hands it to another thread)
+            if arm in self.last:
+                self._prev[arm] = (self._t_last[arm], self.last[arm])
+            self.last[arm], self._t_last[arm] = a.T, t
+            if self.on_gripper is not None:
+                for g in [x.gripper for x in acts if x.gripper is not None]:
+                    self.on_gripper(arm, g)                    # must not block (the session uses another thread)
+
+    def velocity(self, arm: str) -> np.ndarray:
+        """Linear velocity (m/s, rail_link) of the commanded target: the last two targets sent to ``arm``."""
+        if arm not in self._prev or arm not in self.last:
+            return np.zeros(3)
+        t0, T0 = self._prev[arm]
+        dt = self._t_last[arm] - t0
+        return (self.last[arm][:3, 3] - T0[:3, 3]) / dt if dt > 1e-9 else np.zeros(3)
 
     # ---------------------------------------------------------------- thread
     def _loop(self) -> None:
@@ -146,8 +183,12 @@ class QueueWorker:
         while self._run:
             t = self.now()
             if t >= t_next:
+                # how many points are due by now (1 normally; more when the clock jumped by several dt)
+                n_due = int((t - t_next) // self.dt) + 1
+                if (n_due - 1) * self.dt > self.max_catch_up_s:   # e.g. sim paused / reset: start over from now
+                    n_due, t_next = 1, t
                 try:
-                    self.tick()
+                    self.tick(n_due)
                 except Exception as ex:                # never die silently: hold, stop popping, report to the session
                     self.error = RuntimeError(f"queue worker failed: {ex!r}")
                     self.queue.clear()
@@ -156,11 +197,10 @@ class QueueWorker:
                             self.hold(b)
                         except Exception:
                             pass
-                t_next += self.dt
-                if t - t_next > self.dt:               # far behind (e.g. a clock jump): re-anchor, never burst
-                    t_next = t + self.dt
+                t_next += n_due * self.dt
                 continue
-            time.sleep(self.resend_period_s if self.resend_period_s > 0 else 0.001)   # ~1 ms resolution, low CPU
+            # sleep until the next point is due (wall time; at most 0.5 ms so a 2 ms period keeps its resolution)
+            time.sleep(self.resend_period_s if self.resend_period_s > 0 else 0.0005)
             if self.resend is not None and self.resend_period_s > 0:
                 for arm, T in list(self.last.items()):
                     self.resend(arm, T)
@@ -227,11 +267,7 @@ def cubic_resample(t: np.ndarray, q: np.ndarray, qd: Optional[np.ndarray], dt: f
     if qd is None:
         qd = np.gradient(q, t, axis=0)
         qd[0] = qd[-1] = 0.0
-    T_end = float(t[-1] - t[0])
-    tau = np.arange(1, int(np.floor(T_end / dt + 1e-9)) + 1) * float(dt)
-    if len(tau) == 0 or T_end - tau[-1] > 1e-9:
-        tau = np.append(tau, T_end)                # the goal itself as the last sample
-    tau = tau + t[0]
+    tau = sample_times(float(t[-1] - t[0]), dt) + t[0]   # dt, 2 dt, ..., the goal itself last
     # segment index i with t[i] <= tau <= t[i+1], then the Hermite basis on s = (tau - t_i) / h
     i = np.clip(np.searchsorted(t, tau, side="right") - 1, 0, len(t) - 2)
     h = (t[i + 1] - t[i])[:, None]
@@ -239,6 +275,91 @@ def cubic_resample(t: np.ndarray, q: np.ndarray, qd: Optional[np.ndarray], dt: f
     h00, h10, h01, h11 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2
     q_out = h00 * q[i] + h10 * h * qd[i] + h01 * q[i + 1] + h11 * h * qd[i + 1]
     return tau, q_out
+
+
+def _so3_log(R: np.ndarray) -> np.ndarray:
+    """Rotation vector of a rotation matrix."""
+    c = np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)
+    ang = np.arccos(c)
+    if ang < 1e-9:
+        return np.zeros(3)
+    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    if np.pi - ang < 1e-6:                          # near 180 deg: axis from the symmetric part
+        A = (R + np.eye(3)) / 2.0
+        axis = A[:, int(np.argmax(np.diag(A)))]
+        return axis / np.linalg.norm(axis) * ang
+    return w / (2.0 * np.sin(ang)) * ang
+
+
+def _so3_exp(w: np.ndarray) -> np.ndarray:
+    """Rotation matrix of a rotation vector (Rodrigues)."""
+    ang = float(np.linalg.norm(w))
+    if ang < 1e-12:
+        return np.eye(3)
+    k = w / ang
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(ang) * K + (1.0 - np.cos(ang)) * K @ K
+
+
+def sample_times(t_end: float, dt: float) -> np.ndarray:
+    """dt, 2 dt, ... and t_end itself last (the start t = 0 is the current target, not repeated)."""
+    tau = np.arange(1, int(np.floor(t_end / dt + 1e-9)) + 1) * float(dt)
+    if len(tau) == 0 or t_end - tau[-1] > 1e-9:
+        tau = np.append(tau, t_end)
+    return tau
+
+
+def interp_waypoints(T_start: np.ndarray, waypoints: Sequence[np.ndarray], t_knots: Sequence[float], dt: float,
+                     v_start: Optional[np.ndarray] = None, gripper: Optional[Sequence[Optional[str]]] = None):
+    """Fine pose trajectory through waypoints: (poses (N, 4, 4), gripper (N,), times (N,)).
+
+    Knot 0 is ``T_start`` at t = 0 (the target being sent now); waypoint i is reached at ``t_knots[i]`` (> 0,
+    increasing; VLA waypoints are step_dt_s apart). Position: cubic Hermite through the knots. Its velocity at knot 0
+    is ``v_start`` (the commanded velocity, so a new chunk continues the motion without a kink; None = 0), at
+    interior knots the non-uniform central difference, at the last knot the one-sided difference. Rotation: slerp
+    per segment. Sampled every ``dt`` (the last sample is the last waypoint). Waypoint i's gripper command goes on the
+    first sample of the segment that ends at waypoint i; the other samples carry None (keep)."""
+    Ts = [np.asarray(T_start, np.float64)] + [np.asarray(W, np.float64) for W in waypoints]
+    tk = np.concatenate([[0.0], np.asarray(t_knots, np.float64)])
+    if len(Ts) < 2:
+        return np.zeros((0, 4, 4)), [], np.zeros(0)
+    if np.any(np.diff(tk) <= 0):
+        raise ValueError(f"knot times must increase from 0: {tk.tolist()}")
+    P = np.stack([T[:3, 3] for T in Ts])
+    V = np.zeros_like(P)
+    V[0] = np.zeros(3) if v_start is None else np.asarray(v_start, np.float64)
+    for i in range(1, len(P) - 1):                    # non-uniform central difference (Catmull-Rom style)
+        h0, h1 = tk[i] - tk[i - 1], tk[i + 1] - tk[i]
+        V[i] = ((P[i] - P[i - 1]) / h0 * h1 + (P[i + 1] - P[i]) / h1 * h0) / (h0 + h1)
+    V[-1] = (P[-1] - P[-2]) / (tk[-1] - tk[-2])
+    tau = sample_times(float(tk[-1]), dt)
+    seg = np.clip(np.searchsorted(tk, tau, side="left") - 1, 0, len(tk) - 2)   # tau in (t_i, t_i+1]
+    out, grip = [], []
+    last_seg = -1
+    for t_s, i in zip(tau, seg):
+        h = tk[i + 1] - tk[i]
+        s = (t_s - tk[i]) / h
+        h00, h10, h01, h11 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2
+        p = h00 * P[i] + h10 * h * V[i] + h01 * P[i + 1] + h11 * h * V[i + 1]
+        R0, R1 = Ts[i][:3, :3], Ts[i + 1][:3, :3]
+        R = R0 @ _so3_exp(s * _so3_log(R0.T @ R1))   # slerp on the segment
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = R, p
+        out.append(T)
+        grip.append(gripper[i] if gripper is not None and i != last_seg else None)
+        last_seg = i
+    return np.stack(out), grip, tau
+
+
+def check_path(T_start: np.ndarray, poses: Sequence[np.ndarray], safety: Dict, scale: float = 1.0) -> None:
+    """Raise SafetyError before anything is queued when consecutive poses (from T_start) step further than the
+    safety limits x ``scale`` or leave the workspace (scale = point spacing / step_dt_s for a fine path)."""
+    from .frames import check_target
+    lim = dict(safety, max_step_m=float(safety["max_step_m"]) * scale, max_step_rad=float(safety["max_step_rad"]) * scale)
+    prev = T_start
+    for T in poses:
+        check_target(prev, T, lim)
+        prev = T
 
 
 def fk_poses(urdf, base: str, link: str, names: Sequence[str], Q: np.ndarray, q_rest: Mapping[str, float]) -> np.ndarray:

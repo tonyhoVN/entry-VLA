@@ -28,10 +28,11 @@ world and the RoboTwin TCP. `rosdeploy.frames.FrameMap` converts between the two
 
 **Control.** Only the operational-space controllers `<arm>_cartesian_controller` move the arms, in both phases. They
 are activated once in stage 0 and never switched. Every motion goes through one action queue (hand_tcp target +
-gripper command) that is popped every `execution.step_dt_s` (0.06 s of sim time):
-- free motion: MoveIt plans a coarse joint trajectory, which is resampled with cubic interpolation every `step_dt_s`
-  and turned into hand_tcp targets by forward kinematics;
-- VLA phase: the predicted waypoints go into the queue as they are (they are already `step_dt_s` apart).
+gripper command) that is popped every `execution.control_dt_s` (2 ms of sim time, 500 Hz):
+- free motion: MoveIt plans a coarse joint trajectory, which is resampled with cubic interpolation every
+  `control_dt_s` and turned into hand_tcp targets by forward kinematics;
+- VLA phase: the predicted waypoints (`step_dt_s` = 0.06 s apart) are interpolated every `control_dt_s` (cubic in
+  position, slerp in rotation).
 
 A worker thread pops the queue from stage 0 until `s.close()`; the cells only add targets. There is no handoff stage:
 the policy client is connected in stage 0 and reset in stage 4b, and the first policy query overlaps the end of the
@@ -108,9 +109,10 @@ if s.plan is not None:
     plt.title("planned joint trajectory"); plt.show()"""),
     md("""### Stage 4b: prepare the skill (no motion)
 - **Entry path.** The coarse plan is resampled with cubic Hermite interpolation (MoveIt's positions and velocities at
-  each knot) every `step_dt_s`, and each joint vector becomes a hand_tcp target in `rail_link` by forward kinematics
-  (the URDF from `/robot_description`). The record gives the largest step between targets (the safety check allows
-  `max_step_m`) and how far the plan's last point is from the candidate pose.
+  each knot) every `control_dt_s` (2 ms = 500 Hz), and each joint vector becomes a hand_tcp target in `rail_link` by
+  forward kinematics (the URDF from `/robot_description`). The record gives the largest motion per `step_dt_s` (the
+  safety limit `max_step_m` is per `step_dt_s`), the top speed, and how far the plan's last point is from the
+  candidate pose.
 - **Entry frame.** With `execution.handoff: continuous` it is the commanded entry pose (the path's last target), so it
   is known before the arm arrives.
 - **Policy reset.** The SmolVLA client (connected in stage 0) clears the policy history now, not at arrival."""),
@@ -118,9 +120,9 @@ if s.plan is not None:
 P = s.prep
 fig, ax = plt.subplots(1, 2, figsize=(13, 4))
 ax[0].plot(P["t_coarse"], P["q_coarse"], "o", ms=4); ax[0].set_prop_cycle(None); ax[0].plot(P["t"], P["q"], "-")
-ax[0].set_xlabel("s"); ax[0].set_ylabel("rad"); ax[0].set_title("joints: MoveIt knots (o), cubic every step_dt_s (-)")
+ax[0].set_xlabel("s"); ax[0].set_ylabel("rad"); ax[0].set_title("joints: MoveIt knots (o), cubic every control_dt_s (-)")
 xyz = P["poses"][:, :3, 3]
-for i, lab in enumerate("xyz"): ax[1].plot(P["t"], xyz[:, i], ".-", ms=3, label=lab)
+for i, lab in enumerate("xyz"): ax[1].plot(P["t"], xyz[:, i], "-", label=lab)
 ax[1].legend(); ax[1].set_xlabel("s"); ax[1].set_ylabel("m"); ax[1].set_title("entry targets (hand_tcp, rail_link)")
 plt.show()"""),
     md("""## Stage 5: entry motion and VLA phase, without a stop (continuous execution)
@@ -131,19 +133,21 @@ queue worker pops one target every `step_dt_s` the whole time; this cell only ad
 - Each later query starts when 5 targets of the previous chunk are left. Its waypoint 0 is the step right after its
   observation; `k` steps ran while the policy was thinking, so it replaces the rest of the previous chunk from
   waypoint `k`.
-- Per query the record has the latency, `k`, the tracking error when the policy looked, and `starved_ticks`: time
-  slots in which the queue was empty, i.e. the arm waited. 0 everywhere means no gap from the entry motion to the end.
+- Per query the record has the latency, `k`, the tracking error when the policy looked, and `starved_s`: time in
+  which the queue was empty, i.e. the arm waited. 0 everywhere means no gap from the entry motion to the end.
+- Every chunk is interpolated to `control_dt_s` (2 ms): a cubic in position through its waypoints (0.06 s apart) and
+  slerp in rotation, starting at the target being sent with its current velocity.
 - A safety stop (step or workspace limit) holds both arms, ends the loop and is stored (`res["safety_stop"]`).
 
 `execution.handoff: settle` instead stops at the entry pose, settles, re-measures the entry frame and resets the
 policy before the first query (the stop / settle / flush evaluation protocol)."""),
     code("""res = s.run_skill(progress=lambda i, r: print(i, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}))
-print({k: res.get(k) for k in ("handoff", "entry_targets", "entry_err_at_first_query_m", "starved_ticks_total", "safety_stop", "gripper_errors")})
+print({k: res.get(k) for k in ("handoff", "entry_targets", "entry_err_at_first_query_m", "starved_s_total", "safety_stop", "gripper_errors")})
 st = res["steps"]
 fig, ax = plt.subplots(1, 3, figsize=(15, 3.5))
 ax[0].plot([r["latency_s"] for r in st], "o-"); ax[0].set_title("policy latency (s)")
-ax[1].plot([r["steps_during_query"] for r in st], "o-", label="steps during query")
-ax[1].plot([r["starved_ticks"] for r in st], "x-", label="starved ticks"); ax[1].legend(); ax[1].set_title("continuity")
+ax[1].plot([r["steps_during_query"] for r in st], "o-", label="VLA steps during query")
+ax[1].plot([r["starved_s"] for r in st], "x-", label="starved (s)"); ax[1].legend(); ax[1].set_title("continuity")
 ax[2].plot([1000 * r["track_err_m"] for r in st], "o-"); ax[2].set_title("tracking error at query (mm)")
 for a in ax: a.set_xlabel("query")
 plt.show()"""),
@@ -156,8 +160,8 @@ The RoboTwin deployment predicts every skill's entry from the same frame 0, so s
     code("""ent2 = s.predict_entry(skill_idx=1)
 print({k: ent2[k] for k in ("skill", "arm", "centroid_world", "wall_s")})"""),
     code("""s.plan_entry(); s.prepare_entry()"""),
-    code("""res2 = s.run_skill(progress=lambda i, r: print(i, r["track_err_m"], r["starved_ticks"], r["gripper_cmd"]))
-print({k: res2.get(k) for k in ("entry_err_at_first_query_m", "starved_ticks_total", "safety_stop")})"""),
+    code("""res2 = s.run_skill(progress=lambda i, r: print(i, r["track_err_m"], r["starved_s"], r["gripper_cmd"]))
+print({k: res2.get(k) for k in ("entry_err_at_first_query_m", "starved_s_total", "safety_stop")})"""),
     code("""s.end_vla(); s.lift()"""),
     md("## Finish"),
     code("""s.ready()        # both arms to the SRDF 'ready' joints: one plan per arm, popped together from the queue
@@ -184,7 +188,7 @@ plt.show(); print("latency", round(ch["latency_s"], 3), "s; state", np.round(ch[
     code("""# execute that chunk: first n_action_steps waypoints queued as they are, wait until popped
 s.vla_execute()"""),
     code("""# continue continuously from here (same loop as stage 5, without the entry motion)
-res_dbg = s.vla_run(progress=lambda i, r: print(i, r["track_err_m"], r["starved_ticks"]))"""),
+res_dbg = s.vla_run(progress=lambda i, r: print(i, r["track_err_m"], r["starved_s"]))"""),
 ]
 nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "ros2-humble-deploy",  # env/install_ros_kernel.sh
                                                                "display_name": "ROS 2 Humble (ros_deploy)",

@@ -121,16 +121,20 @@ vla:                                 # scripts/smolvla/smolvla_policy_server.py 
 execution:
   vla_calls: 20                      # TASK.md: no termination check yet; a fixed number of policy queries
   n_action_steps: 8                  # waypoints executed per query (of the 16 predicted)
-  step_dt_s: 0.06                    # queue pop period of both phases (the demos' control period); free-motion
-                                     # plans are resampled at this period
-  handoff: continuous                # continuous: free motion -> VLA without a stop; the entry frame is the
+  step_dt_s: 0.06                    # spacing of the VLA waypoints (the demos' control period); safety step limits
+                                     # and prefetch_steps are per step_dt_s
+  control_dt_s: 0.002                # control period: the queue worker sends one target every 2 ms (500 Hz); MoveIt
+                                     # plans (joint cubic + FK) and VLA chunks (pose cubic + slerp) are interpolated
+                                     # to it. Isaac: /clock moves in physics steps (1/200 s), so points due within
+                                     # one step are merged and the newest is sent (effective <= physics rate)
+  handoff: settle                # continuous: free motion -> VLA without a stop; the entry frame is the
                                      # commanded entry pose and the first query overlaps the end of the entry path.
                                      # settle: drain, settle, flush, re-measure the entry frame, reset the policy
                                      # (the evaluation protocol in CLAUDE.md "after arrival: stop, settle, flush")
-  prefetch_steps: 5                  # query the policy when this many targets are left in the queue (5 x 0.06 s =
+  prefetch_steps: 5                  # query the policy when this many steps of motion are left in the queue (5 x 0.06 s =
                                      # 0.30 s >= the measured 0.24-0.29 s latency); 0 = only when the queue is empty
   settle_vel_rad_s: 0.02             # handoff: arm joint speeds below this ...
-  settle_time_s: 0.3                 # ... for this long
+  settle_time_s: 1.0                 # ... for this long
   settle_timeout_s: 8.0              # settle (handoff: settle, lift, ready, debug cells): wait for the arm to stop
   arrival_tol_m: 0.01                # after settling, the entry pose is checked against these (warning in the record)
   arrival_tol_rad: 0.05
@@ -139,6 +143,8 @@ execution:
 safety:                              # checked on every queued Cartesian target of both phases (hand_tcp, rail_link)
   max_step_m: 0.05
   max_step_rad: 0.35
+  interp_margin: 2.0                 # a point control_dt_s after the previous one may move control_dt/step_dt x this
+                                     # x max_step (interpolation can be locally faster than the waypoint spacing)
   workspace_min: [0.0, -0.75, -0.01]
   workspace_max: [0.95, 0.75, 0.70]
 

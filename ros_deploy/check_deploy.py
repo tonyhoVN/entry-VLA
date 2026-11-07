@@ -28,6 +28,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
 
 import numpy as np  # noqa: E402
 
+from rosdeploy.action_queue import interp_waypoints  # noqa: E402
 from rosdeploy.frames import SafetyError  # noqa: E402
 from rosdeploy.session import DeploySession, _jsonable, load_config  # noqa: E402
 
@@ -84,8 +85,8 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
         res = s.moveit.gripper(arm, st)
         s.io.sleep(1.0)                          # /joint_states lags the hand controller's success by ~0.5 s
         out[f"gripper_{st}"] = {"result": res, "opening_m": s.io.opening(arm)}
-    # 3. VLA-style targets: steps of +x then back through the same queue (each target queued 5 times = 5 periods,
-    #    so the tracking can be read before the next one)
+    # 3. VLA-style targets: steps of +x then back through the same queue, each reached in 5 step_dt and
+    #    interpolated every control_dt, so the tracking can be read before the next one
     s.arm = arm
     T_hold = s.cart.hold(arm)
     s.io.sleep(0.5)
@@ -95,10 +96,14 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
         T[0, 3] += k * step_m
         path.append(T)
     track = []
+    prev = T_hold
     for T in path:
-        s.queue.push(arm, [T] * 5, source="check")
+        # move to the target over 5 step_dt (interpolated every control_dt), then read the tracking error
+        poses, _, _ = interp_waypoints(prev, [T], [5 * s.step_dt], s.control_dt)
+        s.queue.push(arm, poses, source="check")
         s.wait_queue()
         track.append(np.round((s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3, 1).tolist())
+        prev = T
     s.io.sleep(2.0)
     drift = np.round((s.io.tcp(arm)[:3, 3] - path[-1][:3, 3]) * 1e3, 1).tolist()
     # a steady +z offset at a constant target points at double gravity compensation (sim + controller)

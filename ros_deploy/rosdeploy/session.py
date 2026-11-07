@@ -8,7 +8,8 @@ lift / ready. Step-by-step debugging instead of run_skill: execute_entry -> vla_
 between steps).
 
 Every arm motion goes through one ActionQueue (rosdeploy.action_queue). A QueueWorker thread pops it every
-execution.step_dt_s from connect to close; the session only adds targets. In run_skill the first policy query starts
+execution.control_dt_s (2 ms) from connect to close; the session only adds targets. Both phases are interpolated to
+that period: MoveIt plans in joint space (then FK), the VLA waypoints (step_dt_s = 0.06 s apart) in pose space. In run_skill the first policy query starts
 while the last `prefetch_steps` entry targets are still playing, and each later query starts while the last
 `prefetch_steps` targets of the previous chunk play, so the arm does not wait for the policy.
 """
@@ -23,7 +24,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import yaml
 
-from .action_queue import ActionQueue, cubic_resample, joint_trajectory_arrays, path_steps
+from .action_queue import (ActionQueue, check_path, cubic_resample, interp_waypoints, joint_trajectory_arrays,
+                           path_steps)
 from .frames import FrameMap, SafetyError, pose_step
 
 SRDF_OPEN_WARNING = ("measured open width {w:.4f} m < {thr:.4f} m: the policy's gripper state reads this as "
@@ -61,6 +63,8 @@ def validate(cfg: Dict) -> None:
         raise ValueError("execution.handoff must be continuous or settle")
     if not 0 <= int(e.get("prefetch_steps", 0)) <= int(e["n_action_steps"]):
         raise ValueError("execution.prefetch_steps in [0, n_action_steps]")
+    if not 0.0005 <= float(e.get("control_dt_s", e["step_dt_s"])) <= float(e["step_dt_s"]):
+        raise ValueError("execution.control_dt_s in [0.0005, step_dt_s]")
     s = cfg["safety"]
     if not (0 < float(s["max_step_m"]) <= 0.2 and 0 < float(s["max_step_rad"]) <= 1.0):
         raise ValueError("safety: max_step_m in (0, 0.2], max_step_rad in (0, 1]")
@@ -136,7 +140,7 @@ class DeploySession:
         # the queue worker pops every step_dt_s from now until close (an empty queue sends nothing)
         from concurrent.futures import ThreadPoolExecutor
         self._grip_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gripper")
-        self.worker = self.cart.make_worker(self.queue, float(self.cfg["execution"]["step_dt_s"]), self._gripper)
+        self.worker = self.cart.make_worker(self.queue, self.control_dt, self._gripper)
         self.worker.start()
         # the policy client is set up now, so the VLA phase starts without connecting or loading anything
         vinfo = None
@@ -161,6 +165,20 @@ class DeploySession:
         return st
 
     # ------------------------------------------------------------ queue helpers
+    @property
+    def step_dt(self) -> float:
+        """Spacing of the VLA waypoints (the demos' control period)."""
+        return float(self.cfg["execution"]["step_dt_s"])
+
+    @property
+    def control_dt(self) -> float:
+        """Spacing of the points sent to the controller (the queue worker's period)."""
+        return float(self.cfg["execution"].get("control_dt_s", self.step_dt))
+
+    def _fine_scale(self) -> float:
+        """Step-limit factor of one control_dt point (the limits are per step_dt), with the interpolation margin."""
+        return min(1.0, self.control_dt / self.step_dt * float(self.cfg["safety"].get("interp_margin", 2.0)))
+
     def _gripper(self, arm: str, want: str) -> None:
         """Worker callback: MoveIt open / close only when the command flips. The MoveIt call (a short plan, then a
         non-blocking execution) runs in the gripper thread, so the worker keeps its period."""
@@ -178,20 +196,26 @@ class DeploySession:
         return {"exec_s": self.io.now() - t0}
 
     def queue_plan(self, arm: str, plan: Dict, source: str = "free", push: bool = True) -> Dict:
-        """Coarse MoveIt joint trajectory -> cubic resampling every step_dt_s -> FK -> hand_tcp targets (queued when
-        push=True; the worker starts popping them at once). Returns the fine path (times, joints, poses) and the
-        largest step between targets (what the safety check will see; the first step is from the measured TCP)."""
-        dt = float(self.cfg["execution"]["step_dt_s"])
+        """Coarse MoveIt joint trajectory -> cubic resampling every control_dt_s -> FK -> hand_tcp targets (queued
+        when push=True; the worker starts popping them at once). The path is checked against the safety limits
+        (scaled to the point spacing) before anything is queued. Returns the fine path (times, joints, poses), the
+        largest step between points and the largest motion per step_dt_s (what the per-step limits mean)."""
+        dt = self.control_dt
         names, t, q, qd = joint_trajectory_arrays(plan["trajectory"].joint_trajectory)
-        t_fine, q_fine = cubic_resample(t, q, qd, dt)        # one joint vector per step_dt_s, last one = the goal
+        t_fine, q_fine = cubic_resample(t, q, qd, dt)        # one joint vector per control_dt_s, last one = the goal
         poses = self.io.fk_path(arm, names, q_fine)          # hand_tcp in rail_link (URDF FK)
-        dp, dr = path_steps(self.io.tcp(arm), poses)
+        T_now = self.io.tcp(arm)
+        dp, dr = path_steps(T_now, poses)
+        r = max(1, int(round(self.step_dt / dt)))            # points per step_dt
+        P = np.concatenate([T_now[None, :3, 3], poses[:, :3, 3]])
+        per_step = float(np.max(np.linalg.norm(P[r:] - P[:-r], axis=1))) if len(P) > r else float(np.linalg.norm(P[-1] - P[0]))
+        check_path(T_now, poses, self.cfg["safety"], self._fine_scale())   # raises SafetyError before queuing
         if push:
             self.queue.push(arm, poses, gripper=None, source=source)
         self.prep = {"arm": arm, "names": names, "t_coarse": t, "q_coarse": q, "t": t_fine, "q": q_fine, "poses": poses}
-        return {"arm": arm, "n_coarse": len(t), "n_fine": len(t_fine), "duration_s": float(t_fine[-1]),
+        return {"arm": arm, "n_coarse": len(t), "n_fine": len(t_fine), "control_dt_s": dt, "duration_s": float(t_fine[-1]),
                 "velocities_from_plan": qd is not None, "max_step_m": dp, "max_step_deg": float(np.degrees(dr)),
-                "queued": self.queue.pending(arm)}
+                "max_speed_m_s": dp / dt, "max_motion_per_step_dt_m": per_step, "queued": self.queue.pending(arm)}
 
     def _run_and_settle(self, arms) -> Dict:
         """Wait for the queue to drain; on a safety stop the arms already hold their measured pose. Then settle every
@@ -332,9 +356,9 @@ class DeploySession:
         """Entry motion and VLA phase as one continuous stream of targets.
 
         1. The interpolated entry path goes into the queue (the worker starts popping it).
-        2. handoff 'continuous' (default): no stop. The first policy query starts when `prefetch_steps` entry targets
-           are left, so its latency is covered by the end of the entry motion; its waypoints are appended behind the
-           entry path. handoff 'settle': the queue drains, the arm settles, the entry frame is re-measured and the
+        2. handoff 'continuous' (default): no stop. The first policy query starts when `prefetch_steps` x step_dt_s
+           of entry motion is left, so its latency is covered by the end of the entry motion; its chunk takes over
+           from the target being sent when it arrives (the few entry targets still queued are superseded). handoff 'settle': the queue drains, the arm settles, the entry frame is re-measured and the
            policy reset (the evaluation protocol's stop / settle / flush), then the VLA phase starts.
         3. The VLA loop (see vla_run) keeps the queue fed for `n_calls` queries."""
         if self.entry_path is None:
@@ -362,23 +386,40 @@ class DeploySession:
         res = self._vla_loop(n_calls, progress, T_entry_cmd=T_entry_cmd)
         return self.record(f"run_{self.skill['id']}", {**trans, **res})
 
-    def _vla_loop(self, n_calls: Optional[int], progress=None, T_entry_cmd: Optional[np.ndarray] = None) -> Dict:
-        """Query the policy `n_calls` times while the worker keeps popping.
+    def _chunk_fine(self, arm: str, ch: Dict, first: int, T_start: np.ndarray, v_start: np.ndarray,
+                    t_first: float):
+        """Waypoints first .. first + n_action_steps - 1 of a chunk -> fine targets every control_dt_s.
 
-        Each query starts when the arm's queue is down to `prefetch_steps` targets (0 = when it is empty). The first
-        chunk is appended (the targets still queued are the end of the entry motion, or nothing). A later chunk
-        replaces the rest of the previous one: its waypoint 0 is the step right after its observation, and k steps
-        ran while the policy was thinking, so it is queued from waypoint k (n_action_steps waypoints)."""
+        Knot 0 is T_start (now) with velocity v_start; waypoint ``first`` is reached ``t_first`` seconds from now and
+        each next one step_dt_s later. The waypoints are checked against the per-step limits first (as before the
+        interpolation), then interpolated (rosdeploy.action_queue.interp_waypoints)."""
+        n = int(self.cfg["execution"]["n_action_steps"])
+        W = ch["T_rail_handtcp"][first:first + n]
+        grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][first:first + n]]
+        check_path(T_start, W, self.cfg["safety"])        # waypoint steps vs max_step_m / max_step_rad per step_dt
+        t_knots = t_first + self.step_dt * np.arange(len(W))
+        poses, g_fine, _ = interp_waypoints(T_start, W, t_knots, self.control_dt, v_start, grip)
+        return poses, g_fine
+
+    def _vla_loop(self, n_calls: Optional[int], progress=None, T_entry_cmd: Optional[np.ndarray] = None) -> Dict:
+        """Query the policy `n_calls` times while the worker keeps popping (every control_dt_s).
+
+        Each query starts when the arm's queue holds `prefetch_steps` x step_dt_s of motion or less (0 = when it is
+        empty). Every chunk, the first included, is time-aligned to its observation: waypoint j is due (j + 1)
+        step_dt_s after it, and e seconds ran while the policy was thinking, so it is queued from waypoint
+        k = floor(e / step_dt_s) (k + 1 if waypoint k is due in less than step_dt_s / 2). It starts at the target being sent now with its current velocity (no kink) and
+        replaces what is still queued (the rest of the previous chunk, or the last entry targets)."""
         arm, e = self.arm, self.cfg["execution"]
         n_calls = int(n_calls or e["vla_calls"])
-        n, pre = int(e["n_action_steps"]), int(e.get("prefetch_steps", 0))
+        pre = int(e.get("prefetch_steps", 0))
+        pre_pts = int(round(pre * self.step_dt / self.control_dt))   # prefetch in queued points
         self.worker.expect[arm] = True
         stop, first = None, {}
         i = -1
         try:
             for i in range(n_calls):
-                # 1. let the queue run down to `pre` targets: the policy's latency is hidden behind them
-                self.worker.wait_until(lambda: self.queue.pending(arm) <= pre)
+                # 1. let the queue run down to `pre` steps of motion: the policy's latency is hidden behind them
+                self.worker.wait_until(lambda: self.queue.pending(arm) <= pre_pts)
                 c0, s0, pend0 = self.queue.popped[arm], self.worker.starved[arm], self.queue.pending(arm)
                 T_meas = self.io.tcp(arm)
                 track = pose_step(T_meas, self.worker.last.get(arm, T_meas))
@@ -388,19 +429,30 @@ class DeploySession:
                     first = {"entry_err_at_first_query_m": d[0], "entry_err_at_first_query_deg": float(np.degrees(d[1]))}
                 # 2. observation + policy call (the worker keeps popping meanwhile)
                 ch = self.vla_query()
-                k = self.queue.popped[arm] - c0                 # steps that ran while the policy was thinking
-                start = 0 if i == 0 else min(k, len(ch["T_rail_handtcp"]) - 1)
-                sl = slice(start, start + n)
-                grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][sl]]
                 self.worker.check()                             # a safety stop during the query ends the loop
-                # 3. first chunk: append behind what is left; later chunks: replace the rest of the previous one
-                if i == 0:
-                    self.queue.push(arm, ch["T_rail_handtcp"][sl], gripper=grip, source="vla")
-                else:
-                    self.queue.replace(arm, ch["T_rail_handtcp"][sl], gripper=grip, source="vla")
-                row = {"query": len(self.vla_steps), "latency_s": ch["latency_s"], "steps_during_query": k,
-                       "queued_from_waypoint": start, "pending_at_query": pend0,
-                       "starved_ticks": self.worker.starved[arm] - s0,
+                # 3. time-aligned to its observation: waypoint j is due (j + 1) step_dt after it, and `el` seconds
+                #    ran during the query, so the chunk starts at waypoint k = floor(el / step_dt). It takes over from
+                #    the target being sent now, with its current velocity, and replaces what is still queued: the rest
+                #    of the previous chunk, or for the first query the last entry targets (the policy predicted from
+                #    where it saw the arm, so appending behind the entry goal could send the arm back)
+                H = len(ch["T_rail_handtcp"])
+                c1 = self.queue.popped[arm]
+                el = (c1 - c0) * self.control_dt                  # node time that ran during the query
+                k = int(el // self.step_dt)
+                if (k + 1) * self.step_dt - el < 0.5 * self.step_dt:
+                    k += 1                                        # waypoint k is almost due: aim at the next one, so
+                                                                  # the first segment lasts >= step_dt / 2 (no jump)
+                k = min(k, H - 1)
+                T0 = self.worker.last.get(arm, T_meas)
+                poses, grip = self._chunk_fine(arm, ch, k, T0, self.worker.velocity(arm),
+                                               max((k + 1) * self.step_dt - el, 0.5 * self.step_dt))
+                m = self.queue.popped[arm] - c1                   # points popped while interpolating: skip them
+                dropped = self.queue.pending(arm)                 # entry / previous-chunk points superseded
+                self.queue.replace(arm, poses[m:], gripper=grip[m:], source="vla")
+                row = {"query": len(self.vla_steps), "latency_s": ch["latency_s"], "steps_during_query": el / self.step_dt,
+                       "queued_from_waypoint": k, "pending_at_query_s": pend0 * self.control_dt,
+                       "superseded_s": dropped * self.control_dt,
+                       "starved_s": (self.worker.starved[arm] - s0) * self.control_dt,
                        "track_err_m": track[0], "track_err_deg": float(np.degrees(track[1])),
                        "gripper_cmd": self.gripper_cmd[arm], "opening_m": ch["obs"]["opening_m"]}
                 self.vla_steps.append(row)
@@ -413,9 +465,9 @@ class DeploySession:
             self.queue.clear()
         finally:
             self.worker.expect[arm] = False
-        return {"arm": arm, "n_calls": n_calls, "prefetch_steps": pre, **first, "safety_stop": stop,
-                "gripper_errors": list(self.gripper_errors),
-                "starved_ticks_total": int(sum(r["starved_ticks"] for r in self.vla_steps)),
+        return {"arm": arm, "n_calls": n_calls, "prefetch_steps": pre, "control_dt_s": self.control_dt, **first,
+                "safety_stop": stop, "gripper_errors": list(self.gripper_errors),
+                "starved_s_total": float(sum(r["starved_s"] for r in self.vla_steps)),
                 "steps": self.vla_steps, "client_log": self.vla.log[-n_calls:]}
 
     def _save_chunk(self, ch: Dict, query: int) -> None:
@@ -470,16 +522,19 @@ class DeploySession:
         return self.chunk
 
     def vla_execute(self, chunk: Optional[Dict] = None) -> Dict:
-        """Debug: queue the first n_action_steps waypoints of a chunk as they are (no interpolation), each with its
-        binary gripper command, and wait until the worker has popped them (the arm then holds the last one)."""
+        """Debug: the first n_action_steps waypoints of a chunk, interpolated every control_dt_s (waypoints step_dt_s
+        apart), each with its binary gripper command; wait until the worker has popped them (the arm then holds the
+        last one)."""
         ch = chunk or self.chunk
         e = self.cfg["execution"]
         n = min(int(e["n_action_steps"]), len(ch["T_rail_handtcp"]))
-        grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][:n]]
         self.queue.clear(self.arm)
-        self.queue.push(self.arm, ch["T_rail_handtcp"][:n], gripper=grip, source="vla")
         t0 = self.io.now()
         try:
+            # from the target being held, at rest; waypoint 0 one step_dt_s from now; interpolated every control_dt_s
+            T0 = self.worker.last.get(self.arm, self.io.tcp(self.arm))
+            poses, grip = self._chunk_fine(self.arm, ch, 0, T0, np.zeros(3), self.step_dt)
+            self.queue.push(self.arm, poses, gripper=grip, source="vla")
             self.wait_queue(self.arm)
             err = None
         except SafetyError as ex:                      # the arm already holds its measured pose
