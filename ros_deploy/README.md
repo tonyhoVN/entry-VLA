@@ -376,7 +376,10 @@ These limit what the Isaac runs can show about the method; none is in this folde
 - **Grasp slip.** In both episodes the policy grasped the mug by its rim and lost it during the lift. Whether this
   comes from the policy, the soft-finger contact or the mug's mass and friction in Isaac is not known. URDF joint
   friction does not affect it; the contact side does: the finger-pad and mug materials, the mug's mass, and
-  `OBJECT_STATIC_FRICTION` / `OBJECT_DYNAMIC_FRICTION` in `cup_cardbox_isaac_sim/scripts/run_simulation.py`.
+  the grip force. Since 2026-11-06 (cup_cardbox_isaac_sim 3a289a5) the cup/mug and box use friction 1.0 / 0.8 and
+  the fingers 1.5 / 1.2 (was 0.5 everywhere), set in `cup_cardbox_isaac_sim/env/config.py` and applied when the
+  simulation starts; not yet tested live. The grip force is still weak on a thin rim (finger position drive,
+  1000 N/m towards 0 m: about 3 N per finger at 3 mm); see that repo's README, "Contact friction".
 - **Gripper open width.** The SRDF `open` state is 0.035 m per finger, a 0.07 m opening. The policy was trained with
   0.08 m as open. The current checkpoint uses a continuous gripper state, so open reads as 0.125 instead of 0.
   A binary checkpoint would read it as closed. Setting the SRDF `open` state to 0.04 m per finger would match.
