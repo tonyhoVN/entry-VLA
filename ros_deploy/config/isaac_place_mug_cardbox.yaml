@@ -94,8 +94,11 @@ entry:
   model:                             # scripts/entry_model/predict_robotwin_entry.py (paths relative to the repo root)
     python: /home/hierlab/miniconda3/envs/entrytrain/bin/python
     script: scripts/entry_model/predict_robotwin_entry.py
-    config: configs/entry_model/robotwin_place_mug_cardbox.yaml
-    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt
+    # 2026-11-07: Method 2 on the d1104 demos, arm not named in the text ("noarm"): F2G-Pose object frame (T_WO from
+    # the head view; candidates mapped back to W), text + PointNet++ on the object-frame cloud, no crops / centroid.
+    # Previous: configs/entry_model/robotwin_place_mug_cardbox.yaml + runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt
+    config: configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml
+    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt
     device: cuda:0                   # inside the child, after CUDA_VISIBLE_DEVICES
     cuda_visible_devices: "1"        # server default GPU
     samples: 32
@@ -106,9 +109,12 @@ vla:                                 # scripts/smolvla/smolvla_policy_server.py 
   host: localhost                    # e.g. an ssh tunnel: ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84
   port: 6030
   authkey: entry-vla-smolvla
-  checkpoint_name: place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000
+  # 2026-11-07: d1104 demos, prompt without the arm name (arm_prompt false, read from the server), binary gripper state
+  # + direction action, 5000 steps (last checkpoint). Previous: place_mug_cardbox_wristhead_h16_s1000_seed0/
+  # checkpoint_001000 (continuous gripper state, arm prompt)
+  checkpoint_name: place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000
   frame: entry                       # entry | world; checked against the server's checkpoint metadata
-  gripper_state: continuous          # this checkpoint predates 2026-11-04 (continuous state); checked against the server
+  gripper_state: binary              # 1 = opening < max_opening_m - closed_margin_m; checked against the server
   gripper_threshold: 0.5             # predicted gripper > this = close
   closed_margin_m: 0.0005
   max_opening_m: 0.08                # both fingers, as in training

@@ -104,8 +104,13 @@ Jupyter's `anyio` pytest plugin breaks the system pytest 6, so run the tests wit
 - Passwordless ssh: `ssh hierlab@10.154.19.84 true` must succeed without a prompt.
 - Conda envs `entrytrain` (entry model) and `smolvla` (policy server), and the repo at `~/ws_tony/entry-VLA`.
 - Checkpoints (paths in `config/isaac_place_mug_cardbox.yaml`):
-  - entry model `runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt`;
-  - SmolVLA `runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000`.
+  - entry model `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt` (since 2026-11-07; config
+    `configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml`). It predicts in the F2G-Pose object frame, so
+    each prediction also runs F2G-Pose on the head view (weights in `ext/F2G-Pose/weights/`, RADIO in `ext/RADIO`);
+  - SmolVLA `runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000` (since
+    2026-11-07): binary gripper state, direction gripper action, prompt without the arm name.
+  - Previous pair (until 2026-11-06): `runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt/best.pt` and
+    `runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000` (continuous gripper state).
 
 ## Step 2: Create the Isaac scene (once, and after every robot URDF edit)
 
@@ -132,7 +137,7 @@ Four terminals, started in this order:
 |---|---|---|
 | A | Isaac Sim (Isaac shell) | `source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh scripts/run_simulation.py --task mug --seed 0` (add `--headless` without a display) |
 | B | ros2_control + MoveIt | `source /opt/ros/humble/setup.bash; source ~/Projects/dual_arm_ws/install/local_setup.bash; ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py` |
-| C | SmolVLA server (only for the VLA phase) | on the server, in tmux `train_VLA_tony`: `cd ~/ws_tony/entry-VLA; ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/smolvla_policy_server.py --checkpoint runs/smolvla/place_mug_cardbox_wristhead_h16_s1000_seed0/checkpoint_001000 --device cuda:1 --port 6030`; on this machine: `ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84` |
+| C | SmolVLA server (only for the VLA phase) | on the server, in tmux `train_VLA_tony`: `cd ~/ws_tony/entry-VLA; ~/miniconda3/envs/smolvla/bin/python scripts/smolvla/smolvla_policy_server.py --checkpoint runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000 --device cuda:1 --port 6030`; on this machine: `ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84` |
 | D | checks and notebook | `cd ~/Projects/entryVLA; source ros_deploy/env/ros_env.sh` |
 
 Before going on, check in terminal D that all controllers are loaded:

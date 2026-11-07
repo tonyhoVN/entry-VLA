@@ -485,3 +485,32 @@ def test_upright_bbox_recovers_yaw_and_size_of_a_box_cloud():
     assert abs(np.cos(np.arctan2(T[1, 0], T[0, 0]) - yaw)) > 0.999  # yaw up to the box's 180 deg symmetry
     assert np.allclose(T[:3, 2], [0, 0, 1])                        # stays upright
     assert np.sum(np.isnan(bbox_lines(T, s)[:, 0])) == 12          # 12 edges
+
+
+@pytest.mark.parametrize("arm_prompt,expected", [(False, "pick up the mug"), (True, "right arm: pick up the mug"),
+                                                 (None, "right arm: pick up the mug")])
+def test_vla_client_task_follows_server_arm_prompt(monkeypatch, arm_prompt, expected):
+    """The prompt sent to the policy matches the served checkpoint: bare instruction for arm_prompt=false
+    (2026-11-07 checkpoints), "<arm> arm: ..." otherwise (None = a server older than arm_prompt)."""
+    import rosdeploy.vla as vla
+    from rosdeploy.session import load_config
+    cfg = load_config(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"))
+    sent = {}
+    info = {"checkpoint": "/x/" + cfg["vla"]["checkpoint_name"], "frame": "entry", "gripper_state": "binary",
+            "closed_margin_m": 0.0005}
+    if arm_prompt is not None:
+        info["arm_prompt"] = arm_prompt
+
+    def call(req, timeout):                                   # fake policy server
+        if req["cmd"] == "info":
+            return info
+        sent.update(req)
+        return {"actions": np.tile([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.0], (16, 1))}
+
+    monkeypatch.setattr(vla, "connect", lambda *a, **k: call)
+    c = vla.SmolVLAClient(cfg)
+    img = np.zeros((4, 4, 3), np.uint8)
+    out = c.act("right", "pick up the mug", img, img, np.eye(4), np.eye(4), 0.08, FrameMap(np.eye(4)))
+    assert sent["task"] == expected
+    assert sent["state"][9] == 0.0                            # binary state: fully open -> 0
+    assert out["T_rail_handtcp"].shape == (16, 4, 4)
