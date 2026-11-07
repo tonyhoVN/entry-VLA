@@ -95,14 +95,21 @@ plt.legend(markerscale=10); plt.title("frame 0, top view, RoboTwin world"); plt.
     md("""## Stage 3: entry prediction (skill S1: pick up the mug)
 The entry-pose diffusion model runs on the live frame 0 (`entry.mode`: ssh to the GPU server, local, or file for
 debugging). With `arm: auto`, the arm is picked from the side of the object centroid (RoboTwin world x > 0 means the
-right arm). Candidates are ranked by medoid score."""),
+right arm). Candidates are ranked by medoid score.
+
+The figure shows the object cloud and every candidate as a gripper outline (hand_tcp frame: fingers 8 cm apart,
+tips at the TCP, approach along the stem), rank 0 in red, in the RoboTwin world: 3D, top and side view. The cloud is
+the model's own input (merged SAM 2.1 masks) when the predictor saves it (`object_points_world`); otherwise an
+approximation from the frame-0 depth inside the detector boxes, minus the table (the title says which)."""),
     code("""ent = s.predict_entry(skill_idx=0)
 print({k: ent[k] for k in ("skill", "arm", "source", "centroid_world", "n_object_points", "wall_s")})
 for c in ent["candidates"]:
-    print(c["rank"], "hand_tcp rail", np.round(c["hand_tcp_rail_xyz"], 3), "| RoboTwin TCP W", np.round(c["rt_tcp_W_xyz"], 3))"""),
+    print(c["rank"], "hand_tcp rail", np.round(c["hand_tcp_rail_xyz"], 3), "| RoboTwin TCP W", np.round(c["rt_tcp_W_xyz"], 3))
+s.plot_entry(); plt.show()"""),
     md("## Stage 4: free motion with MoveIt\nThis cell plans the candidates in rank order and keeps the first plan that succeeds. Rejected candidates stay in the record. Planning uses the MoveIt Python API (`moveit.backend: moveit_py`): IK seeded with the current joints gives the nearest arm configuration, which becomes a joint goal for OMPL. MoveIt only plans; it never executes arm motions."),
     code("""pl = s.plan_entry(); print(json.dumps(pl, indent=1))
 if s.plan is not None:
+    s.plot_entry(chosen_rank=s.plan_cand["rank"]); plt.show()     # the candidate that planned, in red
     jt = s.plan["trajectory"].joint_trajectory
     t = [p.time_from_start.sec + 1e-9 * p.time_from_start.nanosec for p in jt.points]
     plt.plot(t, [p.positions for p in jt.points]); plt.legend(jt.joint_names, fontsize=7); plt.xlabel("s"); plt.ylabel("rad")
@@ -158,8 +165,12 @@ plt.show()"""),
 The RoboTwin deployment predicts every skill's entry from the same frame 0, so stage 2 is not repeated. Run stages
 3 to 6 again with `skill_idx=1`. `arm: same` keeps the arm of S1."""),
     code("""ent2 = s.predict_entry(skill_idx=1)
-print({k: ent2[k] for k in ("skill", "arm", "centroid_world", "wall_s")})"""),
-    code("""s.plan_entry(); s.prepare_entry()"""),
+print({k: ent2[k] for k in ("skill", "arm", "centroid_world", "wall_s")})
+s.plot_entry(); plt.show()"""),
+    code("""s.plan_entry()
+if s.plan is not None:
+    s.plot_entry(chosen_rank=s.plan_cand["rank"]); plt.show()
+s.prepare_entry()"""),
     code("""res2 = s.run_skill(progress=lambda i, r: print(i, r["track_err_m"], r["starved_s"], r["gripper_cmd"]))
 print({k: res2.get(k) for k in ("entry_err_at_first_query_m", "starved_s_total", "safety_stop")})"""),
     code("""s.end_vla(); s.lift()"""),

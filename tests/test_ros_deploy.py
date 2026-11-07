@@ -442,3 +442,26 @@ def test_smolvla_connect_times_out_when_the_server_is_busy():
         with pytest.raises(TimeoutError, match="one client at a time"):
             connect(lst.address[1], "k", "localhost", connect_timeout_s=0.5)
         assert _time.monotonic() - t0 < 2.0
+
+
+def test_entry_plot_uses_the_saved_cloud_or_the_approximation(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    from rosdeploy.entry import approx_object_points
+    from rosdeploy.viz import gripper_lines, plot_entry
+    # a synthetic frame 0: head camera looking down at a table (z = 0.74) with a 6 cm cube on it
+    H, W = 60, 80
+    K = np.array([[60.0, 0, W / 2], [0, 60.0, H / 2], [0, 0, 1]])
+    T_WC = np.eye(4); T_WC[:3, :3] = np.diag([1.0, -1.0, -1.0]); T_WC[:3, 3] = [0, 0, 1.24]   # 0.5 m above table
+    d = np.full((H, W), 0.5); d[25:35, 35:45] = 0.44                                            # cube top 6 cm up
+    arr = {"depth/head": d, "valid/head": np.ones((H, W), bool), "K/head": K, "T_WC/head": T_WC}
+    pred = {"centroid_world": [0.0, 0.0, 0.77], "detections": {"head": {"bbox_xyxy": [30, 20, 50, 40]}},
+            "candidates": [{"rank": 0, "position_world": [0, 0, 0.9], "quat_xyzw": [1, 0, 0, 0], "medoid_score": 1}]}
+    P = approx_object_points(arr, pred)
+    assert len(P) > 0 and np.all(P[:, 2] > 0.76)                     # the table is gone, the cube top stays
+    # the gripper outline: fingertips 8 cm apart at the TCP
+    L = gripper_lines(np.eye(4))
+    assert np.allclose(L[0], [0, 0.04, 0]) and np.allclose(L[3], [0, -0.04, 0])
+    cands = [{"rank": 0, "T_rail_handtcp": np.eye(4)}]
+    fig = plot_entry(P, cands, FM.T_W_rail, title="t")
+    assert len(fig.axes) == 3

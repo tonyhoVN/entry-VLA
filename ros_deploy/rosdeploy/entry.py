@@ -71,6 +71,38 @@ def back_project(arrays: Dict[str, np.ndarray], cam: str, stride: int = 4) -> np
     return P[:, :3]
 
 
+def points_in_bbox(arrays: Dict[str, np.ndarray], cam: str, bbox_xyxy, stride: int = 2) -> np.ndarray:
+    """World (RoboTwin) points of one camera's valid depth inside a pixel box (x0, y0, x1, y1)."""
+    d, v, K, T = (arrays[f"{k}/{cam}"] for k in ("depth", "valid", "K", "T_WC"))
+    x0, y0, x1, y1 = (int(round(c)) for c in bbox_xyxy)
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, d.shape[1]), min(y1, d.shape[0])
+    vv, uu = np.mgrid[y0:y1:stride, x0:x1:stride]
+    m = v[vv, uu]
+    z = d[vv, uu][m]
+    x = (uu[m] - K[0, 2]) / K[0, 0] * z
+    y = (vv[m] - K[1, 2]) / K[1, 1] * z
+    return (np.stack([x, y, z, np.ones_like(z)], 1) @ T.T)[:, :3]
+
+
+def approx_object_points(arrays: Dict[str, np.ndarray], pred: Dict, radius_m: float = 0.25) -> np.ndarray:
+    """Approximate object cloud when the prediction does not carry its own: depth inside the detector boxes of the
+    cameras the predictor accepted, minus the table (points within 1 cm above the dominant height of the head
+    camera's view) and anything farther than ``radius_m`` from the predicted centroid. Not the model's SAM mask."""
+    dets = pred.get("detections", {})
+    cams = [c for c, d in dets.items() if isinstance(d, dict) and "bbox_xyxy" in d and not d.get("rejected")
+            and f"depth/{c}" in arrays]
+    if not cams:
+        return np.zeros((0, 3))
+    P = np.concatenate([points_in_bbox(arrays, c, dets[c]["bbox_xyxy"]) for c in cams])
+    # table height = the most common height in the head view (1 cm bins); keep what stands above it
+    Z = back_project(arrays, "head", stride=6)[:, 2] if "depth/head" in arrays else P[:, 2]
+    hist, edges = np.histogram(Z, bins=np.arange(Z.min(), Z.max() + 0.01, 0.01))
+    z_table = edges[int(np.argmax(hist))] + 0.005
+    c = np.asarray(pred.get("centroid_world", P.mean(0)), float)
+    keep = (P[:, 2] > z_table + 0.01) & (np.linalg.norm(P - c, axis=1) < radius_m)
+    return P[keep]
+
+
 # ------------------------------------------------------------------ predictor
 class EntryPredictor:
     def __init__(self, cfg: Dict, out_dir: str):

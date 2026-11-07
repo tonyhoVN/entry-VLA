@@ -154,6 +154,10 @@ def main():
            "model_text": str(s["instruction"]), "ckpt": os.path.abspath(a.ckpt), "frame": 0,
            "centroid_world": s["centroid"].astype(float).tolist(), "detections": json.loads(str(s["detections"])),
            "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
+           # the merged object cloud the model saw (RoboTwin world, up to 2048 evenly spaced points), for plots
+           "object_points_world": (s["obj_points"][np.linspace(0, len(s["obj_points"]) - 1,
+                                                               min(2048, len(s["obj_points"]))).astype(int), :3]
+                                   + s["centroid"]).round(4).tolist(),
            "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
            "candidates": ranked_candidates(P, R, s["centroid"], a.top, T_WO=T_WO), "quaternion_order": "xyzw",
            "pose_frame": (pose_frame or {}).get("kind", "centroid"),

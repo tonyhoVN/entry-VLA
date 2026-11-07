@@ -303,6 +303,7 @@ class DeploySession:
                     self.frame0_path, side, sk, f"{sk['id']}_{side}")
             pred_arm = side
         self.arm = pred_arm
+        self.pred = pred                                   # kept for plot_entry
         self.cands = candidates(pred, self.fm, int(self.cfg["entry"]["max_candidates"]))
         rows = [{"rank": c["rank"], "rt_tcp_W_xyz": c["T_W_rttcp"][:3, 3], "hand_tcp_rail_xyz": c["T_rail_handtcp"][:3, 3],
                  "medoid_score": c["medoid_score"]} for c in self.cands]
@@ -310,6 +311,24 @@ class DeploySession:
                                                  "centroid_world": pred.get("centroid_world"),
                                                  "n_object_points": pred.get("n_object_points"),
                                                  "wall_s": pred.get("wall_s"), "candidates": rows})
+
+    def entry_points(self):
+        """(object points in the RoboTwin world, source): the cloud the entry model saw when the prediction carries
+        it (object_points_world), otherwise an approximation from the frame-0 depth inside the detector boxes."""
+        from .entry import approx_object_points
+        if self.pred.get("object_points_world"):
+            return np.asarray(self.pred["object_points_world"], float), "model input (merged SAM 2.1 masks)"
+        return approx_object_points(self.frame0_arrays, self.pred), \
+            "approximation: frame-0 depth in the detector boxes minus the table (the prediction has no cloud)"
+
+    def plot_entry(self, chosen_rank: Optional[int] = None):
+        """Figure of the object cloud and the ranked entry candidates (rank 0 or ``chosen_rank`` in red)."""
+        from .viz import plot_entry
+        pts, src = self.entry_points()
+        sk = self.skill
+        return plot_entry(pts, self.cands, self.fm.T_W_rail, chosen_rank=chosen_rank,
+                          title=f"{sk['id']} {sk['skill']} ({sk['entry_object']}), {self.arm} arm: "
+                                f"{len(self.cands)} candidates; points: {src}")
 
     # ------------------------------------------------------------ stage 4: free motion (MoveIt)
     def plan_entry(self) -> Dict:

@@ -220,8 +220,8 @@ Run the cells in order. Each stage is one cell and shows its output:
 | 0 | `s.connect()` | Cartesian controllers activated for both arms, URDF source, SRDF states, MoveIt backend |
 | 1 | `s.observe()`, `s.benchmark_tcp()` | camera images and depth, TCPs, gripper openings, TCP source timing |
 | 2 | `s.frame0()` | frame-0 RGB-D in the entry model's format, top view of the back-projected points |
-| 3 | `s.predict_entry(0)` | ranked entry candidates for S1 and the chosen arm |
-| 4 | `s.plan_entry()` | the planned (coarse) joint trajectory, rejected candidates |
+| 3 | `s.predict_entry(0)`, `s.plot_entry()` | ranked entry candidates for S1 and the chosen arm; figure of the object cloud with every candidate as a gripper outline (3D, top, side; RoboTwin world). The cloud is the model's input when the predictor saved it (`object_points_world`, from the server script after this change), otherwise an approximation from the frame-0 depth in the detector boxes |
+| 4 | `s.plan_entry()` | the planned (coarse) joint trajectory, rejected candidates; the entry figure with the planned candidate in red |
 | 4b | `s.prepare_entry()` | MoveIt knots vs the cubic resampling, the entry targets, largest step, plan end vs goal; entry frame; policy reset; gripper-width warning (no motion) |
 | 5 | `s.run_skill()` | entry motion and 20 policy queries without a stop: per query latency, steps during the query, the waypoint it started from, tracking error, starved time (the arm waited); entry error at the first query; a safety stop ends it and is recorded |
 | 6 | `s.end_vla()`, `s.lift()` | hold the measured pose (no switch); lift: MoveIt plan through the queue |
