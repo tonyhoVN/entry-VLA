@@ -1476,3 +1476,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `runs/entry_diffusion/d1104_noarm_compare/` (seeds 1-2, `compare.json`). Not deployed.
 - **Tests.** 39 passed (`tests/test_robotwin_entry.py`, `tests/test_deploy_stage5.py`), including template round
   trip, checkpoint precedence and re-templating on synthetic caches. Predict dry-run checked for both templates.
+
+## Stage 5 round 8 (2026-11-07, user-requested): no arm name in either model's instruction, 29 trials
+- **Setup:** as round 6 (lift 0.30 m, predicted entry, same three sets), Method 2 only (user). Entry
+  `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt` (seed 0, best val pos + 0.1 rot);
+  SmolVLA `place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000`. Checked in trial
+  outputs: entry `model_text` = bare instruction, client `arm_prompt: false`. Launcher
+  `runs/deploy/mug_cardbox/round8_noarm/logs/r8_launch.sh` (3 chains, ports 6110-6112, GPU 0).
+- **Results (vs round 6 Method 2 / Method 1):** ID 0/9 (0/9, 6/9); OOD upright 2/10 (3/10, 9/10); OOD tilt 5/10
+  (6/10, 8/10); all 7/29 [0.12, 0.42] (9/29, 23/29). Failures: task predicate false 19, termination 3.
+- **Diagnosis (oracle, diagnostics only):** pick entries closer to the mug (horizontal median 2.6 cm vs 4.2-4.6 in
+  round 6), pick failures 3 vs 12; most failures now finish all skills with the mug not in the box (place side).
+  Tilt: entry follows the mug lean (37.6 deg), 9.9 cm horizontal. Entry text and SmolVLA (prompt + 5000 steps)
+  changed together, so effects are not separable.
+- **Outputs:** `runs/deploy/mug_cardbox/round8_noarm/` on the server; servers stopped.
