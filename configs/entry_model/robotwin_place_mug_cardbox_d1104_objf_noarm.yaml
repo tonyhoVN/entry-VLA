@@ -1,0 +1,37 @@
+# Method 2 (F2G object frame, text + PointNet++ on the object-frame cloud, no crops, no centroid) on the d1104 demos,
+# with the arm NOT named in the model text: "{instruction}" instead of "{arm} arm: {instruction}". The cache is the
+# d1104 Method 2 cache re-templated (retemplate_entry_cache.py): same detections, clouds, F2G poses, object frame,
+# targets and split; only the text and its feature change. Training settings = robotwin_place_mug_cardbox_d1104_objf.yaml.
+# Runner (seeds 0-2): scripts/entry_model/run_d1104_noarm.sh
+
+retemplate:      # scripts/entry_model/retemplate_entry_cache.py
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104_objf
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_objf_noarm
+  text_template: "{instruction}"
+  device: cuda:1
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104_objf_noarm
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm
+  point_encoder: pointnet
+  no_vision: true
+  no_centroid: true
+  device: cuda:1
+  precision: bf16
+  steps: 6000
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (runs F2G-Pose for T_WO; cache index pose_frame)
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0

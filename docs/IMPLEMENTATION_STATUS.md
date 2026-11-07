@@ -1435,3 +1435,37 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   frame 0 and the saved predictions; the saved cloud and F2G pose are rebuilt exactly. F2G puts the mug's up axis 27° from
   vertical (the mug leans 45°) and its size at 0.157 × 0.041 × 0.149 m. Output:
   `runs/figures/f2g_object_frame/tilt45_rim2robot_s103_t0_S1_left.png`.
+
+## SmolVLA without the arm name in the prompt, 5000 steps (2026-11-07, user-requested)
+- **Change:** the task text is the bare instruction ("pick up the medium beige mug"), not "right arm: ...". The
+  checkpoint contract stores `arm_prompt` (`entry_vla_contract.json`, `train_config.json`); checkpoints without it
+  are legacy = prefixed. `smolvla_io.format_task / normalize_task / resolve_checkpoint_arm_prompt`; the trainer accepts
+  `--no-arm-prompt` exports (refused before) and requires val in the same format; the policy server reports
+  `arm_prompt` in `info` and strips a stale "<arm> arm: " prefix for `arm_prompt=false` checkpoints (so
+  `ros_deploy/rosdeploy/vla.py`, which still sends the prefix, gets the trained format); the RoboTwin client formats
+  from the server's `arm_prompt`.
+- **Run:** `configs/train/smolvla_place_mug_cardbox_d1104_noarm_s5000.yaml` = d1104_bingrip (entry frame, binary /
+  direction gripper, same split and hyperparameters) with 5000 steps, save every 1000. Data
+  `data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_{train,val,test}` (28 / 6 / 6 segments, 1244 /
+  251 / 245 frames, as the prefixed export). Server tmux `smolvla_noarm`, log `logs/smolvla/d1104_noarm_s5000_pipeline.log`,
+  run `runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0`.
+- **Tests:** local 27 passed / 7 skipped (pandas fixtures), server smolvla env `tests/test_smolvla_skill.py` 14 passed.
+- **Entry model (same request):** Method 2 retrain without the arm in the text is assigned to the Entry Pose
+  estimation session.
+
+## Entry Method 2 without the arm in the text (2026-11-07, orchestrator-requested)
+- **Change.** The model text template is now read from the checkpoint (`text_template`, falling back to the cache
+  index for older checkpoints) by `predict_robotwin_entry.py`; the deploy selector adds no prefix and records the
+  template. `retemplate_entry_cache.py` copies a cache with a new template and re-embeds only the text, so the run
+  differs from d1104 Method 2 in the text alone ("pick up the medium beige mug" vs "left arm: pick up ...").
+  Configs `robotwin_place_mug_cardbox_d1104{,_objf}_noarm.yaml`, runner `run_d1104_noarm.sh`, per-arm comparison
+  `compare_entry_reports.py`. Caches `..._d1104_noarm` (built, not trained) and `..._d1104_objf_noarm`.
+- **Result (3 seeds, medoid, position m / rotation rad).** Val: arm text 0.078/0.79, no arm 0.075/0.51. Test: arm
+  text 0.056/0.82, no arm 0.052/0.97. Per arm, the left rotation error falls on val (0.80 -> 0.37, 2 episodes) but
+  rises on test (0.90 -> 1.33, 1 episode); right is unchanged (val 0.78 -> 0.81, test 0.79 -> 0.80). Baselines in
+  the same object frame (they know the arm through their group): nearest demo val 0.069/0.88, test 0.070/0.80;
+  mean entry val 0.069/1.12, test 0.060/0.69. With 1-2 left episodes per split the per-arm effect is not resolved.
+- **Outputs.** `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/` (seed 0, deployable),
+  `runs/entry_diffusion/d1104_noarm_compare/` (seeds 1-2, `compare.json`). Not deployed.
+- **Tests.** 39 passed (`tests/test_robotwin_entry.py`, `tests/test_deploy_stage5.py`), including template round
+  trip, checkpoint precedence and re-templating on synthetic caches. Predict dry-run checked for both templates.

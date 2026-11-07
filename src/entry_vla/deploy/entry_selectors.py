@@ -5,7 +5,8 @@ the labelled ground-truth one).
 owned by the entry-model work; consumed here only through its command line and JSON output). Inputs, all from the
 live frame-0 RGB-D of this trial (RoboTwinDeployBackend.live_rgbd_at_reset, written as frame0_rgbd.npz): Qwen3-VL box
 + SAM mask of the entry object per camera, merged cloud of head + both wrists (not filtered), head + skill-wrist
-crops, and the text "<arm> arm: <instruction>". Output: ranked world-frame candidates (quaternion order xyzw), medoid
+crops, and the skill instruction; the predictor turns it into the model text with the checkpoint's own
+text_template (e.g. "<arm> arm: <instruction>" or the bare instruction), so no prefix is added here. Output: ranked world-frame candidates (quaternion order xyzw), medoid
 first. All ranked candidates go to the runtime, which plans them in order with the same motion planner and takes the
 first that plans (runtime.SkillRun.begin); rejected candidates and an all-rejected skill stay in the record and in the
 trial denominator.
@@ -155,7 +156,7 @@ class PredictedEntryPredictor(EntryPredictor):
             p = self.perception.query(node, a)
             cands[a] = [candidate_T(c) for c in p["candidates"][:self.max_candidates]]
             T[a] = cands[a][0]
-            info[a] = {"object": p.get("object"), "model_text": p.get("model_text"), "centroid_world": p.get("centroid_world"),
+            info[a] = {"object": p.get("object"), "model_text": p.get("model_text"), "text_template": p.get("text_template"), "centroid_world": p.get("centroid_world"),
                        "n_object_points": p.get("n_object_points"), "sample_spread_m": p.get("sample_spread_m"),
                        "n_candidates": len(cands[a]), "predictor_elapsed_s": p.get("elapsed_s"),
                        "predictor_wall_s": p.get("wall_s"), "predictor_server_s": p.get("server_s"),

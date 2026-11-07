@@ -484,3 +484,58 @@ def test_refine_yaw_with_cloud_fixes_a_swapped_box():
     # near-round F2G footprint (mug): unchanged
     Tm, sm, infom = refine_yaw_with_cloud(T, np.array([0.08, 0.10, 0.09]), P)
     assert not infom["applied"] and np.allclose(Tm, T) and np.allclose(sm, [0.08, 0.10, 0.09])
+
+
+def test_text_template_round_trip_and_checkpoint_precedence():
+    row = {"arm": "left", "vla_instruction": "pick up the medium beige mug", "skill": "pick_up", "object": "mug"}
+    fields = {k: row[k] for k in ("arm", "skill", "object")}
+    for tpl, want in (("{arm} arm: {instruction}", "left arm: pick up the medium beige mug"),
+                      ("{instruction}", "pick up the medium beige mug")):
+        text = rte.model_text(row, tpl)
+        assert text == want
+        assert rte.recover_instruction(text, tpl, fields) == row["vla_instruction"]
+    with pytest.raises(ValueError):                       # text from another arm does not match the template
+        rte.recover_instruction("right arm: pick up the mug", "{arm} arm: {instruction}", fields)
+    # the checkpoint's template wins; old checkpoints fall back to the cache index; neither -> error, no default
+    assert rte.text_template_of({"text_template": "{instruction}"}, {"text_template": "{arm} arm: {instruction}"}) == "{instruction}"
+    assert rte.text_template_of({}, {"text_template": "{arm} arm: {instruction}"}) == "{arm} arm: {instruction}"
+    with pytest.raises(ValueError):
+        rte.text_template_of({}, {})
+
+
+def test_retemplate_cache_changes_only_the_text(tmp_path, monkeypatch):
+    sys.path.insert(0, os.path.join(REPO, "scripts", "entry_model"))
+    import retemplate_entry_cache as rt
+    src, out = str(tmp_path / "src"), str(tmp_path / "out")
+    os.makedirs(os.path.join(src, "t"))
+    pts = np.random.default_rng(0).normal(size=(10, 6)).astype(np.float32)
+    eps = []
+    for i, arm in enumerate(("left", "right")):
+        f = f"t/s{i}.npz"
+        np.savez(os.path.join(src, f), instruction=np.array(f"{arm} arm: pick up the mug"), arm=np.array(arm),
+                 skill=np.array("pick_up"), object=np.array("mug"), obj_points=pts,
+                 text_feat=np.zeros(4, np.float16), crop_feat=np.ones((1, 4), np.float16))
+        eps.append({"file": f})
+    json.dump({"text_template": "{arm} arm: {instruction}", "vlm": {"model_id": "fake"}, "episodes": eps},
+              open(os.path.join(src, "index.json"), "w"))
+
+    class FakeVLM:                                         # stands in for the frozen Qwen3-VL (no weights)
+        @staticmethod
+        def load(model_id, device):
+            return FakeVLM()
+
+        def text(self, s):
+            return np.full(4, len(s), np.float32)
+
+    monkeypatch.setitem(sys.modules, "entry_vla.models.vlm_features", types.SimpleNamespace(VLMFeatures=FakeVLM))
+    monkeypatch.setattr(sys, "argv", ["x", "--source", src, "--out", out, "--text-template", "{instruction}"])
+    rt.main()
+    index = json.load(open(os.path.join(out, "index.json")))
+    assert index["text_template"] == "{instruction}"
+    assert index["retemplate"]["old_text_template"] == "{arm} arm: {instruction}"
+    for e in eps:
+        z, z0 = np.load(os.path.join(out, e["file"])), np.load(os.path.join(src, e["file"]))
+        assert str(z["instruction"]) == "pick up the mug" and str(z["vla_instruction"]) == "pick up the mug"
+        assert np.allclose(z["text_feat"], len("pick up the mug"))         # re-embedded from the new text
+        assert np.array_equal(z["obj_points"], z0["obj_points"]) and np.array_equal(z["crop_feat"], z0["crop_feat"])
+        assert str(z0["instruction"]).endswith("arm: pick up the mug")    # source untouched

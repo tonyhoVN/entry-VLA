@@ -19,7 +19,10 @@ place-kind skills: the place entry is relative to the container) is boxed by the
 each camera. The masked depth of all cloud cameras is back-projected and merged in the world frame; views are NOT
 filtered against each other (no multi-view consistency, no clustering), only a voxel grid evens the density.
 Canonical frame: p_C = p_W - centroid, R_C = R_W. Crops: padded detection boxes of the crop cameras.
-Text: ``text_template`` filled with the arm and the skill's VLA instruction, e.g. "right arm: pick up the blue mug".
+Text: ``text_template`` filled with the skill's fields, e.g. "{arm} arm: {instruction}" -> "right arm: pick up the
+blue mug" (caches before 2026-11-07), or "{instruction}" -> "pick up the blue mug" (arm not named). The template is
+stored in the cache index and in the checkpoint; prediction reads it from there (``text_template_of``), never a
+hardcoded prefix.
 
 Cameras of the fr3-duo-soft scene: ``head`` (ego, static D435), ``left_wrist`` / ``right_wrist`` (D405, moving).
 There is NO exo camera in this scene: asking for one raises an error instead of substituting another view.
@@ -256,6 +259,30 @@ def model_text(row: Dict[str, Any], template: str) -> str:
     return template.format(arm=row["arm"], instruction=row["vla_instruction"], skill=row["skill"], object=row["object"])
 
 
+def text_template_of(ckpt: Dict[str, Any], index: Dict[str, Any]) -> str:
+    """Text template a checkpoint was trained with: stored in the checkpoint (since 2026-11-07), else in its cache
+    index (older checkpoints: "{arm} arm: {instruction}"). Missing in both raises: no default is substituted."""
+    t = ckpt.get("text_template") or index.get("text_template")
+    if not t:
+        raise ValueError("checkpoint and cache index carry no text_template")
+    return t
+
+
+def recover_instruction(text: str, template: str, fields: Dict[str, Any]) -> str:
+    """Inverse of model_text: the bare VLA instruction from a filled text, given the template and the sample's other
+    fields (arm, skill, object). Used to re-template caches built before vla_instruction was stored."""
+    import re
+    if "{instruction}" not in template:
+        raise ValueError(f"template {template!r} has no {{instruction}}")
+    head, tail = template.split("{instruction}", 1)
+    # fill the non-instruction fields, then match the instruction as the remainder
+    pat = re.escape(head.format(**fields)) + "(.*)" + re.escape(tail.format(**fields))
+    m = re.fullmatch(pat, text, flags=re.S)
+    if m is None:
+        raise ValueError(f"{text!r} does not match template {template!r} with {fields}")
+    return m.group(1)
+
+
 def skill_sample(row: Dict[str, Any], views: Dict[str, View], grounder, segmenter, cloud_cams: Sequence[str],
                  crop_cams: Sequence[str], text_template: str = "{arm} arm: {instruction}",
                  grounding_template: str = "move the gripper to the {object}", **kw) -> Optional[Dict[str, np.ndarray]]:
@@ -267,7 +294,7 @@ def skill_sample(row: Dict[str, Any], views: Dict[str, View], grounder, segmente
     if s is None:
         return None
     T = np.asarray(row["T_WE"], np.float64)
-    s.update(instruction=np.array(model_text(row, text_template)),
+    s.update(instruction=np.array(model_text(row, text_template)), vla_instruction=np.array(row["vla_instruction"]),
              grounding_text=np.array(grounding_template.format(object=row["object"])),
              tgt_pos_C=(T[:3, 3] - s["centroid"]).astype(np.float32), tgt_rot=T[:3, :3].astype(np.float32),
              tgt_grip_open=np.float32(row["grip_open"]), split_frame=np.int32(row["entry_frame"]),

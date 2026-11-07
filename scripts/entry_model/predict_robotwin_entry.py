@@ -49,7 +49,8 @@ def main():
     a = ap.parse_args()
     if not 1 <= a.samples <= 256 or not 1 <= a.top <= a.samples:
         raise SystemExit("need 1 <= --top <= --samples <= 256")
-    from entry_vla.data.robotwin_entry import load_frame0, make_grounder, model_text, resolve_cameras, skill_sample
+    from entry_vla.data.robotwin_entry import (load_frame0, make_grounder, model_text, resolve_cameras, skill_sample,
+                                               text_template_of)
     from entry_vla.evaluation.entry_pose_eval import ranked_candidates
     import torch
 
@@ -64,6 +65,7 @@ def main():
     if index.get("source") != "robotwin_skill_library":
         raise SystemExit(f"{a.ckpt} was not trained on a RoboTwin skill-library cache")
     det = index["detector"]
+    text_template = text_template_of(ck, index)          # the template this checkpoint was trained with (arm or not)
     row = {"arm": a.arm, "skill": a.skill, "vla_instruction": a.instruction, "object": a.object, "kind": None,
            "entry_frame": -1, "frame_rule": "prediction", "grip_open": np.nan, "skill_id": "query",
            "object_role": None, "T_WE": np.eye(4)}
@@ -72,7 +74,7 @@ def main():
         cams = {k: resolve_cameras(det[k], a.arm, views) for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
         print(json.dumps({"dry_run": True, "ckpt_step": ck["step"], "cache": targs["cache"], "cameras": cams,
                           "detector": {k: det.get(k) for k in ("kind", "name", "vlm", "server")},
-                          "feature_model": index["vlm"]["model_id"], "text": model_text(row, index["text_template"]),
+                          "feature_model": index["vlm"]["model_id"], "text": model_text(row, text_template), "text_template": text_template,
                           "point_encoder": ck["config"].get("point_encoder", "pointnet"),
                           "geo": {k: index.get("geo", {}).get(k) for k in ("camera", "checkpoint_path", "radio_checkpoint_path")}
                           if index.get("geo") else None, "pose_frame": index.get("pose_frame")}))
@@ -86,7 +88,7 @@ def main():
     grounder = make_grounder(det, a.device)
     segmenter = make_segmenter(det["segmenter"], a.device)
     s = skill_sample(row, views, grounder, segmenter, det["cloud_cams"], det["crop_cams"],
-                     text_template=index["text_template"], grounding_template=det["grounding_template"],
+                     text_template=text_template, grounding_template=det["grounding_template"],
                      n_points=index["params"]["n_points"], crop_size=index["params"]["crop_size"],
                      voxel_m=det["voxel_m"], seed=a.seed, anchor_cam=det.get("anchor_cam"),
                      max_anchor_dist_m=det.get("max_anchor_dist_m", 0.05))
@@ -151,7 +153,7 @@ def main():
     P, R = P[0].float().cpu().numpy(), R[0].float().cpu().numpy()
     out = {"format": "entry_vla.entry_prediction/1", "backend": "robotwin", "frame0": os.path.abspath(a.frame0),
            "arm": a.arm, "skill": a.skill, "instruction": a.instruction, "object": a.object,
-           "model_text": str(s["instruction"]), "ckpt": os.path.abspath(a.ckpt), "frame": 0,
+           "model_text": str(s["instruction"]), "text_template": text_template, "ckpt": os.path.abspath(a.ckpt), "frame": 0,
            "centroid_world": s["centroid"].astype(float).tolist(), "detections": json.loads(str(s["detections"])),
            "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
            # the merged object cloud the model saw (RoboTwin world, up to 2048 evenly spaced points), for plots

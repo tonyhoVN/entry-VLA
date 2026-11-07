@@ -221,8 +221,9 @@ def main():
             score = v["medoid_pos_m"] + 0.1 * v["medoid_rot_rad"]
             if best is None or score < best[0]:     # save on improvement (was saved on non-improvement before)
                 best, stale = (score, step), 0
+                # the text template travels with the weights: prediction rebuilds the same text from it
                 torch.save({"model": model.state_dict(), "config": vars(cfg), "args": vars(a), "step": step,
-                            "R_ref": R_ref, "feat_norm": feat_norm},
+                            "R_ref": R_ref, "feat_norm": feat_norm, "text_template": index.get("text_template")},
                            os.path.join(a.out, "best.pt"))
             else:
                 stale += 1
@@ -236,7 +237,7 @@ def main():
               "episodes": index["episode_counts"], "detector": index.get("detector"), "vlm": index.get("vlm"),
               "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid,
                              "point_encoder": cfg.point_encoder}, "geo": index.get("geo"), "seed": a.seed,
-              "pose_frame": (index.get("pose_frame") or {"kind": "centroid"}),
+              "pose_frame": (index.get("pose_frame") or {"kind": "centroid"}), "text_template": index.get("text_template"), "cache": a.cache,
               "val": evaluate(data["val"]), "test": evaluate(data["test"]) if data["test"] is not None else None,
               "notes": "offline agreement with demo entry poses; Euclidean m, symmetric geodesic rad; "
                        "test evaluated once with the best-val checkpoint"}

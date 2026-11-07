@@ -1,0 +1,34 @@
+# Method 1 cache with the arm NOT named in the model text: "{instruction}" (e.g. "pick up the medium beige mug")
+# instead of "{arm} arm: {instruction}". Made from the d1104 Method 1 cache by retemplate_entry_cache.py: detections,
+# clouds, crops and targets are copied unchanged, only the text and its feature are re-made. The train/predict
+# sections are given for completeness (not run for the 2026-11-07 comparison, which retrains Method 2 only:
+# robotwin_place_mug_cardbox_d1104_objf_noarm.yaml).
+
+retemplate:      # scripts/entry_model/retemplate_entry_cache.py
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_noarm
+  text_template: "{instruction}"
+  device: cuda:1
+
+train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104_noarm
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_noarm
+  device: cuda:1
+  precision: bf16
+  steps: 6000                                   # ~28 train samples (14 eps x 2 skills): keep short, early stop
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16                                   # K for medoid / min-over-K at evaluation
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_noarm/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0
