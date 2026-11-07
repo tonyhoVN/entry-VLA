@@ -1449,6 +1449,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_{train,val,test}` (28 / 6 / 6 segments, 1244 /
   251 / 245 frames, as the prefixed export). Server tmux `smolvla_noarm`, log `logs/smolvla/d1104_noarm_s5000_pipeline.log`,
   run `runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0`.
+- **Done:** 5000 steps in 28.6 min (cuda:1), peak 2.72 / 2.83 GB; mean loss 1.36 (steps 1-100), 0.097 (901-1000),
+  0.036 (2901-3000), 0.017 (4901-5000). Contract of `checkpoint_005000`: entry, `arm_prompt: false`, binary, direction.
+- **Offline eval of checkpoint_005000 (pose agreement on held-out demos, not task success), vs the 1000-step prefixed
+  run:** val pos 1.47 vs 1.31 cm, rot 1.90 vs 2.16 deg, gripper acc 0.79 vs 0.69; test pos 1.03 vs 0.97 cm, rot 1.22
+  vs 1.14 deg, gripper 0.79 vs 0.79 (hold-pose baseline val 1.36 cm / 0.72 deg, test 1.23 cm / 0.60 deg). Prompt and
+  step count changed together, so the difference cannot be assigned to either; intermediate checkpoints
+  (1000-4000) not evaluated. Not deployed.
 - **Tests:** local 27 passed / 7 skipped (pandas fixtures), server smolvla env `tests/test_smolvla_skill.py` 14 passed.
 - **Entry model (same request):** Method 2 retrain without the arm in the text is assigned to the Entry Pose
   estimation session.
