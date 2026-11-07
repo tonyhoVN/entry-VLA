@@ -18,7 +18,7 @@ import os
 import shlex
 import subprocess
 import time
-from typing import Dict, List
+from typing import Tuple, Dict, List
 
 import numpy as np
 
@@ -69,6 +69,24 @@ def back_project(arrays: Dict[str, np.ndarray], cam: str, stride: int = 4) -> np
     y = (vv[m] - K[1, 2]) / K[1, 1] * z
     P = np.stack([x, y, z, np.ones_like(z)], 1) @ T.T
     return P[:, :3]
+
+
+def scene_points(arrays: Dict[str, np.ndarray], cam: str = "head", stride: int = 3, center=None,
+                 radius_m: float = 0.6) -> Tuple[np.ndarray, np.ndarray]:
+    """(world points (N, 3), rgb (N, 3) uint8) of one camera's valid depth, every ``stride`` pixels; with ``center``,
+    only points within ``radius_m`` of it horizontally (drops the far background of the egocentric view)."""
+    d, v, K, T, rgb = (arrays[f"{k}/{cam}"] for k in ("depth", "valid", "K", "T_WC", "rgb"))
+    vv, uu = np.mgrid[0:d.shape[0]:stride, 0:d.shape[1]:stride]
+    m = v[vv, uu]
+    z = d[vv, uu][m]
+    x = (uu[m] - K[0, 2]) / K[0, 0] * z
+    y = (vv[m] - K[1, 2]) / K[1, 1] * z
+    P = (np.stack([x, y, z, np.ones_like(z)], 1) @ T.T)[:, :3]
+    C = rgb[vv, uu][m]
+    if center is not None:
+        keep = np.linalg.norm(P[:, :2] - np.asarray(center, float)[:2], axis=1) < radius_m
+        P, C = P[keep], C[keep]
+    return P, C
 
 
 def points_in_bbox(arrays: Dict[str, np.ndarray], cam: str, bbox_xyxy, stride: int = 2) -> np.ndarray:

@@ -321,14 +321,32 @@ class DeploySession:
         return approx_object_points(self.frame0_arrays, self.pred), \
             "approximation: frame-0 depth in the detector boxes minus the table (the prediction has no cloud)"
 
+    def object_box(self, pts: np.ndarray):
+        """(T_WB, size, label) of the object: the model's own pose estimate when the prediction has one (F2G-Pose:
+        geo.T_WO + f2g_size_m), otherwise a gravity-aligned box fitted to the object cloud (PCA yaw)."""
+        from .viz import upright_bbox
+        geo = self.pred.get("geo") or {}
+        if geo.get("T_WO") is not None and geo.get("f2g_size_m") is not None:
+            return np.asarray(geo["T_WO"], float), np.asarray(geo["f2g_size_m"], float), "object pose (F2G-Pose)"
+        if len(pts) < 10:
+            return None
+        T, size = upright_bbox(pts)
+        return T, size, "object box (upright, PCA of the cloud)"
+
     def plot_entry(self, chosen_rank: Optional[int] = None):
-        """Figure of the object cloud and the ranked entry candidates (rank 0 or ``chosen_rank`` in red)."""
+        """Figure: 3D egocentric scene with the object cloud highlighted, its box and the candidates; top and side view
+        of the object cloud and the candidates. ``chosen_rank`` (default 0) is red, the other candidates grey."""
+        from .entry import scene_points
         from .viz import plot_entry
         pts, src = self.entry_points()
+        head = self.cfg["entry"]["frame0_cameras"].get("head", "head")
+        cam = "head" if "depth/head" in self.frame0_arrays else head
+        scene = scene_points(self.frame0_arrays, cam, center=self.pred.get("centroid_world"))
         sk = self.skill
-        return plot_entry(pts, self.cands, self.fm.T_W_rail, chosen_rank=chosen_rank,
+        return plot_entry(pts, self.cands, self.fm.T_W_rail, chosen_rank=chosen_rank, scene=scene,
+                          bbox=self.object_box(pts),
                           title=f"{sk['id']} {sk['skill']} ({sk['entry_object']}), {self.arm} arm: "
-                                f"{len(self.cands)} candidates; points: {src}")
+                                f"{len(self.cands)} candidates; object points: {src}")
 
     # ------------------------------------------------------------ stage 4: free motion (MoveIt)
     def plan_entry(self) -> Dict:

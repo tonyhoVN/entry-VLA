@@ -97,10 +97,16 @@ The entry-pose diffusion model runs on the live frame 0 (`entry.mode`: ssh to th
 debugging). With `arm: auto`, the arm is picked from the side of the object centroid (RoboTwin world x > 0 means the
 right arm). Candidates are ranked by medoid score.
 
-The figure shows the object cloud and every candidate as a gripper outline (hand_tcp frame: fingers 8 cm apart,
-tips at the TCP, approach along the stem), rank 0 in red, in the RoboTwin world: 3D, top and side view. The cloud is
-the model's own input (merged SAM 2.1 masks) when the predictor saves it (`object_points_world`); otherwise an
-approximation from the frame-0 depth inside the detector boxes, minus the table (the title says which)."""),
+The figure (RoboTwin world) draws every candidate as a gripper outline (hand_tcp frame: fingers 8 cm apart, tips at
+the TCP, approach along the stem): the selected one red (rank 0 here, the planned one after stage 4), the others grey.
+- **3D:** the egocentric (head) camera's frame-0 cloud in its colours, the object points in blue, and the object's
+  box in green with its axes: the model's own pose estimate when it has one (F2G-Pose), otherwise a box upright to
+  gravity fitted to the object cloud.
+- **Top and side view:** the object points and the candidates only.
+
+The object points are the model's own input (merged SAM 2.1 masks) when the predictor saves them
+(`object_points_world`); otherwise an approximation from the frame-0 depth inside the detector boxes, minus the
+table (the title says which)."""),
     code("""ent = s.predict_entry(skill_idx=0)
 print({k: ent[k] for k in ("skill", "arm", "source", "centroid_world", "n_object_points", "wall_s")})
 for c in ent["candidates"]:

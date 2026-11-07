@@ -465,3 +465,18 @@ def test_entry_plot_uses_the_saved_cloud_or_the_approximation(tmp_path):
     cands = [{"rank": 0, "T_rail_handtcp": np.eye(4)}]
     fig = plot_entry(P, cands, FM.T_W_rail, title="t")
     assert len(fig.axes) == 3
+
+
+def test_upright_bbox_recovers_yaw_and_size_of_a_box_cloud():
+    from rosdeploy.viz import bbox_lines, upright_bbox
+    rng = np.random.default_rng(0)
+    size = np.array([0.30, 0.10, 0.08])
+    Q = (rng.random((4000, 3)) - 0.5) * size                      # a filled box, axis-aligned
+    yaw = 0.6
+    R = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+    P = Q @ R.T + [0.2, -0.1, 0.8]
+    T, s = upright_bbox(P, 0.0, 100.0)
+    assert np.allclose(s, size, atol=0.01) and np.allclose(T[:3, 3], [0.2, -0.1, 0.8], atol=0.01)
+    assert abs(np.cos(np.arctan2(T[1, 0], T[0, 0]) - yaw)) > 0.999  # yaw up to the box's 180 deg symmetry
+    assert np.allclose(T[:3, 2], [0, 0, 1])                        # stays upright
+    assert np.sum(np.isnan(bbox_lines(T, s)[:, 0])) == 12          # 12 edges
