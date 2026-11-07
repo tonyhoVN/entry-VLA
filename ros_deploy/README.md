@@ -228,6 +228,12 @@ Run the cells in order. Each stage is one cell and shows its output:
 | S2 | stages 3–6 with `skill_idx=1` | insertion into the box, same arm and same frame 0 |
 | end | `s.ready()`, `s.close()` | both arms to `ready` at the same time; the emergency cell `s.stop()` empties the queue and holds both arms |
 
+**One session at a time.** The policy server serves one client at a time, and each session also runs a ROS node and
+the queue worker. Re-running the setup cell closes the previous session first. Shut down notebook kernels you no
+longer use (VS Code: "Restart"/"Shut down" kernel; or `ps aux | grep ipykernel` and `kill <pid>`). If another client
+still holds the server, `s.connect()` raises `TimeoutError: ... serves one client at a time` after
+`vla.connect_timeout_s` (10 s); before 2026-11-07 it hung instead.
+
 To run the whole notebook without the browser and keep its outputs:
 
 ```bash

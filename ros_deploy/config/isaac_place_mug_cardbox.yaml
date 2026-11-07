@@ -113,6 +113,8 @@ vla:                                 # scripts/smolvla/smolvla_policy_server.py 
   closed_margin_m: 0.0005
   max_opening_m: 0.08                # both fingers, as in training
   timeout_s: 120
+  connect_timeout_s: 10              # the server serves one client at a time: fail with a message instead of hanging
+                                     # when another session (an old kernel) still holds it
   head_camera: egocentric
   wrist_cameras: {left: left_handeye, right: right_handeye}
 

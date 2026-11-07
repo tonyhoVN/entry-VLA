@@ -538,13 +538,20 @@ class DeploySession:
         return {a: self.cart.hold(a)[:3, 3].round(4).tolist() for a in ("left", "right")}
 
     def close(self):
+        """Stop the worker, free the policy server (it serves one client at a time), stop the ROS node. Safe to call
+        twice; the notebook's setup cell calls it on a previous session before creating a new one."""
         if self.worker is not None:
             self.worker.stop()                 # no more targets; the controllers keep the last one
+            self.worker = None
         if self._grip_pool is not None:
             self._grip_pool.shutdown(wait=False)
+            self._grip_pool = None
         if self.vla is not None:
-            self.vla.close()
+            self.vla.close()                   # closes the socket: the server can accept the next client
+            self.vla = None
         if self.moveit is not None:
             self.moveit.shutdown()             # moveit_py: stops its MoveItCpp node
+            self.moveit = None
         if self.io is not None:
             self.io.shutdown()
+            self.io = None

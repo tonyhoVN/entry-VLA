@@ -47,6 +47,8 @@ os.chdir(REPO)
 sys.path[:0] = [os.path.join(REPO, "ros_deploy"), os.path.join(REPO, "src")]
 from rosdeploy.session import DeploySession
 CONFIG = "ros_deploy/config/isaac_place_mug_cardbox.yaml"
+if "s" in globals() and isinstance(globals()["s"], DeploySession):
+    s.close()   # re-running this cell: free the previous session (ROS node, queue worker, the policy server's one slot)
 s = DeploySession(CONFIG)
 print("session folder:", s.out)
 print("skills:", [(k["id"], k["skill"], k["arm"]) for k in s.cfg["skills"]], "| entry mode:", s.cfg["entry"]["mode"])"""),

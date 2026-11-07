@@ -25,7 +25,8 @@ class SmolVLAClient:
     def __init__(self, cfg: Dict):
         v = cfg["vla"]
         self.v = v
-        self.call = connect(v["port"], v["authkey"], v["host"])
+        # bounded handshake: the server serves one client at a time (see connect)
+        self.call = connect(v["port"], v["authkey"], v["host"], connect_timeout_s=float(v.get("connect_timeout_s", 10.0)))
         self.info = self.call({"cmd": "info"}, v["timeout_s"])
         # the served checkpoint must be the configured one (name check: the server may run on another machine)
         if v.get("checkpoint_name") and not str(self.info.get("checkpoint", "")).rstrip("/").endswith(v["checkpoint_name"]):

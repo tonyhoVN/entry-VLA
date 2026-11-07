@@ -364,3 +364,15 @@ def test_worker_failure_is_reported_not_hung():
         assert w._thread.is_alive() and sorted(held) == ["left", "right"]
     finally:
         w.stop()
+
+
+def test_smolvla_connect_times_out_when_the_server_is_busy():
+    # a listener that never accepts = a server busy with another client: the handshake must not hang
+    import time as _time
+    from multiprocessing.connection import Listener
+    from entry_vla.deploy.smolvla_skill_client import connect
+    with Listener(("localhost", 0), authkey=b"k") as lst:
+        t0 = _time.monotonic()
+        with pytest.raises(TimeoutError, match="one client at a time"):
+            connect(lst.address[1], "k", "localhost", connect_timeout_s=0.5)
+        assert _time.monotonic() - t0 < 2.0

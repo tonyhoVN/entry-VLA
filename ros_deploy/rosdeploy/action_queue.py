@@ -160,7 +160,7 @@ class QueueWorker:
                 if t - t_next > self.dt:               # far behind (e.g. a clock jump): re-anchor, never burst
                     t_next = t + self.dt
                 continue
-            time.sleep(self.resend_period_s if self.resend_period_s > 0 else 0.0005)
+            time.sleep(self.resend_period_s if self.resend_period_s > 0 else 0.001)   # ~1 ms resolution, low CPU
             if self.resend is not None and self.resend_period_s > 0:
                 for arm, T in list(self.last.items()):
                     self.resend(arm, T)

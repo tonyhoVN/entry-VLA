@@ -92,10 +92,44 @@ def _loads_compat(buf: bytes) -> Any:
     return _Unpickler(io.BytesIO(buf)).load()
 
 
-def connect(port: int, authkey: str, host: str = "localhost") -> Callable[[Dict[str, Any]], Dict[str, Any]]:
-    """Request/reply callable over a multiprocessing connection (scripts/smolvla/smolvla_policy_server.py)."""
+def connect(port: int, authkey: str, host: str = "localhost",
+            connect_timeout_s: Optional[float] = None) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
+    """Request/reply callable over a multiprocessing connection (scripts/smolvla/smolvla_policy_server.py).
+
+    The server serves one client at a time. A second client's TCP connection still succeeds (through an ssh tunnel
+    too), but its authentication handshake waits until the first client disconnects, and multiprocessing's Client has
+    no timeout. ``connect_timeout_s`` bounds that wait and raises a TimeoutError that says so (None = wait forever)."""
     from multiprocessing.connection import Client
-    conn = Client((host, int(port)), authkey=authkey.encode())
+    if connect_timeout_s is None:
+        conn = Client((host, int(port)), authkey=authkey.encode())
+    else:
+        import threading
+        box: Dict[str, Any] = {}
+
+        def _open():
+            try:
+                c = Client((host, int(port)), authkey=authkey.encode())
+            except BaseException as e:          # noqa: BLE001 (re-raised in the caller)
+                box["err"] = e
+                return
+            if box.get("abandoned"):
+                c.close()                       # the caller gave up: do not keep the server busy with this one
+            else:
+                box["conn"] = c
+
+        th = threading.Thread(target=_open, daemon=True, name="smolvla_connect")
+        th.start()
+        th.join(float(connect_timeout_s))
+        if th.is_alive():
+            box["abandoned"] = True
+            raise TimeoutError(
+                f"SmolVLA server at {host}:{port} took the connection but did not answer the handshake in "
+                f"{connect_timeout_s} s. It serves one client at a time, so another client still holds it: an older "
+                f"notebook kernel, or this kernel's previous session (call s.close() before a new DeploySession), or "
+                f"another script. Close that client or restart the server.")
+        if "err" in box:
+            raise box["err"]
+        conn = box["conn"]
 
     def call(req, timeout_s=120.0):
         conn.send(req)
