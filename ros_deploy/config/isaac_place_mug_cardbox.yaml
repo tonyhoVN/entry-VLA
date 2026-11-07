@@ -98,7 +98,12 @@ entry:
     # the head view; candidates mapped back to W), text + PointNet++ on the object-frame cloud, no crops / centroid.
     # Previous: configs/entry_model/robotwin_place_mug_cardbox.yaml + runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt
     config: configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml
-    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt
+    # last checkpoint (user, 2026-11-07): the same run trained the full 6000 steps without early stopping, final
+    # weights (last.pt). The early-stopped run's best.pt (step 1500) is in runs/entry_diffusion/..._objf_noarm/.
+    # Train once on the server (entrytrain env):
+    #   python scripts/entry_model/train_entry_diffusion.py --config configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml \
+    #     --device cuda:1 --seed 0 --patience 0 --out runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm_full
+    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm_full/last.pt
     device: cuda:0                   # inside the child, after CUDA_VISIBLE_DEVICES
     cuda_visible_devices: "1"        # server default GPU
     samples: 32

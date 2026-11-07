@@ -104,7 +104,8 @@ Jupyter's `anyio` pytest plugin breaks the system pytest 6, so run the tests wit
 - Passwordless ssh: `ssh hierlab@10.154.19.84 true` must succeed without a prompt.
 - Conda envs `entrytrain` (entry model) and `smolvla` (policy server), and the repo at `~/ws_tony/entry-VLA`.
 - Checkpoints (paths in `config/isaac_place_mug_cardbox.yaml`):
-  - entry model `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm/best.pt` (since 2026-11-07; config
+  - entry model `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm_full/last.pt`: the final weights of a
+    6000-step run without early stopping (command in the config's `entry.model` comment; since 2026-11-07; config
     `configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml`). It predicts in the F2G-Pose object frame, so
     each prediction also runs F2G-Pose on the head view (weights in `ext/F2G-Pose/weights/`, RADIO in `ext/RADIO`);
   - SmolVLA `runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000` (since

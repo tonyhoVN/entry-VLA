@@ -199,6 +199,12 @@ def main():
                             {"group": tr["task"], "centroid": tr["centroid"], "tgt_pos_C": tr["tgt_pos_C"],
                              "tgt_rot": tr["tgt_rot_c"]})
 
+    def save(name, step):
+        # the text template travels with the weights: prediction rebuilds the same text from it
+        torch.save({"model": model.state_dict(), "config": vars(cfg), "args": vars(a), "step": step,
+                    "R_ref": R_ref, "feat_norm": feat_norm, "text_template": index.get("text_template")},
+                   os.path.join(a.out, name))
+
     log = open(os.path.join(a.out, "train_log.jsonl"), "w")
     best, stale, t0, n = None, 0, time.time(), len(tr["task"])
     for step in range(1, a.steps + 1):
@@ -221,15 +227,16 @@ def main():
             score = v["medoid_pos_m"] + 0.1 * v["medoid_rot_rad"]
             if best is None or score < best[0]:     # save on improvement (was saved on non-improvement before)
                 best, stale = (score, step), 0
-                # the text template travels with the weights: prediction rebuilds the same text from it
-                torch.save({"model": model.state_dict(), "config": vars(cfg), "args": vars(a), "step": step,
-                            "R_ref": R_ref, "feat_norm": feat_norm, "text_template": index.get("text_template")},
-                           os.path.join(a.out, "best.pt"))
+                save("best.pt", step)
             else:
                 stale += 1
             if a.patience and stale >= a.patience:
                 print(f"early stop at step {step}: no val improvement for {stale} evaluations (best {best[1]})", flush=True)
                 break
+    # last.pt: the weights at the final step (a.steps, or the early-stop step), same format as best.pt
+    save("last.pt", step)
+    last = {"step": step, "val": evaluate(data["val"]),
+            "test": evaluate(data["test"]) if data["test"] is not None else None}
     ck = torch.load(os.path.join(a.out, "best.pt"), map_location=dev, weights_only=False)
     model.load_state_dict(ck["model"])
     report = {"best_step": best[1], "selection": "val medoid_pos_m + 0.1 * medoid_rot_rad", "K": a.samples,
@@ -239,8 +246,9 @@ def main():
                              "point_encoder": cfg.point_encoder}, "geo": index.get("geo"), "seed": a.seed,
               "pose_frame": (index.get("pose_frame") or {"kind": "centroid"}), "text_template": index.get("text_template"), "cache": a.cache,
               "val": evaluate(data["val"]), "test": evaluate(data["test"]) if data["test"] is not None else None,
+              "last": last,                                  # the same metrics for last.pt (final step)
               "notes": "offline agreement with demo entry poses; Euclidean m, symmetric geodesic rad; "
-                       "test evaluated once with the best-val checkpoint"}
+                       "test evaluated once with the best-val checkpoint and once with last.pt (not used for selection)"}
     json.dump(report, open(os.path.join(a.out, "report.json"), "w"), indent=1)
     for s in ("val", "test"):
         r = report[s]
