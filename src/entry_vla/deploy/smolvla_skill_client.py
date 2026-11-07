@@ -11,7 +11,8 @@ Contract (docs/IMPLEMENTATION_STATUS.md, place_mug_cardbox SmolVLA):
            1 - opening / 0.08 m. Frame:
              entry  the measured TCP at the planner -> VLA handoff (identity pose at the first query; first run)
              world  the world frame (absolute TCP pose; export --frame world)
-  prompt   "<left|right> arm: <instruction>"
+  prompt   "<left|right> arm: <instruction>", or the bare "<instruction>" for checkpoints trained without the arm
+           prefix (server info arm_prompt = false; since 2026-11-07)
   output   (16, 10) absolute next-TCP targets in the same frame + gripper command (trained on binary 0/1 targets:
            the finger motion direction, inward = close / outward = open, or the demo command for earlier runs;
            > gripper_threshold = close, sent to the robot as binary), 0.06 s per step
@@ -39,7 +40,7 @@ from ..sim.contracts import Observation
 from .components import ArmPolicy
 from .pi05_skill_client import T_from10, tcp10
 from .smolvla_io import (CLOSED_MARGIN_M, IMAGE_HW, check_frame, check_gripper_state,  # noqa: F401  (re-exported)
-                         gripper_state_value, prepare_image)
+                         format_task, gripper_state_value, prepare_image)
 
 FINGER_MAX_OPENING_M = 0.04          # per finger; closedness = 1 - opening / (2 * this), as the export
 
@@ -171,6 +172,8 @@ class SmolVLASkillArmPolicy(ArmPolicy):
         self.gripper_state_source = ("config+server" if gripper_state and g_srv else "config" if gripper_state else
                                      "server checkpoint metadata" if g_srv else
                                      "default continuous (server without gripper_state metadata)")
+        # prompt format from the server's checkpoint metadata; servers without it served arm-prefixed checkpoints
+        self.arm_prompt = bool(self.server_info.get("arm_prompt", True))
         self.latency: list = []
         self.log: list = []           # per query: step, arm, closedness now / predicted (diagnostics)
         self.resets: list = []
@@ -192,7 +195,7 @@ class SmolVLASkillArmPolicy(ArmPolicy):
         c = self.closedness(obs, arm)
         state = policy_state10(self.frame, entry, obs.arms[arm].T_WE, c)
         req = {"cmd": "act", "images": {"wrist": obs.cameras[self.wrist[arm]].rgb, "head": obs.cameras[self.head].rgb},
-               "state": state, "task": f"{arm} arm: {instruction}"}
+               "state": state, "task": format_task(instruction, arm, self.arm_prompt)}
         t0 = time.perf_counter()
         rep = self.call(req, self.timeout)
         self.latency.append(time.perf_counter() - t0)
@@ -213,7 +216,7 @@ class SmolVLASkillArmPolicy(ArmPolicy):
                 "frame": {"entry": "measured TCP at the handoff", "world": "world"}[self.frame],
                 "frame_source": self.frame_source, "gripper_state": self.gripper_state,
                 "closed_margin_m": self.closed_margin, "gripper_state_source": self.gripper_state_source,
-                "server": self.server_info, "queries": int(len(lat)),
+                "arm_prompt": self.arm_prompt, "server": self.server_info, "queries": int(len(lat)),
                 "mean_latency_s": float(lat.mean()) if len(lat) else None,
                 "p95_latency_s": float(np.percentile(lat, 95)) if len(lat) else None}
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Optional, Tuple
 
 import numpy as np
@@ -158,3 +159,36 @@ def check_gripper_state(declared: Optional[str], resolved: Optional[str], what: 
     if declared and resolved and declared != resolved:
         raise ValueError(f"{what}: gripper state {declared!r} declared but the checkpoint metadata says {resolved!r}")
     return declared or resolved or "continuous"
+
+
+# ---- prompt contract: does the checkpoint's task text start with "<left|right> arm: "? -------------------------
+ARM_PREFIX_RE = re.compile(r"^\s*(left|right)\s+arm\s*:\s*", re.IGNORECASE)
+
+
+def resolve_checkpoint_arm_prompt(ckpt: str) -> Tuple[bool, str]:
+    """(arm_prompt, source) of a SmolVLA skill checkpoint, from <ckpt>/entry_vla_contract.json or
+    <ckpt>/../train_config.json "arm_prompt". Checkpoints trained before 2026-11-07 always had the arm prefix (the
+    trainer refused exports without it): returned as True and labelled legacy."""
+    for p, name in ((os.path.join(ckpt, CONTRACT_FILE), CONTRACT_FILE),
+                    (os.path.join(ckpt, "..", "train_config.json"), "train_config.json")):
+        try:
+            with open(p) as fh:
+                c = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(c.get("arm_prompt"), bool):
+            return c["arm_prompt"], name
+    return True, "legacy checkpoint without arm_prompt (trained with '<arm> arm: <instruction>')"
+
+
+def format_task(instruction: str, arm: str, arm_prompt: bool) -> str:
+    """Task text in the checkpoint's training format: "<arm> arm: <instruction>" or the bare instruction."""
+    bare = ARM_PREFIX_RE.sub("", str(instruction), count=1)       # never prefix twice
+    return f"{arm} arm: {bare}" if arm_prompt else bare
+
+
+def normalize_task(task: str, arm_prompt: bool) -> str:
+    """Server-side guard: a checkpoint trained without the arm prefix gets the prefix stripped from an incoming task
+    (clients that still send "<arm> arm: ...", e.g. ros_deploy). With arm_prompt the task passes unchanged (the arm
+    cannot be inferred here)."""
+    return str(task) if arm_prompt else ARM_PREFIX_RE.sub("", str(task), count=1)

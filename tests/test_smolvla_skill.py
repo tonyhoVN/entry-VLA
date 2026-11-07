@@ -49,7 +49,7 @@ def test_fit_stats_floors_std():
     np.testing.assert_allclose(s["std"], [1e-6, 1])
 
 
-def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0), binary_actions=True):
+def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0), binary_actions=True, arm_prompt=True):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")
     from PIL import Image
@@ -72,10 +72,11 @@ def _write_fixture(root, lens=(4, 3), hw=(6, 8), frame="entry", pre=(0, 0), bina
     os.makedirs(os.path.join(root, "meta"))
     pd.DataFrame(rows).to_parquet(os.path.join(root, "data", "chunk-000", "episode_000000.parquet"))
     with open(os.path.join(root, "meta", "tasks.jsonl"), "w") as fh:
-        fh.write(json.dumps({"task_index": 0, "task": "right arm: pick up the mug"}) + "\n")
-        fh.write(json.dumps({"task_index": 1, "task": "left arm: place the mug in the box"}) + "\n")
+        p0, p1 = ("right arm: ", "left arm: ") if arm_prompt else ("", "")    # export --no-arm-prompt drops them
+        fh.write(json.dumps({"task_index": 0, "task": p0 + "pick up the mug"}) + "\n")
+        fh.write(json.dumps({"task_index": 1, "task": p1 + "place the mug in the box"}) + "\n")
     with open(root + "_segments.json", "w") as fh:
-        meta = {"frame": frame, "arm_prompt": True, "pre_entry_frames": max(pre),
+        meta = {"frame": frame, "arm_prompt": arm_prompt, "pre_entry_frames": max(pre),
                 "segments": [{"lerobot_episode": 0, "episode_index": 3, "arm": "right", "skill": "pick_up",
                               "pre_entry_frames": pre[0]},
                              {"lerobot_episode": 1, "episode_index": 5, "arm": "left", "skill": "place",
@@ -218,6 +219,36 @@ def test_train_dry_run_records_gripper_state(tmp_path, capsys):
         tr.main(["--train-root", bad, "--run-dir", "r", "--dry-run", "--device", "cpu", "--gripper-action", "commanded"])
     with pytest.raises(SystemExit):
         tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu", "--closed-margin-m", "0.1"])
+
+
+def test_train_dry_run_accepts_exports_without_arm_prompt(tmp_path, capsys):
+    import train_smolvla_skill as tr
+    root, val = str(tmp_path / "noarm_train"), str(tmp_path / "noarm_val")
+    _write_fixture(root, arm_prompt=False)
+    assert tr.main(["--train-root", root, "--run-dir", "r", "--dry-run", "--device", "cpu"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["data_contract"]["arm_prompt"] is False and rep["prompt_example"] == "pick up the mug"
+    _write_fixture(val, arm_prompt=True)                          # val in the other prompt format is refused
+    with pytest.raises(SystemExit):
+        tr.main(["--train-root", root, "--val-root", val, "--run-dir", "r", "--dry-run", "--device", "cpu"])
+
+
+def test_task_prompt_format_and_checkpoint_arm_prompt(tmp_path):
+    from entry_vla.deploy.smolvla_io import (CONTRACT_FILE, format_task, normalize_task,
+                                             resolve_checkpoint_arm_prompt)
+    assert format_task("pick up the mug", "left", True) == "left arm: pick up the mug"
+    assert format_task("pick up the mug", "left", False) == "pick up the mug"
+    assert format_task("right arm: pick up the mug", "left", True) == "left arm: pick up the mug"   # never twice
+    assert normalize_task("Right arm:  place the mug", False) == "place the mug"
+    assert normalize_task("right arm: place the mug", True) == "right arm: place the mug"
+    assert normalize_task("place the armchair: here", False) == "place the armchair: here"
+    ck = tmp_path / "run" / "checkpoint_000010"
+    ck.mkdir(parents=True)
+    assert resolve_checkpoint_arm_prompt(str(ck))[0] is True                         # legacy: prefixed
+    (tmp_path / "run" / "train_config.json").write_text(json.dumps({"arm_prompt": False}))
+    assert resolve_checkpoint_arm_prompt(str(ck)) == (False, "train_config.json")
+    (ck / CONTRACT_FILE).write_text(json.dumps({"arm_prompt": True}))
+    assert resolve_checkpoint_arm_prompt(str(ck)) == (True, CONTRACT_FILE)          # contract first
 
 
 def test_resolve_checkpoint_gripper_state(tmp_path):

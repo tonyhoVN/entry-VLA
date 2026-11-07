@@ -5,7 +5,9 @@ Runs in the ``smolvla`` env (lerobot 0.6.1); the simulator runs in the robotwin 
 
 Protocol (multiprocessing.connection, one request -> one reply):
   {"cmd": "act", "images": {"wrist": uint8 (H, W, 3), "head": uint8 (H, W, 3)}, "state": (10,) TCP
-   [xyz, rot6d, gripper (binary 0/1 or continuous closedness, per the checkpoint)] in the checkpoint's frame, "task": "<arm> arm: <instruction>"}
+   [xyz, rot6d, gripper (binary 0/1 or continuous closedness, per the checkpoint)] in the checkpoint's frame, "task":
+   "<arm> arm: <instruction>" or "<instruction>" per the checkpoint's arm_prompt (info); for an arm_prompt=false
+   checkpoint a "<arm> arm: " prefix sent by an older client is stripped}
       -> {"actions": (16, 10) float32 next-TCP targets in that frame + gripper (> 0.5 = close), "latency_s"}
   {"cmd": "reset", "seed": int | None} -> policy.reset() and the noise generator reseeded (default --seed); the
                     runtime sends it at every planner -> VLA handoff, with the trial's seed   -> {"ok": true}
@@ -35,7 +37,8 @@ import numpy as np
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
 from entry_vla.deploy.smolvla_io import (GRIPPER_STATES, IMAGE_HW, check_frame, check_gripper_state,  # noqa: E402
-                                         prepare_image, resolve_checkpoint_frame, resolve_checkpoint_gripper_state)
+                                         format_task, normalize_task, prepare_image, resolve_checkpoint_arm_prompt,
+                                         resolve_checkpoint_frame, resolve_checkpoint_gripper_state)
 
 REQUIRED = ("config.json", "model.safetensors", "policy_preprocessor.json", "policy_postprocessor.json")
 
@@ -69,6 +72,8 @@ def check_checkpoint(ckpt, frame=None, gripper_state=None):
         out["closed_margin_m"], out["gripper_state_source"] = margin, g_src
     except ValueError as e:
         problems.append(str(e))
+    # prompt format: with or without the "<arm> arm: " prefix (legacy checkpoints: with)
+    out["arm_prompt"], out["arm_prompt_source"] = resolve_checkpoint_arm_prompt(ckpt)
     if problems:
         raise SystemExit(f"{ckpt}: contract mismatch: {problems}")
     return out
@@ -102,7 +107,9 @@ class Runner:
     def act(self, req):
         torch = self.torch
         state = np.asarray(req["state"], np.float32).reshape(10)
-        b = {"observation.state": torch.from_numpy(state)[None], "task": [str(req["task"])]}
+        # a checkpoint trained without the arm prefix never sees one, whatever the client sends
+        task = normalize_task(req["task"], bool(self.info.get("arm_prompt", True)))
+        b = {"observation.state": torch.from_numpy(state)[None], "task": [task]}
         for c in self.cams:
             b[f"observation.images.{c}"] = torch.from_numpy(prepare_image(req["images"][c], self.hw, self.jpeg))[None]
         b = self.pre(b)
@@ -137,7 +144,7 @@ def main():
         return
     r = Runner(a.checkpoint, a.device, a.seed, a.jpeg_quality, a.image_hw,
                {k: info[k] for k in ("frame", "frame_source", "gripper_state", "closed_margin_m",
-                                     "gripper_state_source")})
+                                     "gripper_state_source", "arm_prompt", "arm_prompt_source")})
     if a.self_test:
         z = np.load(a.self_test)
         state = np.array([0, 0, 0, 1, 0, 0, 1, 0, 0, 0], np.float32)      # entry frame: identity at the handoff
@@ -145,7 +152,7 @@ def main():
             st = json.load(open(os.path.join(a.checkpoint, "..", "train_stats.json")))
             state = np.asarray(st["observation.state"]["mean"], np.float32)
         req = {"images": {"head": z["rgb/head"], "wrist": z["rgb/right_wrist"]},
-               "state": state, "task": "right arm: pick up the mug"}
+               "state": state, "task": format_task("pick up the mug", "right", info["arm_prompt"])}
         t0 = time.perf_counter()
         A = r.act(req)
         print(json.dumps({**r.info, "self_test": a.self_test, "latency_s": round(time.perf_counter() - t0, 3),

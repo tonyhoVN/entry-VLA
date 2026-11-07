@@ -2,7 +2,8 @@
 """Fine-tune SmolVLA (lerobot 0.6.1, lerobot/smolvla_base) on a single-arm RoboTwin skill-phase dataset.
 
 Data: the train split written by scripts/pi05/export_pi05_skill_lerobot.py (10D TCP state in the export's frame,
-entry or world, read from the export index; 10D derived next-TCP actions, skill wrist + head RGB, "<arm> arm: <instruction>" prompts); contract in
+entry or world, read from the export index; 10D derived next-TCP actions, skill wrist + head RGB, prompts "<arm> arm: <instruction>" or, with export --no-arm-prompt, the bare
+instruction; the format is stored as arm_prompt in the checkpoint contract); contract in
 src/entry_vla/policies/smolvla_skill.py. The parquet is read directly (no lerobot dataset conversion).
 Action chunk = actions[k:k+H] of the same segment, past-the-end steps padded and masked out of the loss.
 Normalisation: mean/std of state and actions over the TRAIN split only, applied by the SmolVLA pre-processor;
@@ -129,11 +130,18 @@ def load_train_split(a, root, decode_images=True):
                                a.gripper_motion_eps_m)
 
 
+def export_arm_prompt(d):
+    """True when the export's task text is "<arm> arm: <instruction>" (exports without the key predate the
+    exporter's --no-arm-prompt flag and always had the prefix)."""
+    v = d.get("meta", {}).get("arm_prompt")
+    return True if v is None else bool(v)
+
+
 def data_contract(tr):
-    """Frame and pre-entry facts of the train export (raises when the index has no frame)."""
+    """Frame, pre-entry and prompt facts of the train export (raises when the index has no frame)."""
     m = tr.get("meta", {})
     return {"frame": split_frame(tr), "pre_entry_frames": int(m.get("pre_entry_frames", 0)),
-            "pre_entry_rows": int(pre_entry_mask(tr).sum()), "arm_prompt": m.get("arm_prompt"),
+            "pre_entry_rows": int(pre_entry_mask(tr).sum()), "arm_prompt": export_arm_prompt(tr),
             "cameras_exported": m.get("cameras"), "image_hw_exported": m.get("image_hw")}
 
 
@@ -178,8 +186,8 @@ def main(argv=None):
             problems.append(f"train export: {e}")
             print(json.dumps(report, indent=1, default=str))
             raise SystemExit(f"config problems: {problems}")
-        if tr["meta"].get("arm_prompt") is False:
-            problems.append("train export has no arm prefix in the prompt; left / right need it")
+        # Prompt format (with or without "<arm> arm: ") is recorded in the contract; deploy formats tasks to match.
+        report["prompt_example"] = tr["task"][0] if tr.get("task") else None
         report["train"] = {"frames": len(tr["state"]), "segments": len(set(tr["episode_index"].tolist())),
                            "arms": {arm: sum(s["arm"] == arm for s in tr["segments"]) for arm in ("left", "right")},
                            "source_episodes": sorted({s["episode_index"] for s in tr["segments"]})}
@@ -190,6 +198,10 @@ def main(argv=None):
                              "frame": va["meta"].get("frame"), "pre_entry_rows": int(pre_entry_mask(va).sum())}
             if "data_contract" in report and va["meta"].get("frame") != report["data_contract"]["frame"]:
                 problems.append(f"val frame {va['meta'].get('frame')!r} != train frame {report['data_contract']['frame']!r}")
+            # val must use the same prompt format as train (else val loss mixes two prompt distributions)
+            if "data_contract" in report and export_arm_prompt(va) != report["data_contract"]["arm_prompt"]:
+                problems.append(f"val arm_prompt {export_arm_prompt(va)} != train arm_prompt "
+                                f"{report['data_contract']['arm_prompt']}")
             if overlap:
                 problems.append(f"train and val share RoboTwin episodes {sorted(overlap)}")
         st = stats_dict(tr)
@@ -214,7 +226,7 @@ def main(argv=None):
                 "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close); " + (
                     "gripper = finger motion direction k -> k+1 (inward = close, outward = open, still = previous)"
                     if a.gripper_action == "direction" else "gripper = the demo's commanded gripper"),
-                "prompt": "<left|right> arm: <instruction>"}
+                "prompt": "<left|right> arm: <instruction>" if export_arm_prompt(train) else "<instruction>"}
     image_hw = train["images"][a.cameras[0]].shape[1:3]
     stats = stats_dict(train)
     with open(os.path.join(a.run_dir, "train_stats.json"), "w") as fh:
@@ -222,7 +234,7 @@ def main(argv=None):
     with open(os.path.join(a.run_dir, "train_config.json"), "w") as fh:
         json.dump({**vars(a), "image_hw": list(image_hw), "train_frames": len(train["state"]),
                    "frame": contract["frame"], "pre_entry_frames": contract["pre_entry_frames"],
-                   "pre_entry_rows": contract["pre_entry_rows"]}, fh, indent=1)
+                   "pre_entry_rows": contract["pre_entry_rows"], "arm_prompt": contract["arm_prompt"]}, fh, indent=1)
     policy, pre, post, cfg = build_policy(a, stats, image_hw)
     ds, _, _ = make_torch_dataset(train, a.horizon, a.cameras)
     g = torch.Generator().manual_seed(a.seed)

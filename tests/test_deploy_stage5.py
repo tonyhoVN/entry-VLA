@@ -489,3 +489,22 @@ def test_smolvla_client_binary_gripper_state():
     with pytest.raises(ValueError):                              # config and checkpoint disagree
         SmolVLASkillArmPolicy(transport, "ckpt", frame="entry", gripper_state="continuous",
                               server_info={"frame": "entry", "gripper_state": "binary"})
+
+
+def test_smolvla_client_prompt_follows_server_arm_prompt():
+    rng = np.random.default_rng(6)
+    Te = _T(rng)
+    sent = []
+
+    def transport(req, timeout=None):
+        sent.append(req)
+        return {"ok": True} if req["cmd"] == "reset" else \
+            {"actions": np.tile(entry_state10(np.eye(4), np.eye(4), 0.0), (16, 1)), "latency_s": 0.01}
+
+    for info, want in (({"frame": "entry"}, "left arm: pick up the mug"),                  # legacy server
+                       ({"frame": "entry", "arm_prompt": True}, "left arm: pick up the mug"),
+                       ({"frame": "entry", "arm_prompt": False}, "pick up the mug")):
+        pol = SmolVLASkillArmPolicy(transport, "ckpt", frame="entry", server_info=info)
+        pol.reset("left")
+        pol.act(_obs(Te, width=0.08), "left", "pick up the mug", Te)
+        assert sent[-1]["task"] == want and pol.describe()["arm_prompt"] == ("arm_prompt" not in info or info["arm_prompt"])

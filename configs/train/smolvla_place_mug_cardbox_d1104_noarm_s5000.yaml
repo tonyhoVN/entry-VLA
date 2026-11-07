@@ -1,0 +1,55 @@
+# Single-arm SmolVLA (prompt WITHOUT the arm name, 5000 steps) on the VLA phases of RoboTwin place_mug_cardbox (fr3-duo-soft), on the demo set collected
+# 2026-11-04 17:58 (arms start at the fr3 ready joints, no gripper pre-close; "d1104"). Entry-frame state and actions
+# (as the original run, the best in stage 5 round 3), segments start at the entry (no pre-entry frames).
+# Gripper: binary state (1 = opening > 0.5 mm below the 0.08 m max) and direction action (1 = fingers move inward,
+# 0 = outward, else the previous command). Hyperparameters identical to smolvla_place_mug_cardbox.yaml.
+# Prompt: the bare VLA instruction ("pick up the medium beige mug"), no "<arm> arm: " prefix (export --no-arm-prompt);
+# the checkpoint contract stores arm_prompt: false and the policy server / client format tasks to match.
+# Launcher: CFG=<this> NAME=place_mug_cardbox_d1104_noarm_skill_wristhead EXPORT_ARGS="--frame entry --no-arm-prompt" \
+#   bash scripts/smolvla/run_export_train_eval.sh
+# Split by episode, same indices as before (val 14/16/18, test 11/13/17; each has a left-arm episode in the new set).
+# Pipeline (server, entry-VLA root): segmentation scripts/phase_split/run_skill_library_gt.sh (s2gt library), then
+# export once per split (train | val | test):
+#   HF_LEROBOT_HOME=data/smolvla HF_HUB_OFFLINE=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/export_pi05_skill_lerobot.py \
+#     --libraries data/entry_process/fr3duo_soft/skill_library_s2gt --tag qwen38_skill_v1 \
+#     --states data/entry_process/fr3duo_soft/robotwin_states --tasks place_mug_cardbox --labels grounded \
+#     --val-eps 14,16,18 --test-eps 11,13,17 --skill-alias insert=place \
+#     --cameras wrist,head --frame entry --no-arm-prompt --split train --repo-id local/place_mug_cardbox_d1104_noarm_skill_wristhead_train
+# Paths relative to the entry-VLA root on the server. Flags override.
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_train
+  val_root: data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16                   # 16 x 0.06 s = 0.96 s, as the pi0.5 skill runs
+  gripper_state: binary         # 1 = opening < max - closed_margin_m
+  closed_margin_m: 0.0005
+  gripper_action: direction     # inward = close, outward = open
+  gripper_motion_eps_m: 0.0001  # opening change per 0.06 s step below which the previous command holds
+  gripper_max_opening_m: 0.08   # both fingers (2 x export --finger-max-opening 0.04)
+  steps: 5000                   # 5x the 1000-step d1104_bingrip run (user request 2026-11-07)
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # lerobot SmolVLA fine-tuning defaults: action expert + state projection trained
+  train_expert_only: 1
+  device: cuda:1
+  seed: 0
+  num_workers: 4
+  log_every: 10
+  save_every: 1000
+  run_dir: runs/smolvla/place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
+  splits:
+    - val=data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_val
+    - test=data/smolvla/local/place_mug_cardbox_d1104_noarm_skill_wristhead_test
+  device: cuda:1
+  batch_size: 16
+  stride: 1
+  seed: 0
