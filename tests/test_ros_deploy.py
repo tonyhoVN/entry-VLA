@@ -157,8 +157,8 @@ def test_smolvla_reply_from_numpy2_server_unpickles():
 
 
 # ------------------------------------------------------------------ action queue (operational controllers, both phases)
-from rosdeploy.action_queue import (ActionQueue, cubic_resample, fk_poses, joint_trajectory_arrays,  # noqa: E402
-                                    path_steps, run_queue)
+from rosdeploy.action_queue import (ActionQueue, QueueWorker, cubic_resample, fk_poses,  # noqa: E402
+                                    joint_trajectory_arrays, path_steps)
 
 
 def _cubic(t):
@@ -233,31 +233,134 @@ def _T(x):
     return T
 
 
-def test_run_queue_pops_both_arms_each_step_with_gripper_commands():
+def test_worker_tick_pops_both_arms_with_gripper_and_counts_gaps():
     q, clk, sent, grip = ActionQueue(), _Clock(), [], []
+    w = QueueWorker(q, lambda a, T: sent.append((a, T[0, 3])), lambda a: np.eye(4), clk.now, 0.06,
+                    on_gripper=lambda a, g: grip.append((a, g)))
     q.push("left", [_T(0.1), _T(0.2), _T(0.3)], gripper=["open", None, "close"], source="vla")
     q.push("right", [_T(0.5), _T(0.6)], source="free")
-    out = run_queue(q, lambda a, T: sent.append((round(clk.now(), 6), a, T[0, 3])), lambda a: np.eye(4), clk.now,
-                    0.06, on_gripper=lambda a, g: grip.append((a, g)), sleep=clk.sleep)
-    assert out["n_popped"] == {"left": 3, "right": 2} and q.pending() == 0
-    # one pop per arm per slot; slots start every 0.06 s of node time
-    slots = sorted({t for t, _, _ in sent})
-    assert len(slots) == 3 and np.allclose(np.diff(slots), 0.06, atol=2e-3)
-    assert [(a, x) for t, a, x in sent if t == slots[0]] == [("left", 0.1), ("right", 0.5)]
-    assert grip == [("left", "open"), ("left", "close")]       # None keeps the current command
+    w.expect["right"] = True                       # right is in a continuous phase: an empty tick is a gap
+    for _ in range(3):
+        w.tick()
+    assert sent == [("left", 0.1), ("right", 0.5), ("left", 0.2), ("right", 0.6), ("left", 0.3)]
+    assert grip == [("left", "open"), ("left", "close")]         # None keeps the current command
+    assert q.popped == {"left": 3, "right": 2} and w.starved == {"left": 0, "right": 1}
 
 
-def test_run_queue_safety_stop_holds_and_clears():
-    q, clk, held = ActionQueue(), _Clock(), []
+def test_queue_replace_supersedes_pending_actions():
+    q = ActionQueue()
+    q.push("left", [_T(0.1), _T(0.2), _T(0.3)])
+    q.pop("left")
+    assert q.replace("left", [_T(0.7)], gripper="close") == 1
+    a = q.pop("left")
+    assert a.T[0, 3] == 0.7 and a.gripper == "close" and a.source == "vla" and q.popped["left"] == 2
+    with pytest.raises(ValueError):
+        q.push("left", [_T(0.1)], gripper=["shut"])
+
+
+def test_worker_safety_stop_holds_clears_and_blocks_until_seen():
+    q, clk, held, sent = ActionQueue(), _Clock(), [], []
 
     def publish(arm, T):
         if T[0, 3] > 0.25:
             raise SafetyError("step too large")
+        sent.append(T[0, 3])
 
-    q.push("left", [_T(0.1), _T(0.2), _T(0.9), _T(1.0)])
-    q.push("right", [_T(0.5)] * 4)
+    w = QueueWorker(q, publish, lambda a: held.append(a), clk.now, 0.06)
+    q.push("left", [_T(0.1), _T(0.9), _T(0.2)])
+    w.tick()
+    w.tick()                                       # 0.9 fails: both arms hold, queue cleared
+    assert sorted(held) == ["left", "right"] and q.pending() == 0 and w.error is not None
+    q.push("left", [_T(0.2)])                      # pushed before the session saw the error
+    w.tick()
+    assert sent == [0.1] and q.pending() == 0      # nothing more is sent until check()
     with pytest.raises(SafetyError):
-        run_queue(q, publish, lambda a: held.append(a), clk.now, 0.06, sleep=clk.sleep)
-    assert sorted(held) == ["left", "right"] and q.pending() == 0
-    with pytest.raises(ValueError):
-        q.push("left", [_T(0.1)], gripper=["shut"])
+        w.check()
+    assert w.error is None
+
+
+def _fake_session(tmp_path, prefetch, latency_s, dt):
+    """A DeploySession with fake io / policy / controller publish and a real QueueWorker thread (real time)."""
+    import threading
+    import time as _time
+    from rosdeploy.session import DeploySession
+    s = DeploySession(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"), out_dir=str(tmp_path))
+    s.cfg["execution"].update({"step_dt_s": dt, "prefetch_steps": prefetch, "n_action_steps": 8})
+    s.arm, s.gripper_cmd = "left", {"left": None, "right": None}
+    sent = []
+    pose = {"T": _T(0.30)}
+
+    def publish(arm, T):
+        sent.append((_time.monotonic(), arm, T[0, 3]))
+        pose["T"] = T                             # the fake arm tracks perfectly
+
+    s.io = SimpleNamespace(tcp=lambda arm: pose["T"].copy(), opening=lambda arm: 0.08, now=_time.monotonic,
+                           camera=lambda name: SimpleNamespace(rgb=np.zeros((4, 4, 3), np.uint8)))
+
+    class FakeVLA:
+        log = []
+
+        def act(self, arm, instr, wrist, head, T_W_now, T_W_entry, w, fm):
+            _time.sleep(latency_s)                # the policy thinks; the worker keeps popping
+            x0 = pose["T"][0, 3]
+            T = np.stack([_T(x0 + 0.001 * (k + 1)) for k in range(16)])
+            return {"T_rail_handtcp": T, "gripper_open": np.ones(16), "actions": np.zeros((16, 10)),
+                    "state": np.zeros(10), "latency_s": latency_s}
+
+    s.vla = FakeVLA()
+    s.T_W_entry = np.eye(4)
+    s.skill_idx = 0
+    from concurrent.futures import ThreadPoolExecutor
+    s.moveit = SimpleNamespace(gripper=lambda arm, state, wait: None)
+    s._grip_pool = ThreadPoolExecutor(max_workers=1)
+    s.worker = QueueWorker(s.queue, publish, lambda a: pose["T"], _time.monotonic, dt, s._gripper)
+    s.worker.start()
+    return s, sent
+
+
+def test_continuous_loop_keeps_the_queue_fed_and_aligns_chunks(tmp_path):
+    # entry path of 20 targets, then 4 policy queries; latency 2.5 steps < prefetch 5 steps -> no gap expected
+    dt = 0.02
+    s, sent = _fake_session(tmp_path, prefetch=5, latency_s=2.5 * dt, dt=dt)
+    try:
+        s.queue.push("left", [_T(0.20 + 0.005 * i) for i in range(20)], source="free")
+        res = s._vla_loop(4, T_entry_cmd=_T(0.295))
+    finally:
+        s.worker.stop()
+    assert res["safety_stop"] is None and res["starved_ticks_total"] == 0
+    rows = res["steps"]
+    assert rows[0]["queued_from_waypoint"] == 0                 # first chunk appended behind the entry path
+    for r in rows[1:]:                                           # later chunks start at the steps that already ran
+        assert r["queued_from_waypoint"] == r["steps_during_query"] and 1 <= r["steps_during_query"] <= 5
+    # the free-motion targets all ran first, then the VLA targets, one per slot without a long pause
+    xs = [x for _, a, x in sent if a == "left"]
+    assert xs[:20] == pytest.approx([0.20 + 0.005 * i for i in range(20)])
+    times = np.array([tt for tt, a, _ in sent if a == "left"])
+    assert np.max(np.diff(times)) < 3 * dt
+
+
+def test_prefetch_zero_shows_the_gap(tmp_path):
+    # prefetch 0: the query starts only when the queue is empty, so the latency shows up as starved ticks
+    dt = 0.02
+    s, _ = _fake_session(tmp_path, prefetch=0, latency_s=4 * dt, dt=dt)
+    try:
+        s.queue.push("left", [_T(0.20 + 0.005 * i) for i in range(5)], source="free")
+        res = s._vla_loop(2)
+    finally:
+        s.worker.stop()
+    assert res["starved_ticks_total"] >= 4
+
+
+def test_worker_failure_is_reported_not_hung():
+    import time as _time
+    q, held = ActionQueue(), []
+    w = QueueWorker(q, lambda a, T: None, lambda a: held.append(a), _time.monotonic, 0.01,
+                    on_gripper=lambda a, g: 1 / 0)          # a broken callback inside the thread
+    w.start()
+    try:
+        q.push("left", [_T(0.1)] * 3, gripper="close")
+        with pytest.raises(RuntimeError, match="queue worker failed"):
+            w.wait_empty("left", timeout_s=2.0)
+        assert w._thread.is_alive() and sorted(held) == ["left", "right"]
+    finally:
+        w.stop()

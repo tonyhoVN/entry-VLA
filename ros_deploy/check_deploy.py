@@ -10,7 +10,8 @@
               targets (offsets of --cart-step-m) through the same queue; moves the robot
   --entry     one entry prediction (config entry.mode) on the live frame 0 and MoveIt planning of its candidates
               (planning only, no execution)
-  --vla       handoff + ONE policy query and its execution (needs the SmolVLA server); moves the robot
+  --vla       entry motion and ONE policy query without a stop (run_skill with 1 query; needs the SmolVLA server);
+              moves the robot
 
 Run from the entryVLA root in a shell with ROS 2 (and the dual_arm_ws overlay) sourced, with the simulator (or
 robot) and `ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py` running:
@@ -67,7 +68,7 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
             s.queue.clear(arm)
             row["queue"] = s.queue_plan(arm, r)
             try:
-                row["run"] = s.run_queue()
+                row["run"] = s.wait_queue()
             except SafetyError as ex:            # the arm holds its measured pose
                 row["safety_stop"] = str(ex)
             # error right when the last target was sent (tracking lag), then after settling
@@ -96,7 +97,7 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
     track = []
     for T in path:
         s.queue.push(arm, [T] * 5, source="check")
-        s.run_queue()
+        s.wait_queue()
         track.append(np.round((s.io.tcp(arm)[:3, 3] - T[:3, 3]) * 1e3, 1).tolist())
     s.io.sleep(2.0)
     drift = np.round((s.io.tcp(arm)[:3, 3] - path[-1][:3, 3]) * 1e3, 1).tolist()
@@ -131,7 +132,8 @@ def main():
         return
     s = DeploySession(a.config, a.out)
     try:
-        show("connect", s.connect())
+        # the SmolVLA client is only needed (and connected at start) for --vla
+        show("connect", s.connect(vla=a.vla))
         show("observe", s.observe())
         show("tcp benchmark (fk vs tf)", s.benchmark_tcp(a.arm, a.bench_n))
         show("joint hold (peak-to-peak)", s.record("hold_check", hold_check(s, a.hold_s)))
@@ -142,11 +144,8 @@ def main():
             show("entry", s.predict_entry(a.skill))
             show("plan", s.plan_entry())
         if a.vla:
-            show("prepare entry (interpolated path in the queue)", s.prepare_entry())
-            show("execute entry", s.execute_entry())
-            show("handoff", s.handoff())
-            s.vla_query()
-            show("vla step", s.vla_execute())
+            show("prepare entry (interpolated path, entry frame, policy reset)", s.prepare_entry())
+            show("entry motion + 1 VLA query, no stop", s.run_skill(n_calls=1))
             show("end vla", s.end_vla())
         print(f"\nrecords in {s.out}")
     finally:

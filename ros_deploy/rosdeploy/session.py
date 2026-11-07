@@ -1,12 +1,16 @@
 """One deployment session: every stage is one method that stores its output, so a notebook can run, inspect and
 re-run the stages one by one. Records go to <out_root>/<timestamp>/ (stage JSONs, frame-0 npz, VLA chunks).
 
-Stages: connect (activates both arms' Cartesian controllers, once) -> observe (+ TCP source benchmark) -> frame0 ->
-predict_entry -> plan_entry -> prepare_entry -> execute_entry -> handoff (stop, settle, flush, reset the policy) ->
-vla_query / vla_execute / vla_run -> end_vla (hold) -> lift / ready.
+Stages: connect (activates both arms' Cartesian controllers, starts the queue worker, connects the SmolVLA client)
+-> observe (+ TCP source benchmark) -> frame0 -> predict_entry -> plan_entry -> prepare_entry (interpolated entry
+path, entry frame, policy reset; no motion) -> run_skill (entry motion and VLA phase without a stop) -> end_vla ->
+lift / ready. Step-by-step debugging instead of run_skill: execute_entry -> vla_query -> vla_execute (these stop
+between steps).
 
-Every arm motion goes through one ActionQueue (rosdeploy.action_queue) popped every execution.step_dt_s by the
-operational-space controllers: interpolated MoveIt plans in free motion, the policy's waypoints in the VLA phase.
+Every arm motion goes through one ActionQueue (rosdeploy.action_queue). A QueueWorker thread pops it every
+execution.step_dt_s from connect to close; the session only adds targets. In run_skill the first policy query starts
+while the last `prefetch_steps` entry targets are still playing, and each later query starts while the last
+`prefetch_steps` targets of the previous chunk play, so the arm does not wait for the policy.
 """
 
 from __future__ import annotations
@@ -53,6 +57,10 @@ def validate(cfg: Dict) -> None:
     e = cfg["execution"]
     if not (1 <= int(e["vla_calls"]) <= 200 and 1 <= int(e["n_action_steps"]) <= 50 and 0.01 <= float(e["step_dt_s"]) <= 1.0):
         raise ValueError("execution: vla_calls in [1, 200], n_action_steps in [1, 50], step_dt_s in [0.01, 1]")
+    if e.get("handoff", "continuous") not in ("continuous", "settle"):
+        raise ValueError("execution.handoff must be continuous or settle")
+    if not 0 <= int(e.get("prefetch_steps", 0)) <= int(e["n_action_steps"]):
+        raise ValueError("execution.prefetch_steps in [0, n_action_steps]")
     s = cfg["safety"]
     if not (0 < float(s["max_step_m"]) <= 0.2 and 0 < float(s["max_step_rad"]) <= 1.0):
         raise ValueError("safety: max_step_m in (0, 0.2], max_step_rad in (0, 1]")
@@ -85,12 +93,16 @@ class DeploySession:
         self.records: Dict[str, Dict] = {}
         self.arm: Optional[str] = None
         self.skill_idx = 0
-        self.io = self.switch = self.moveit = self.cart = self.vla = None
+        self.io = self.switch = self.moveit = self.cart = self.vla = self.worker = None
+        self._grip_pool = None                     # one thread for MoveIt gripper calls (never blocks the worker)
+        self.gripper_errors: List[Dict] = []
+        self.vla_steps: List[Dict] = []
         self.T_W_entry: Optional[np.ndarray] = None
         self.gripper_cmd: Dict[str, Optional[str]] = {"left": None, "right": None}
         self.queue = ActionQueue()                 # EE targets + gripper commands of both arms, popped every step_dt_s
         self.plan = None
         self.prep: Optional[Dict] = None           # the last interpolated plan (for plots)
+        self.entry_path: Optional[np.ndarray] = None   # prepared entry targets, queued by run_skill / execute_entry
 
     # ------------------------------------------------------------ bookkeeping
     def record(self, stage: str, data: Dict) -> Dict:
@@ -103,7 +115,9 @@ class DeploySession:
         return self.cfg["skills"][self.skill_idx]
 
     # ------------------------------------------------------------ stage 0: connect
-    def connect(self, timeout_s: float = 15.0) -> Dict:
+    def connect(self, timeout_s: float = 15.0, vla: bool = True) -> Dict:
+        """ROS node and clients, Cartesian controllers on, queue worker running, SmolVLA client connected (vla=False
+        skips the client, e.g. for motion checks without the policy server)."""
         from .motion import CartesianCommander, ControllerSwitcher, make_moveit
         from .ros_io import RobotIO
         self.io = RobotIO(self.cfg)
@@ -119,7 +133,18 @@ class DeploySession:
         self.moveit.wait_ready(timeout_s)
         # the operational-space controllers run the whole session: activate them now (no switch later)
         ops = self.activate_operational()
-        return self.record("connect", {"controllers": self.switch.states(), "operational": ops,
+        # the queue worker pops every step_dt_s from now until close (an empty queue sends nothing)
+        from concurrent.futures import ThreadPoolExecutor
+        self._grip_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gripper")
+        self.worker = self.cart.make_worker(self.queue, float(self.cfg["execution"]["step_dt_s"]), self._gripper)
+        self.worker.start()
+        # the policy client is set up now, so the VLA phase starts without connecting or loading anything
+        vinfo = None
+        if vla:
+            from .vla import SmolVLAClient
+            self.vla = SmolVLAClient(self.cfg)
+            vinfo = {k: self.vla.info.get(k) for k in ("checkpoint", "frame", "gripper_state")}
+        return self.record("connect", {"controllers": self.switch.states(), "operational": ops, "vla_server": vinfo,
                                        "urdf_source": self.io.urdf_source,
                                        "srdf_states": sorted(f"{g}/{s}" for g, s in self.moveit.named),
                                        "moveit_backend": self.cfg["moveit"].get("backend", "moveit_py"),
@@ -137,38 +162,68 @@ class DeploySession:
 
     # ------------------------------------------------------------ queue helpers
     def _gripper(self, arm: str, want: str) -> None:
-        """Queue callback: MoveIt open / close only when the command flips (non-blocking, the queue keeps its period)."""
+        """Worker callback: MoveIt open / close only when the command flips. The MoveIt call (a short plan, then a
+        non-blocking execution) runs in the gripper thread, so the worker keeps its period."""
         if want != self.gripper_cmd[arm]:
-            self.moveit.gripper(arm, want, wait=False)
             self.gripper_cmd[arm] = want
+            fut = self._grip_pool.submit(self.moveit.gripper, arm, want, False)
+            # a failed MoveIt gripper call is recorded (it does not stop the arm motion)
+            fut.add_done_callback(lambda f, a=arm, g=want: f.exception() and self.gripper_errors.append(
+                {"arm": a, "cmd": g, "error": repr(f.exception())}))
 
-    def run_queue(self) -> Dict:
-        """Pop the queued actions of both arms every step_dt_s (node clock) until the queue is empty."""
-        return self.cart.run_queue(self.queue, float(self.cfg["execution"]["step_dt_s"]), self._gripper)
+    def wait_queue(self, arm: Optional[str] = None, timeout_s: float = 120.0) -> Dict:
+        """Block (the cell, not the arm) until the worker has popped every queued action; re-raises a safety stop."""
+        t0 = self.io.now()
+        self.worker.wait_empty(arm, timeout_s)
+        return {"exec_s": self.io.now() - t0}
 
-    def queue_plan(self, arm: str, plan: Dict, source: str = "free") -> Dict:
-        """Coarse MoveIt joint trajectory -> cubic resampling every step_dt_s -> FK -> hand_tcp targets in the queue.
-        Returns the fine path (times, joints, poses) and the largest step between targets (what the safety check
-        will see; the first step is from the measured TCP)."""
+    def queue_plan(self, arm: str, plan: Dict, source: str = "free", push: bool = True) -> Dict:
+        """Coarse MoveIt joint trajectory -> cubic resampling every step_dt_s -> FK -> hand_tcp targets (queued when
+        push=True; the worker starts popping them at once). Returns the fine path (times, joints, poses) and the
+        largest step between targets (what the safety check will see; the first step is from the measured TCP)."""
         dt = float(self.cfg["execution"]["step_dt_s"])
         names, t, q, qd = joint_trajectory_arrays(plan["trajectory"].joint_trajectory)
         t_fine, q_fine = cubic_resample(t, q, qd, dt)        # one joint vector per step_dt_s, last one = the goal
         poses = self.io.fk_path(arm, names, q_fine)          # hand_tcp in rail_link (URDF FK)
         dp, dr = path_steps(self.io.tcp(arm), poses)
-        self.queue.push(arm, poses, gripper=None, source=source)
+        if push:
+            self.queue.push(arm, poses, gripper=None, source=source)
         self.prep = {"arm": arm, "names": names, "t_coarse": t, "q_coarse": q, "t": t_fine, "q": q_fine, "poses": poses}
         return {"arm": arm, "n_coarse": len(t), "n_fine": len(t_fine), "duration_s": float(t_fine[-1]),
                 "velocities_from_plan": qd is not None, "max_step_m": dp, "max_step_deg": float(np.degrees(dr)),
                 "queued": self.queue.pending(arm)}
 
     def _run_and_settle(self, arms) -> Dict:
-        """Run the queue; on a safety stop the arms already hold their measured pose. Then settle every arm."""
+        """Wait for the queue to drain; on a safety stop the arms already hold their measured pose. Then settle every
+        arm (used by the retreat moves and the step-by-step mode, not between free motion and the VLA phase)."""
         try:
-            run, err = self.run_queue(), None
+            run, err = self.wait_queue(), None
         except SafetyError as ex:
             run, err = None, str(ex)
+            self.queue.clear()
         st = {a: self.settle(a) for a in arms}
         return {"run": run, "safety_stop": err, "settle": st}
+
+    def settle(self, arm: Optional[str] = None) -> Dict:
+        """Wait until the arm is still: joint speeds below settle_vel for settle_time (node clock), then flush.
+        Not used between free motion and the VLA phase in handoff 'continuous' mode."""
+        e = self.cfg["execution"]
+        names = [f"{arm or self.arm}_fr3_joint{i}" for i in range(1, 8)]
+        t0, still_since = self.io.now(), None
+        while self.io.now() - t0 < float(e["settle_timeout_s"]):
+            js = self.io.joints
+            idx = [js.names.index(n) for n in names if n in js.names]
+            v = float(np.abs(js.velocity[idx]).max()) if len(js.velocity) else 0.0
+            if v < float(e["settle_vel_rad_s"]):
+                still_since = still_since or self.io.now()
+                if self.io.now() - still_since >= float(e["settle_time_s"]):
+                    break
+            else:
+                still_since = None
+            time.sleep(0.01)
+        settled = still_since is not None and self.io.now() - still_since >= float(e["settle_time_s"])
+        self.io.sleep(float(e["flush_s"]))           # newer camera / joint messages than the stop
+        return {"settled": settled, "settle_s": self.io.now() - t0}
 
     # ------------------------------------------------------------ stage 1: observation
     def observe(self, wait_cameras_s: float = 15.0) -> Dict:
@@ -248,79 +303,158 @@ class DeploySession:
         return self.record(f"plan_{self.skill['id']}", {"arm": self.arm, "tried": tried, "planned": self.plan is not None})
 
     def prepare_entry(self) -> Dict:
-        """Interpolate the entry plan and fill the queue (no motion yet): cubic resampling at step_dt_s + FK."""
+        """Get everything ready for the skill, without moving: the interpolated entry path (cubic resampling at
+        step_dt_s + FK), the entry frame of the policy, and the policy reset.
+
+        Entry frame: with execution.handoff 'continuous' it is the commanded entry pose (FK of the plan's last
+        point), known before the arm arrives; with 'settle' it is re-measured after the arm has stopped."""
         if self.plan is None:
             raise RuntimeError("no successful plan (plan_entry first)")
-        self.queue.clear(self.arm)
-        q = self.queue_plan(self.arm, self.plan)
+        if self.vla is None:
+            raise RuntimeError("no SmolVLA client (connect(vla=True))")
+        q = self.queue_plan(self.arm, self.plan, push=False)
+        self.entry_path = self.prep["poses"]
         # FK of the plan's last point vs the candidate: what MoveIt's goal tolerance / IK left over
-        dp, dr = pose_step(self.prep["poses"][-1], self.plan_cand["T_rail_handtcp"])
-        return self.record(f"prepare_{self.skill['id']}", {**q, "plan_end_vs_goal_m": dp,
-                                                           "plan_end_vs_goal_deg": float(np.degrees(dr))})
+        dp, dr = pose_step(self.entry_path[-1], self.plan_cand["T_rail_handtcp"])
+        self.T_W_entry = self.fm.rt_tcp_W(self.entry_path[-1])
+        self.vla.reset(self.arm, int(self.cfg["seed"]))       # a fresh policy history for this skill
+        self.vla_steps = []
+        rec = {**q, "plan_end_vs_goal_m": dp, "plan_end_vs_goal_deg": float(np.degrees(dr)),
+               "entry_rt_tcp_W_xyz": self.T_W_entry[:3, 3], "handoff": self.cfg["execution"].get("handoff", "continuous")}
+        w = self.io.opening(self.arm)
+        thr = float(self.cfg["vla"]["max_opening_m"]) - float(self.cfg["vla"]["closed_margin_m"])
+        if w < thr and self.gripper_cmd[self.arm] != "close":
+            rec["warning"] = SRDF_OPEN_WARNING.format(w=w, thr=thr, state=self.vla.state_gripper(w))
+        return self.record(f"prepare_{self.skill['id']}", rec)
 
-    def execute_entry(self) -> Dict:
-        """Pop the queued entry path every step_dt_s through the Cartesian controller, settle, measure the arrival."""
-        if not self.queue.pending(self.arm):
+    # ------------------------------------------------------------ stage 5: entry motion + VLA phase, no stop
+    def run_skill(self, n_calls: Optional[int] = None, progress=None) -> Dict:
+        """Entry motion and VLA phase as one continuous stream of targets.
+
+        1. The interpolated entry path goes into the queue (the worker starts popping it).
+        2. handoff 'continuous' (default): no stop. The first policy query starts when `prefetch_steps` entry targets
+           are left, so its latency is covered by the end of the entry motion; its waypoints are appended behind the
+           entry path. handoff 'settle': the queue drains, the arm settles, the entry frame is re-measured and the
+           policy reset (the evaluation protocol's stop / settle / flush), then the VLA phase starts.
+        3. The VLA loop (see vla_run) keeps the queue fed for `n_calls` queries."""
+        if self.entry_path is None:
             self.prepare_entry()
+        arm, e = self.arm, self.cfg["execution"]
+        mode = e.get("handoff", "continuous")
+        self.worker.expect[arm] = True                 # from here an empty queue counts as a gap in the motion
+        self.queue.clear(arm)
+        self.queue.push(arm, self.entry_path, source="free")
+        T_entry_cmd, path_len = self.entry_path[-1], len(self.entry_path)
+        self.entry_path = None                         # used up; the next skill prepares its own
+        trans: Dict = {"handoff": mode, "entry_targets": path_len}
+        if mode == "settle":
+            try:
+                self.wait_queue(arm)
+            except SafetyError as ex:
+                self.worker.expect[arm] = False
+                self.queue.clear()
+                return self.record(f"run_{self.skill['id']}", {**trans, "safety_stop": {"query": None, "reason": str(ex)}})
+            self.worker.expect[arm] = False            # the stop is intended here
+            trans["settle"] = self.settle()
+            self.T_W_entry = self.fm.rt_tcp_W(self.cart.hold(arm))
+            self.vla.reset(arm, int(self.cfg["seed"]))
+            self.worker.expect[arm] = True
+        res = self._vla_loop(n_calls, progress, T_entry_cmd=T_entry_cmd)
+        return self.record(f"run_{self.skill['id']}", {**trans, **res})
+
+    def _vla_loop(self, n_calls: Optional[int], progress=None, T_entry_cmd: Optional[np.ndarray] = None) -> Dict:
+        """Query the policy `n_calls` times while the worker keeps popping.
+
+        Each query starts when the arm's queue is down to `prefetch_steps` targets (0 = when it is empty). The first
+        chunk is appended (the targets still queued are the end of the entry motion, or nothing). A later chunk
+        replaces the rest of the previous one: its waypoint 0 is the step right after its observation, and k steps
+        ran while the policy was thinking, so it is queued from waypoint k (n_action_steps waypoints)."""
+        arm, e = self.arm, self.cfg["execution"]
+        n_calls = int(n_calls or e["vla_calls"])
+        n, pre = int(e["n_action_steps"]), int(e.get("prefetch_steps", 0))
+        self.worker.expect[arm] = True
+        stop, first = None, {}
+        i = -1
+        try:
+            for i in range(n_calls):
+                # 1. let the queue run down to `pre` targets: the policy's latency is hidden behind them
+                self.worker.wait_until(lambda: self.queue.pending(arm) <= pre)
+                c0, s0, pend0 = self.queue.popped[arm], self.worker.starved[arm], self.queue.pending(arm)
+                T_meas = self.io.tcp(arm)
+                track = pose_step(T_meas, self.worker.last.get(arm, T_meas))
+                if i == 0 and T_entry_cmd is not None:
+                    # the arm's distance to the entry pose when the policy first looks (it may still be moving)
+                    d = pose_step(T_meas, T_entry_cmd)
+                    first = {"entry_err_at_first_query_m": d[0], "entry_err_at_first_query_deg": float(np.degrees(d[1]))}
+                # 2. observation + policy call (the worker keeps popping meanwhile)
+                ch = self.vla_query()
+                k = self.queue.popped[arm] - c0                 # steps that ran while the policy was thinking
+                start = 0 if i == 0 else min(k, len(ch["T_rail_handtcp"]) - 1)
+                sl = slice(start, start + n)
+                grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][sl]]
+                self.worker.check()                             # a safety stop during the query ends the loop
+                # 3. first chunk: append behind what is left; later chunks: replace the rest of the previous one
+                if i == 0:
+                    self.queue.push(arm, ch["T_rail_handtcp"][sl], gripper=grip, source="vla")
+                else:
+                    self.queue.replace(arm, ch["T_rail_handtcp"][sl], gripper=grip, source="vla")
+                row = {"query": len(self.vla_steps), "latency_s": ch["latency_s"], "steps_during_query": k,
+                       "queued_from_waypoint": start, "pending_at_query": pend0,
+                       "starved_ticks": self.worker.starved[arm] - s0,
+                       "track_err_m": track[0], "track_err_deg": float(np.degrees(track[1])),
+                       "gripper_cmd": self.gripper_cmd[arm], "opening_m": ch["obs"]["opening_m"]}
+                self.vla_steps.append(row)
+                self._save_chunk(ch, row["query"])
+                if progress:
+                    progress(i, row)
+            self.wait_queue(arm)                                # the last chunk runs to its end
+        except SafetyError as ex:                               # the arms already hold their measured pose
+            stop = {"query": i, "reason": str(ex)}
+            self.queue.clear()
+        finally:
+            self.worker.expect[arm] = False
+        return {"arm": arm, "n_calls": n_calls, "prefetch_steps": pre, **first, "safety_stop": stop,
+                "gripper_errors": list(self.gripper_errors),
+                "starved_ticks_total": int(sum(r["starved_ticks"] for r in self.vla_steps)),
+                "steps": self.vla_steps, "client_log": self.vla.log[-n_calls:]}
+
+    def _save_chunk(self, ch: Dict, query: int) -> None:
+        np.savez_compressed(os.path.join(self.out, f"vla_{self.skill['id']}_{query:03d}.npz"),
+                            actions=ch["actions"], state=ch["state"], T_rail_handtcp=ch["T_rail_handtcp"],
+                            wrist=ch["obs"]["wrist"], head=ch["obs"]["head"])
+
+    def vla_run(self, n_calls: Optional[int] = None, progress=None) -> Dict:
+        """Continuous VLA phase from wherever the arm is (e.g. after the step-by-step cells), same loop as run_skill."""
+        return self.record(f"vla_{self.skill['id']}", self._vla_loop(n_calls, progress))
+
+    # ------------------------------------------------------------ step-by-step debugging (stops between steps)
+    def execute_entry(self) -> Dict:
+        """Debug: queue the entry path, wait until it has been popped, settle, measure the arrival. With handoff
+        'settle', the entry frame is then re-measured and the policy reset."""
+        if self.entry_path is None:
+            self.prepare_entry()
+        self.queue.clear(self.arm)
+        self.queue.push(self.arm, self.entry_path, source="free")
+        T_goal = self.entry_path[-1]
+        self.entry_path = None
         r = self._run_and_settle([self.arm])
         T = self.io.tcp(self.arm)
         dp, dr = pose_step(T, self.plan_cand["T_rail_handtcp"])
-        rec = {**r, "arrival_err_m": dp, "arrival_err_deg": float(np.degrees(dr))}
+        rec = {**r, "arrival_err_m": dp, "arrival_err_deg": float(np.degrees(dr)),
+               "arrival_vs_last_target_m": pose_step(T, T_goal)[0]}
         tol = self.cfg["execution"]
         if dp > float(tol["arrival_tol_m"]) or dr > float(tol["arrival_tol_rad"]):
             rec["warning"] = (f"arrival error {dp * 1e3:.1f} mm / {np.degrees(dr):.1f} deg above "
                               f"{float(tol['arrival_tol_m']) * 1e3:.0f} mm / {np.degrees(float(tol['arrival_tol_rad'])):.1f} deg")
+        if self.cfg["execution"].get("handoff", "continuous") == "settle":
+            self.T_W_entry = self.fm.rt_tcp_W(self.cart.hold(self.arm))
+            self.vla.reset(self.arm, int(self.cfg["seed"]))
         self.record(f"execute_{self.skill['id']}", rec)
         if r["safety_stop"]:
             raise SafetyError(f"entry motion stopped: {r['safety_stop']} (record execute_{self.skill['id']})")
         return rec
 
-    # ------------------------------------------------------------ stage 5: handoff
-    def settle(self, arm: Optional[str] = None) -> Dict:
-        """Stop and settle: arm joint speeds below settle_vel for settle_time (node clock), then flush."""
-        e = self.cfg["execution"]
-        names = [f"{arm or self.arm}_fr3_joint{i}" for i in range(1, 8)]
-        t0, still_since = self.io.now(), None
-        while self.io.now() - t0 < float(e["settle_timeout_s"]):
-            js = self.io.joints
-            idx = [js.names.index(n) for n in names if n in js.names]
-            v = float(np.abs(js.velocity[idx]).max()) if len(js.velocity) else 0.0
-            if v < float(e["settle_vel_rad_s"]):
-                still_since = still_since or self.io.now()
-                if self.io.now() - still_since >= float(e["settle_time_s"]):
-                    break
-            else:
-                still_since = None
-            time.sleep(0.01)
-        settled = still_since is not None and self.io.now() - still_since >= float(e["settle_time_s"])
-        self.io.sleep(float(e["flush_s"]))           # newer camera / joint messages than the stop
-        return {"settled": settled, "settle_s": self.io.now() - t0}
-
-    def handoff(self) -> Dict:
-        """Planner -> VLA: settle, empty the queue, hold the measured TCP (the same Cartesian controller keeps running),
-        record the entry TCP, reset the policy history."""
-        st = self.settle()
-        self.queue.clear(self.arm)
-        ctrl = self.switch.arm_states((self.arm,))
-        cart = self.cfg["controllers"]["cartesian"].format(arm=self.arm)
-        if ctrl.get(cart) != "active":
-            raise RuntimeError(f"{cart} is {ctrl.get(cart)}: run s.activate_operational() (connect does it)")
-        T_hold = self.cart.hold(self.arm)
-        self.T_W_entry = self.fm.rt_tcp_W(T_hold)
-        if self.vla is None:
-            from .vla import SmolVLAClient
-            self.vla = SmolVLAClient(self.cfg)
-        self.vla.reset(self.arm, int(self.cfg["seed"]))
-        self.vla_steps: List[Dict] = []
-        w = self.io.opening(self.arm)
-        rec = {**st, "controllers": ctrl, "entry_rt_tcp_W_xyz": self.T_W_entry[:3, 3], "opening_m": w,
-               "vla_server": {k: self.vla.info.get(k) for k in ("checkpoint", "frame", "gripper_state")}}
-        thr = float(self.cfg["vla"]["max_opening_m"]) - float(self.cfg["vla"]["closed_margin_m"])
-        if w < thr and self.gripper_cmd[self.arm] != "close":
-            rec["warning"] = SRDF_OPEN_WARNING.format(w=w, thr=thr, state=self.vla.state_gripper(w))
-        return self.record(f"handoff_{self.skill['id']}", rec)
-
-    # ------------------------------------------------------------ stage 6: VLA
+    # ------------------------------------------------------------ stage 6 (debug): one VLA query at a time
     def observe_vla(self):
         v = self.cfg["vla"]
         wrist = self.io.camera(v["wrist_cameras"][self.arm]).rgb
@@ -336,8 +470,8 @@ class DeploySession:
         return self.chunk
 
     def vla_execute(self, chunk: Optional[Dict] = None) -> Dict:
-        """Queue the first n_action_steps waypoints of a chunk as they are (already spaced by step_dt_s, no
-        interpolation), each with its binary gripper command, and pop them every step_dt_s."""
+        """Debug: queue the first n_action_steps waypoints of a chunk as they are (no interpolation), each with its
+        binary gripper command, and wait until the worker has popped them (the arm then holds the last one)."""
         ch = chunk or self.chunk
         e = self.cfg["execution"]
         n = min(int(e["n_action_steps"]), len(ch["T_rail_handtcp"]))
@@ -346,41 +480,21 @@ class DeploySession:
         self.queue.push(self.arm, ch["T_rail_handtcp"][:n], gripper=grip, source="vla")
         t0 = self.io.now()
         try:
-            self.run_queue()
+            self.wait_queue(self.arm)
             err = None
         except SafetyError as ex:                      # the arm already holds its measured pose
             err = str(ex)
+            self.queue.clear()
         T_end = self.io.tcp(self.arm)
         dp, dr = pose_step(T_end, ch["T_rail_handtcp"][n - 1])
         row = {"query": len(self.vla_steps), "n_executed": n, "latency_s": ch["latency_s"], "exec_s": self.io.now() - t0,
                "track_err_m": dp, "track_err_deg": float(np.degrees(dr)), "gripper_cmd": self.gripper_cmd[self.arm],
                "opening_m": self.io.opening(self.arm), "safety_stop": err}
         self.vla_steps.append(row)
-        np.savez_compressed(os.path.join(self.out, f"vla_{self.skill['id']}_{row['query']:03d}.npz"),
-                            actions=ch["actions"], state=ch["state"], T_rail_handtcp=ch["T_rail_handtcp"],
-                            wrist=ch["obs"]["wrist"], head=ch["obs"]["head"])
+        self._save_chunk(ch, row["query"])
         if err:
             raise SafetyError(err)
         return row
-
-    def vla_run(self, n_calls: Optional[int] = None, progress=None) -> Dict:
-        """Continuous execution: query + execute, n_calls times (TASK.md: 20, no termination check)."""
-        n_calls = int(n_calls or self.cfg["execution"]["vla_calls"])
-        stop = None
-        for i in range(n_calls):
-            self.vla_query()
-            try:
-                row = self.vla_execute()
-            except SafetyError as ex:
-                # the arm already holds its measured pose; end the loop but keep the record (and the next cells)
-                stop = {"query": i, "reason": str(ex)}
-                if progress:
-                    progress(i, self.vla_steps[-1])
-                break
-            if progress:
-                progress(i, row)
-        return self.record(f"vla_{self.skill['id']}", {"arm": self.arm, "n_calls": n_calls, "safety_stop": stop,
-                                                        "steps": self.vla_steps, "client_log": self.vla.log[-n_calls:]})
 
     def end_vla(self) -> Dict:
         """End of the VLA phase: empty the queue and hold the measured pose (no controller switch)."""
@@ -418,11 +532,16 @@ class DeploySession:
         return self.record("ready", out)
 
     def stop(self) -> Dict:
-        """Emergency / reset: drop every queued action and hold both arms at their measured pose."""
+        """Emergency / reset: drop every queued action and hold both arms at their measured pose (the worker keeps
+        running with an empty queue)."""
         self.queue.clear()
         return {a: self.cart.hold(a)[:3, 3].round(4).tolist() for a in ("left", "right")}
 
     def close(self):
+        if self.worker is not None:
+            self.worker.stop()                 # no more targets; the controllers keep the last one
+        if self._grip_pool is not None:
+            self._grip_pool.shutdown(wait=False)
         if self.vla is not None:
             self.vla.close()
         if self.moveit is not None:

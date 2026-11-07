@@ -7,7 +7,8 @@
 * Free motion: MoveIt only plans (two Python backends, ``moveit.backend``: ``moveit_py``, MoveItCpp in this process,
   default; ``action``, move_group's ``/move_action`` plan-only goals). The plan is resampled and turned into
   Cartesian targets by rosdeploy.action_queue; the arm trajectory controllers never execute it.
-* Targets of both phases go through one ActionQueue, popped every ``execution.step_dt_s`` (CartesianCommander).
+* Targets of both phases go through one ActionQueue, popped every ``execution.step_dt_s`` by a QueueWorker thread
+  that runs from connect to close (CartesianCommander.make_worker).
 * Gripper: MoveIt group ``<arm>_hand``, SRDF named state ``open`` / ``close`` (executed by ``<arm>_hand_controller``).
 """
 
@@ -465,11 +466,10 @@ class CartesianCommander:
         self.publish(arm, T, check=False)
         return T
 
-    def run_queue(self, queue, dt: float, on_gripper=None) -> Dict:
-        """Pop one queued action per arm every ``dt`` seconds of node time until the queue is empty
-        (rosdeploy.action_queue.run_queue: on a SafetyError the arms hold their measured pose and the queue is
-        cleared)."""
-        from .action_queue import run_queue
-        return run_queue(queue, self.publish, self.hold, self.io.now, dt, on_gripper,
-                         resend=lambda arm, T: self.publish(arm, T, check=False),
-                         resend_period_s=float(self.cfg["controllers"].get("resend_period_s", 0.0)))
+    def make_worker(self, queue, dt: float, on_gripper=None):
+        """The QueueWorker thread that pops ``queue`` every ``dt`` seconds of node time into these publishers (on a
+        SafetyError the arms hold their measured pose and the queue is cleared)."""
+        from .action_queue import QueueWorker
+        return QueueWorker(queue, self.publish, self.hold, self.io.now, dt, on_gripper,
+                           resend=lambda arm, T: self.publish(arm, T, check=False),
+                           resend_period_s=float(self.cfg["controllers"].get("resend_period_s", 0.0)))
