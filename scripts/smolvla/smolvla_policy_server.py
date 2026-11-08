@@ -164,7 +164,12 @@ def main():
     with Listener(("localhost", a.port), authkey=a.authkey.encode()) as lst:
         print(f"listening on {a.port}", flush=True)
         while True:
-            conn = lst.accept()
+            try:
+                conn = lst.accept()
+            except (EOFError, ConnectionResetError, OSError) as e:
+                # a connection that closes before the authkey handshake (e.g. a port check) must not end the server
+                print(f"handshake failed ({type(e).__name__}), still listening", flush=True)
+                continue
             print("client connected", flush=True)
             try:
                 while True:

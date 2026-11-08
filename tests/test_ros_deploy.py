@@ -514,3 +514,51 @@ def test_vla_client_task_follows_server_arm_prompt(monkeypatch, arm_prompt, expe
     assert sent["task"] == expected
     assert sent["state"][9] == 0.0                            # binary state: fully open -> 0
     assert out["T_rail_handtcp"].shape == (16, 4, 4)
+
+
+# ------------------------------------------------------------------ ground-truth success (rosdeploy.success)
+def _success_layout(yaw_deg=-90.0):
+    """Box at (1, 2, 0.8) rotated about z, scale 0.2 (body x in [-0.103, 0.095], y in [-0.139, 0.140])."""
+    import math
+    h = math.radians(yaw_deg) / 2
+    return {"world": {"cardbox_037_box": {"xyz": [1.0, 2.0, 0.8], "quat_wxyz": [math.cos(h), 0, 0, math.sin(h)],
+                                          "scale": 0.2}}}
+
+
+def _upright_q_xyzw():
+    # mug model +y -> world +z: +90 deg about x (quaternion xyzw)
+    import math
+    return [math.sin(math.pi / 4), 0.0, 0.0, math.cos(math.pi / 4)]
+
+
+def test_success_mug_on_box_floor_upright_open():
+    from rosdeploy.success import evaluate
+    lay = _success_layout()
+    floor_z = 0.8 - 0.189 * 0.2
+    poses = [{"t": 0.0, "p": [1.3, 2.0, 0.741], "q_xyzw": _upright_q_xyzw()},
+             {"t": 5.0, "p": [1.3, 2.0, 0.95], "q_xyzw": _upright_q_xyzw()},
+             {"t": 9.0, "p": [1.01, 2.0, floor_z + 0.01], "q_xyzw": _upright_q_xyzw()}]
+    r = evaluate(lay, poses, np.zeros(3), {"left": 0.07, "right": 0.07}, 0.064)
+    assert r["success"] and r["inside_xy"] and r["on_floor"] and r["upright"] and r["lifted"]
+    # a closed gripper fails the same pose
+    assert not evaluate(lay, poses, np.zeros(3), {"left": 0.07, "right": 0.01}, 0.064)["success"]
+
+
+def test_success_fails_outside_tipped_or_on_table():
+    from rosdeploy.success import evaluate
+    lay = _success_layout()
+    q_up = _upright_q_xyzw()
+    op = {"left": 0.07, "right": 0.07}
+    start = {"t": 0.0, "p": [1.3, 2.0, 0.741], "q_xyzw": q_up}
+    # still on the table next to the box: not inside, not on the floor, not lifted
+    r = evaluate(lay, [start, dict(start, t=9.0)], np.zeros(3), op, 0.064)
+    assert not r["success"] and not r["inside_xy"] and not r["lifted"]
+    # inside the box but lying on its side (model +y horizontal)
+    floor_z = 0.8 - 0.189 * 0.2
+    r = evaluate(lay, [start, {"t": 9.0, "p": [1.0, 2.0, floor_z], "q_xyzw": [0, 0, 0, 1]}], np.zeros(3), op, 0.064)
+    assert r["inside_xy"] and r["on_floor"] and not r["upright"] and not r["success"]
+    # the box is rotated -90 deg about z: box x is world -y, so 0.12 m along world x (box -y) is still inside
+    r = evaluate(lay, [start, {"t": 9.0, "p": [1.09, 2.0, floor_z], "q_xyzw": q_up}], np.zeros(3), op, 0.064)
+    assert r["inside_xy"]
+    r = evaluate(lay, [start, {"t": 9.0, "p": [1.0, 2.09, floor_z], "q_xyzw": q_up}], np.zeros(3), op, 0.064)
+    assert not r["inside_xy"]                         # 0.09 along world y = box x, beyond 0.095 - 0.03
