@@ -57,8 +57,8 @@ def mug_bottom_model(model_data_json) -> np.ndarray:
 
 def evaluate(layout: Dict, poses: Sequence[Dict], bottom_model: np.ndarray, openings: Dict[str, Optional[float]],
              open_min_m: float) -> Dict:
-    """Success and its parts at the last logged pose; also the highest rise of the mug bottom over the episode
-    (a diagnostic: > 5 cm means the mug was lifted at some point)."""
+    """Success and its parts at the last logged pose; also the highest rise of the mug bottom while upright over the
+    episode (a diagnostic: > 5 cm means the mug was lifted at some point) and whether it ends on its side."""
     if not poses:
         return {"success": False, "reason": "no object pose logged"}
     box = layout["world"]["cardbox_037_box"]
@@ -75,11 +75,14 @@ def evaluate(layout: Dict, poses: Sequence[Dict], bottom_model: np.ndarray, open
     up_z = float((quat_xyzw_to_R(poses[-1]["q_xyzw"]) @ np.array([0.0, 1.0, 0.0]))[2])
     upright = up_z > UPRIGHT_MIN
     grippers_open = all(w is not None and w >= open_min_m for w in openings.values())
-    rise = max(float(bottom_W(r)[2] - b0[2]) for r in poses)
+    # rise of the bottom while the mug is upright: a mug knocked onto its side also raises its bottom point (by about
+    # its radius), so only upright samples count as a lift
+    ups = [float((quat_xyzw_to_R(r["q_xyzw"]) @ np.array([0.0, 1.0, 0.0]))[2]) for r in poses]
+    rise = max(float(bottom_W(r)[2] - b0[2]) if u > UPRIGHT_MIN else 0.0 for r, u in zip(poses, ups))
     return {"success": bool(inside_xy and on_floor and upright and grippers_open),
             "inside_xy": inside_xy, "on_floor": on_floor, "upright": bool(upright), "grippers_open": grippers_open,
             "bottom_in_box_frame_m": p_B.round(4).tolist(), "box_body_lo_hi_m": [lo.round(4).tolist(), hi.round(4).tolist()],
             "up_axis_z": round(up_z, 3), "openings_m": openings, "open_min_m": open_min_m,
-            "max_bottom_rise_m": round(rise, 4), "lifted": rise > 0.05,
+            "max_bottom_rise_m": round(rise, 4), "lifted": rise > 0.05, "tipped": up_z < 0.5,
             "displacement_xy_m": round(float(np.linalg.norm(b_end[:2] - b0[:2])), 4),
             "t_last_s": poses[-1]["t"], "n_poses": len(poses)}

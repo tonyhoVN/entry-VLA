@@ -145,7 +145,7 @@ def wilson(k, n, z=1.96):
     d = 1 + z * z / n
     c = (p + z * z / (2 * n)) / d
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return [round(c - h, 3), round(c + h, 3)]
+    return [round(max(c - h, 0.0), 3), round(min(c + h, 1.0), 3)]
 
 
 def run_seed(seed, bc, dc, ep_dir: Path) -> dict:
@@ -242,14 +242,15 @@ def summarize(out: Path, rows):
             cat = r.get("failure") or "completed_not_success"
             fails[cat] = fails.get(cat, 0) + 1
     lifted = sum(bool(r.get("result", {}).get("lifted")) for r in rows)
+    tipped = sum(bool(r.get("result", {}).get("tipped")) for r in rows)
     s = {"episodes": n, "successes": k, "success_rate": round(k / n, 3) if n else None, "wilson95": wilson(k, n),
-         "mug_lifted_5cm": lifted, "failures": fails,
+         "mug_lifted_upright_5cm": lifted, "mug_tipped_over": tipped, "failures": fails,
          "mean_wall_s": round(sum(r["wall_s"] for r in rows) / n, 1) if n else None, "seeds": [r["seed"] for r in rows]}
     (out / "summary.json").write_text(json.dumps(s, indent=1))
     lines = [f"# place_mug_cardbox, Isaac Sim, {n} scene seeds", "",
              f"Success {k}/{n} ({s['success_rate']}), Wilson 95 % [{s['wilson95'][0]}, {s['wilson95'][1]}]; "
-             f"mug lifted > 5 cm in {lifted}/{n}.", "",
-             "| seed | mug | arm (layout / used) | result | failure | inside xy | on floor | upright | grippers open | max rise (m) | wall (s) |",
+             f"mug lifted upright > 5 cm in {lifted}/{n}; mug ends on its side in {tipped}/{n}.", "",
+             "| seed | mug | arm (layout / used) | result | failure | inside xy | on floor | upright | grippers open | upright rise (m) | wall (s) |",
              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         x = r.get("result", {})
