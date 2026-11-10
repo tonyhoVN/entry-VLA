@@ -458,10 +458,11 @@ class DeploySession:
         n = int(self.cfg["execution"]["n_action_steps"])
         W = ch["T_rail_handtcp"][first:first + n]
         if self.cfg["vla"].get("gripper_command", "binary") == "continuous":
-            # continuous: predicted closedness p (1 = closed) -> opening target (1 - p) x max opening; a negative
-            # prediction keeps the previous command (None)
+            # continuous: predicted closedness p (1 = closed), rescaled so p >= gripper_close_at is fully closed:
+            # opening = (1 - min(p / close_at, 1)) x max opening; a negative prediction keeps the previous command
             w_max = float(self.cfg["vla"]["max_opening_m"])
-            grip = [None if p < 0 else float(w_max * (1.0 - min(float(p), 1.0)))
+            close_at = float(self.cfg["vla"].get("gripper_close_at", 1.0))
+            grip = [None if p < 0 else float(w_max * (1.0 - min(float(p) / close_at, 1.0)))
                     for p in ch["gripper_pred"][first:first + n]]
         else:
             grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][first:first + n]]
