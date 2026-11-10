@@ -43,6 +43,7 @@ def run(a) -> dict:
 
     try:
         stage("connect", s.connect)
+        ep["ros_t_start"] = s.io.now()                    # ROS time (sim /clock under Isaac) once connected
         stage("observe", s.observe)
         stage("frame0", s.frame0)
         for idx in range(len(s.cfg["skills"])):
@@ -76,6 +77,9 @@ def run(a) -> dict:
                     s.stop()                               # empty queue, both arms hold their measured pose
                 s.io.sleep(a.final_settle_s)               # the mug comes to rest before the final pose is read
                 ep["final_node_t"] = s.io.now()
+                ep["ros_t_end"] = ep["final_node_t"]       # ROS time at the end of the deployment (after settling)
+                if ep.get("ros_t_start") is not None:
+                    ep["ros_duration_s"] = round(ep["ros_t_end"] - ep["ros_t_start"], 3)
                 ep["final_openings_m"] = {k: s.io.opening(k) for k in ("left", "right")}
         except BaseException as ex:
             ep["final_error"] = repr(ex)
@@ -101,7 +105,8 @@ def main():
                           "entry_mode": cfg["entry"]["mode"]}, indent=1))
         return 0
     ep = run(a)
-    print(json.dumps({k: ep.get(k) for k in ("scene_seed", "failure", "error", "final_openings_m", "wall_s")}), flush=True)
+    print(json.dumps({k: ep.get(k) for k in ("scene_seed", "failure", "error", "final_openings_m",
+                                         "ros_t_start", "ros_t_end", "ros_duration_s", "wall_s")}), flush=True)
     return 0
 
 

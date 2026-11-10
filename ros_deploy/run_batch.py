@@ -193,7 +193,8 @@ def run_seed(seed, bc, dc, ep_dir: Path) -> dict:
         if epj.is_file():
             e = json.loads(epj.read_text())
             row.update({k: e.get(k) for k in ("arm_S1", "arm_S2", "plan_tried_S1", "plan_tried_S2", "run_S1", "run_S2",
-                                              "lift_S1", "lift_S2", "opening_after_S1_m", "error", "final_openings_m")})
+                                              "lift_S1", "lift_S2", "opening_after_S1_m", "error", "final_openings_m",
+                                              "ros_t_start", "ros_t_end", "ros_duration_s")})
             row["failure"] = row.get("failure") or e.get("failure")
             row["stages_done"] = [s["stage"] for s in e.get("stages", [])]
         else:
@@ -315,7 +316,8 @@ def main():
         with open(res_path, "a") as f:
             f.write(json.dumps(row) + "\n")
         log(f"seed {sd}: {'SUCCESS' if row['success'] else 'fail'} failure={row.get('failure')} "
-            f"rise={row.get('result', {}).get('max_bottom_rise_m')} wall={row['wall_s']} s")
+            f"rise={row.get('result', {}).get('max_bottom_rise_m')} ros_t_end={row.get('ros_t_end')} s "
+            f"ros_duration={row.get('ros_duration_s')} s wall={row['wall_s']} s")
         time.sleep(float(bc["cooldown_s"]))
     s = summarize(out, [r for r in rows if r["seed"] in set(seeds)])
     log(f"done: {json.dumps(s)}")
