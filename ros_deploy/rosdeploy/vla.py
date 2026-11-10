@@ -61,7 +61,7 @@ class SmolVLAClient:
         T_W, g_open = policy_actions_to_world(self.frame, T_W_entry, A, float(self.v["gripper_threshold"]))
         out = {"actions": A, "state": state, "T_W_rttcp": T_W,
                "T_rail_handtcp": np.stack([fm.hand_tcp_rail(T) for T in T_W]),
-               "gripper_open": g_open, "latency_s": latency, "server_latency_s": rep.get("latency_s")}
+               "gripper_open": g_open, "gripper_pred": A[:, 9].copy(), "latency_s": latency, "server_latency_s": rep.get("latency_s")}
         self.log.append({"arm": arm, "latency_s": latency, "gripper_state_in": g,
                          "gripper_pred": A[:, 9].round(3).tolist()})
         return out

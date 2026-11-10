@@ -1,0 +1,12 @@
+# Stage 1 of the Cartesian gain tuning on scene seed 0 (ros_deploy/tune_cartesian_gains.py). kp / kd per axis:
+# [x, y, z, rx, ry, rz] (task space, rail_link). Baseline = the file's 250 / 40. Stiffness sweep with kd ~ 2 sqrt(kp)
+# (critical damping for a unit task-space inertia), plus a baseline repeat to see run-to-run spread.
+seed: 0
+batch_config: ros_deploy/config/batch_isaac_mug.yaml
+trials:
+  - {name: t01_base_250_40,   kp: [250, 250, 250, 250, 250, 250],       kd: [40, 40, 40, 40, 40, 40]}
+  - {name: t02_base_repeat,   kp: [250, 250, 250, 250, 250, 250],       kd: [40, 40, 40, 40, 40, 40]}
+  - {name: t03_500_45,        kp: [500, 500, 500, 500, 500, 500],       kd: [45, 45, 45, 45, 45, 45]}
+  - {name: t04_1000_63,       kp: [1000, 1000, 1000, 1000, 1000, 1000], kd: [63, 63, 63, 63, 63, 63]}
+  - {name: t05_2000_90,       kp: [2000, 2000, 2000, 2000, 2000, 2000], kd: [90, 90, 90, 90, 90, 90]}
+  - {name: t06_4000_126,      kp: [4000, 4000, 4000, 4000, 4000, 4000], kd: [126, 126, 126, 126, 126, 126]}

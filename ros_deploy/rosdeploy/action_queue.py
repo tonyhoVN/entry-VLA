@@ -39,7 +39,7 @@ ARMS = ("left", "right")
 @dataclass
 class QueuedAction:
     T: np.ndarray                 # hand_tcp target in rail_link (4x4)
-    gripper: Optional[str]        # "open" | "close" | None = keep the current gripper command
+    gripper: object               # "open" | "close" | opening target in m (float) | None = keep the current command
     source: str                   # "free" (interpolated MoveIt plan) | "vla" (policy chunk) | other labels
 
 
@@ -60,8 +60,9 @@ class ActionQueue:
         if len(gripper) != len(poses):
             raise ValueError(f"{len(gripper)} gripper commands for {len(poses)} poses")
         for g in gripper:
-            if g not in (None, "open", "close"):
-                raise ValueError(f"gripper command must be open, close or None, got {g!r}")
+            # open / close (MoveIt named states), an opening target in metres (continuous mode) or None (keep)
+            if not (g in (None, "open", "close") or (isinstance(g, (float, int)) and not isinstance(g, bool))):
+                raise ValueError(f"gripper command must be open, close, an opening in m or None, got {g!r}")
         return [QueuedAction(np.asarray(T, np.float64).copy(), g, source) for T, g in zip(poses, gripper)]
 
     def push(self, arm: str, poses: Sequence[np.ndarray], gripper=None, source: str = "free") -> int:

@@ -179,15 +179,40 @@ class DeploySession:
         """Step-limit factor of one control_dt point (the limits are per step_dt), with the interpolation margin."""
         return min(1.0, self.control_dt / self.step_dt * float(self.cfg["safety"].get("interp_margin", 2.0)))
 
-    def _gripper(self, arm: str, want: str) -> None:
+    def _gripper(self, arm: str, want) -> None:
         """Worker callback: MoveIt open / close only when the command flips. The MoveIt call (a short plan, then a
-        non-blocking execution) runs in the gripper thread, so the worker keeps its period."""
+        non-blocking execution) runs in the gripper thread, so the worker keeps its period. A float (continuous
+        mode) is an opening target in m, published to the hand controller when it moved by > gripper_width_eps_m."""
+        if isinstance(want, float):
+            self._gripper_width(arm, want)
+            return
         if want != self.gripper_cmd[arm]:
             self.gripper_cmd[arm] = want
             fut = self._grip_pool.submit(self.moveit.gripper, arm, want, False)
             # a failed MoveIt gripper call is recorded (it does not stop the arm motion)
             fut.add_done_callback(lambda f, a=arm, g=want: f.exception() and self.gripper_errors.append(
                 {"arm": a, "cmd": g, "error": repr(f.exception())}))
+
+    def _gripper_width(self, arm: str, width_m: float) -> None:
+        """Continuous gripper: one-point JointTrajectory (finger_joint1 = width / 2, reached in step_dt_s) on
+        /<arm>_hand_controller/joint_trajectory; skipped when within gripper_width_eps_m of the last one sent."""
+        v = self.cfg["vla"]
+        last = self.gripper_cmd[arm]
+        if isinstance(last, float) and abs(width_m - last) < float(v.get("gripper_width_eps_m", 0.0005)):
+            return
+        from builtin_interfaces.msg import Duration
+        from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+        if not hasattr(self, "_hand_pub"):
+            self._hand_pub = {}
+        if arm not in self._hand_pub:
+            topic = v.get("hand_trajectory_topic", "/{arm}_hand_controller/joint_trajectory").format(arm=arm)
+            self._hand_pub[arm] = self.io.node.create_publisher(JointTrajectory, topic, 10)
+        q = float(np.clip(width_m / 2.0, 0.0, float(v["max_opening_m"]) / 2.0))
+        pt = JointTrajectoryPoint(positions=[q])
+        ns = int(self.step_dt * 1e9)
+        pt.time_from_start = Duration(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
+        self._hand_pub[arm].publish(JointTrajectory(joint_names=[f"{arm}_fr3_finger_joint1"], points=[pt]))
+        self.gripper_cmd[arm] = float(width_m)
 
     def wait_queue(self, arm: Optional[str] = None, timeout_s: float = 120.0) -> Dict:
         """Block (the cell, not the arm) until the worker has popped every queued action; re-raises a safety stop."""
@@ -432,7 +457,14 @@ class DeploySession:
         interpolation), then interpolated (rosdeploy.action_queue.interp_waypoints)."""
         n = int(self.cfg["execution"]["n_action_steps"])
         W = ch["T_rail_handtcp"][first:first + n]
-        grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][first:first + n]]
+        if self.cfg["vla"].get("gripper_command", "binary") == "continuous":
+            # continuous: predicted closedness p (1 = closed) -> opening target (1 - p) x max opening; a negative
+            # prediction keeps the previous command (None)
+            w_max = float(self.cfg["vla"]["max_opening_m"])
+            grip = [None if p < 0 else float(w_max * (1.0 - min(float(p), 1.0)))
+                    for p in ch["gripper_pred"][first:first + n]]
+        else:
+            grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][first:first + n]]
         check_path(T_start, W, self.cfg["safety"])        # waypoint steps vs max_step_m / max_step_rad per step_dt
         t_knots = t_first + self.step_dt * np.arange(len(W))
         poses, g_fine, _ = interp_waypoints(T_start, W, t_knots, self.control_dt, v_start, grip)
