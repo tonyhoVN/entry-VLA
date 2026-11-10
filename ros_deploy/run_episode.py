@@ -26,6 +26,23 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
 from rosdeploy.session import DeploySession, _jsonable, load_config  # noqa: E402
 
 
+def save_entry_plot(s, sid: str, pl: dict, out: str):
+    """The notebook's plot_entry figure -> <out>/entry_<sid>.png (the planned candidate red, rank 0 if none planned).
+    A plotting error is recorded instead of stopping the episode."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")                              # headless: no display needed
+        import matplotlib.pyplot as plt
+        rank = s.plan_cand["rank"] if pl.get("planned") and getattr(s, "plan_cand", None) else 0
+        fig = s.plot_entry(chosen_rank=rank)
+        path = os.path.join(out, f"entry_{sid}.png")
+        fig.savefig(path, dpi=110, bbox_inches="tight")
+        plt.close(fig)
+        return path
+    except Exception as ex:                               # noqa: BLE001
+        return f"plot failed: {type(ex).__name__}: {ex}"
+
+
 def run(a) -> dict:
     ep = {"scene_seed": a.seed, "config": a.config, "stages": [], "failure": None, "error": None,
           "t_wall_start": time.time()}
@@ -53,6 +70,7 @@ def run(a) -> dict:
             ep[f"arm_{sid}"] = ent["arm"]
             pl = stage(f"plan_{sid}", s.plan_entry)
             ep[f"plan_tried_{sid}"] = len(pl["tried"])
+            ep[f"entry_plot_{sid}"] = save_entry_plot(s, sid, pl, a.out)
             if not pl["planned"]:
                 ep["failure"] = f"plan_{sid}"              # no candidate planned (all rejected; in plan_<sid>.json)
                 break
