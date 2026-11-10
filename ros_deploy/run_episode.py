@@ -43,7 +43,8 @@ def run(a) -> dict:
 
     try:
         stage("connect", s.connect)
-        ep["ros_t_start"] = s.io.now()                    # ROS time (sim /clock under Isaac) once connected
+        # start of the deployment, in ROS time (sim /clock under Isaac) and wall-clock time
+        ep["ros_t_start"], ep["wall_t_start_connected"] = s.io.now(), time.time()
         stage("observe", s.observe)
         stage("frame0", s.frame0)
         for idx in range(len(s.cfg["skills"])):
@@ -84,6 +85,13 @@ def run(a) -> dict:
         except BaseException as ex:
             ep["final_error"] = repr(ex)
         ep["wall_s"] = round(time.time() - ep["t_wall_start"], 1)
+        # end of the deployment: wall-clock timestamp (local ISO), wall and ROS durations, and their ratio
+        ep["wall_t_end"] = time.time()
+        ep["wall_t_end_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ep["wall_t_end"]))
+        if ep.get("wall_t_start_connected") is not None:
+            ep["wall_duration_s"] = round(ep["wall_t_end"] - ep["wall_t_start_connected"], 1)
+            if ep.get("ros_duration_s"):
+                ep["real_time_factor"] = round(ep["ros_duration_s"] / ep["wall_duration_s"], 3)
         json.dump(_jsonable(ep), open(out_json, "w"), indent=1)
         s.close()
     return ep
@@ -106,7 +114,8 @@ def main():
         return 0
     ep = run(a)
     print(json.dumps({k: ep.get(k) for k in ("scene_seed", "failure", "error", "final_openings_m",
-                                         "ros_t_start", "ros_t_end", "ros_duration_s", "wall_s")}), flush=True)
+                                         "ros_t_start", "ros_t_end", "ros_duration_s",
+                                         "wall_t_end_iso", "wall_duration_s", "real_time_factor", "wall_s")}), flush=True)
     return 0
 
 

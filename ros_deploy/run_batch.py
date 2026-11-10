@@ -194,7 +194,8 @@ def run_seed(seed, bc, dc, ep_dir: Path) -> dict:
             e = json.loads(epj.read_text())
             row.update({k: e.get(k) for k in ("arm_S1", "arm_S2", "plan_tried_S1", "plan_tried_S2", "run_S1", "run_S2",
                                               "lift_S1", "lift_S2", "opening_after_S1_m", "error", "final_openings_m",
-                                              "ros_t_start", "ros_t_end", "ros_duration_s")})
+                                              "ros_t_start", "ros_t_end", "ros_duration_s",
+                                              "wall_t_end_iso", "wall_duration_s", "real_time_factor")})
             row["failure"] = row.get("failure") or e.get("failure")
             row["stages_done"] = [s["stage"] for s in e.get("stages", [])]
         else:
@@ -316,8 +317,11 @@ def main():
         with open(res_path, "a") as f:
             f.write(json.dumps(row) + "\n")
         log(f"seed {sd}: {'SUCCESS' if row['success'] else 'fail'} failure={row.get('failure')} "
-            f"rise={row.get('result', {}).get('max_bottom_rise_m')} ros_t_end={row.get('ros_t_end')} s "
-            f"ros_duration={row.get('ros_duration_s')} s wall={row['wall_s']} s")
+            f"rise={row.get('result', {}).get('max_bottom_rise_m')}")
+        # deployment end and duration in both clocks; seed_wall also counts Isaac / MoveIt start-up and shutdown
+        log(f"seed {sd}: end ros_t={row.get('ros_t_end')} s wall={row.get('wall_t_end_iso')} | deploy "
+            f"ros={row.get('ros_duration_s')} s wall={row.get('wall_duration_s')} s rtf={row.get('real_time_factor')} | "
+            f"seed_wall={row['wall_s']} s")
         time.sleep(float(bc["cooldown_s"]))
     s = summarize(out, [r for r in rows if r["seed"] in set(seeds)])
     log(f"done: {json.dumps(s)}")
