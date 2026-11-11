@@ -1519,3 +1519,4 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `last.pt` and `best.pt`. Method 2 corrected, 3000 steps, seed 0:
   `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref_alldata/`. There is no held-out measure. Fit on its
   own training demos: 2 mm / 0.04 rad, sample spread 5 mm, so it reproduces the demos almost exactly.
+  A 1000-step version (`..._objf_ref_alldata_1k/`) fits them less tightly: 5 mm / 0.07 rad, sample spread 16 mm.
