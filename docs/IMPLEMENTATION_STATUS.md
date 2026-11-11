@@ -1514,3 +1514,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   change. Rotation error is dominated by the pick (1.0-1.2 rad), whose frame is untouched. Method 1 stays better on
   rotation (val 0.44, test 0.52). Outputs `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref/` (seed 0)
   and `runs/entry_diffusion/d1104_objf_ref_compare/`. Not deployed; deploy with `--refine-pose auto`.
+- **Final model on all demos (2026-11-11, user-requested).** `train_entry_diffusion.py --all-data` trains on
+  train + val + test (40 samples), with no validation and no early stop, and saves the final weights as both
+  `last.pt` and `best.pt`. Method 2 corrected, 3000 steps, seed 0:
+  `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref_alldata/`. There is no held-out measure. Fit on its
+  own training demos: 2 mm / 0.04 rad, sample spread 5 mm, so it reproduces the demos almost exactly.

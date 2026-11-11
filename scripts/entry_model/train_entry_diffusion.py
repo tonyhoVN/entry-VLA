@@ -101,6 +101,9 @@ def main():
     ap.add_argument("--patience", type=int, default=0,
                     help="early stop after this many evaluations without val improvement (0 = off)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--all-data", action="store_true",
+                    help="final model: train on every split (train + val + test), no validation, no early stop; "
+                         "the weights at --steps are saved as last.pt and best.pt; nothing is held out")
     ap.add_argument("--config", default=None, help="YAML; its train: section sets defaults")
     ap.add_argument("--dry-run", action="store_true", help="validate config and cache index only (no data, model)")
     apply_yaml_defaults(ap, "train")
@@ -118,7 +121,7 @@ def main():
     print(json.dumps({"cache": a.cache, "episodes": counts, "samples": index.get("sample_counts"), "vlm": index.get("vlm"),
                       "detector": index.get("detector"), "split_rule": index.get("split_rule"),
                       "pose_frame": (index.get("pose_frame") or {}).get("kind", "centroid")}))
-    if not counts.get("train") or not counts.get("val"):
+    if not counts.get("train") or (not counts.get("val") and not a.all_data):
         raise SystemExit("the cache needs train and val samples")
     if a.point_encoder != "pointnet" and "geo" not in index:
         msg = f"{a.cache} has no F2G features (index 'geo'): run scripts/entry_model/embed_f2g_features.py"
@@ -135,6 +138,11 @@ def main():
     rng = np.random.default_rng(a.seed)
     use_geo = a.point_encoder in ("f2g", "both")
     data = load(a.cache, index, a.max_views, geo=use_geo)
+    if a.all_data:
+        # merge every split into the training set; no held-out data is left, so no evaluation below
+        parts = [d for d in (data["train"], data["val"], data["test"]) if d is not None]
+        data = {"train": {k: np.concatenate([d[k] for d in parts]) for k in parts[0]}, "val": None, "test": None}
+        print(json.dumps({"all_data": True, "train_samples": int(len(data["train"]["task"]))}), flush=True)
     tr = data["train"]
     R_ref = so3_project(tr["tgt_rot"].sum(0))
     for _ in range(3):
@@ -216,6 +224,13 @@ def main():
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         sched.step()
+        if a.all_data:                              # no validation: log the loss only
+            if step % a.eval_every == 0 or step == a.steps:
+                rec = {"step": step, "loss": float(loss.detach()), "elapsed_s": round(time.time() - t0, 1)}
+                log.write(json.dumps(rec) + "\n")
+                log.flush()
+                print(json.dumps(rec), flush=True)
+            continue
         if step % a.eval_every == 0 or step == a.steps:
             v = evaluate(data["val"])
             rec = {"step": step, "loss": float(loss),
@@ -233,6 +248,21 @@ def main():
             if a.patience and stale >= a.patience:
                 print(f"early stop at step {step}: no val improvement for {stale} evaluations (best {best[1]})", flush=True)
                 break
+    if a.all_data:
+        # final weights under both names, so configs pointing at best.pt load them; report = fit on training data
+        save("last.pt", step)
+        save("best.pt", step)
+        report = {"all_data": True, "step": step, "selection": "none (fixed --steps, no held-out data)",
+                  "sample_counts": index.get("sample_counts"), "episodes": index["episode_counts"],
+                  "conditions": {"vision": cfg.use_vision, "text": cfg.use_text, "centroid": cfg.use_centroid,
+                                 "point_encoder": cfg.point_encoder}, "seed": a.seed,
+                  "pose_frame": (index.get("pose_frame") or {"kind": "centroid"}),
+                  "text_template": index.get("text_template"), "cache": a.cache,
+                  "train_fit": evaluate(tr), "notes": "train_fit is agreement on the training demos, not held-out"}
+        json.dump(report, open(os.path.join(a.out, "report.json"), "w"), indent=1)
+        print("train fit (not held-out)", summary_line(report["train_fit"]))
+        print(f"done in {time.time() - t0:.0f}s -> {a.out}/report.json")
+        return
     # last.pt: the weights at the final step (a.steps, or the early-stop step), same format as best.pt
     save("last.pt", step)
     last = {"step": step, "val": evaluate(data["val"]),
