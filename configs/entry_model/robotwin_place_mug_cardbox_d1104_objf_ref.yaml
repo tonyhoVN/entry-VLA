@@ -1,0 +1,48 @@
+# Method 2 on the d1104 demos with the F2G pose corrected to the object cloud (object_frame.refine_yaw_with_cloud):
+# for the place target (box) F2G's rotation about its up axis, its centre and size are re-fitted so the merged cloud
+# lies in the box (fixes F2G's long/short side swap). Mugs keep F2G's pose (their yaw comes from the handle). Same
+# F2G cache, split and training settings as robotwin_place_mug_cardbox_d1104_objf.yaml; text keeps the arm.
+# Deploy with predict --refine-pose auto (the cache index records the refinement). Runner: run_d1104_objf_ref.sh
+
+geo:             # scripts/entry_model/embed_f2g_features.py (entrytrain env + timm, einops)
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_f2g
+  camera: head
+  repo: ext/F2G-Pose
+  checkpoint: ext/F2G-Pose/weights/f2g-pose.pt
+  radio_repository: ext/RADIO
+  radio_checkpoint: ext/F2G-Pose/weights/radio-v2.5-l_half.pth.tar
+  device: cuda:1
+  seed: 0
+
+objframe:        # scripts/entry_model/build_object_frame_cache.py (needs the F2G cache: embed_f2g_features.py)
+  source: data/entry_train/robotwin_place_mug_cardbox_d1104_f2g
+  out: data/entry_train/robotwin_place_mug_cardbox_d1104_objf_ref
+  refine_yaw: true
+  refine_roles: target
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/robotwin_place_mug_cardbox_d1104_objf_ref
+  out: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref
+  point_encoder: pointnet
+  no_vision: true
+  no_centroid: true
+  device: cuda:1
+  precision: bf16
+  steps: 6000
+  batch_size: 32
+  eval_every: 250
+  patience: 8
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (runs F2G-Pose for T_WO; cache index pose_frame)
+  ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0

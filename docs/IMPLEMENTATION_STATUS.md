@@ -1501,3 +1501,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Pending / ideas:** planning-scene collision objects for the mug and box (or an approach waypoint above the entry pose) before judging the policy; workspace z limit vs the lift height; empty `~/Projects/cup_cardbox_isaac_sim/runs/` left by the first seed-0 try (delete by hand).
 
 - 2026-11-10: Created 14-slide live PI report for Nov 5–10, 2026 (`artifact_5k9xEZTIoW7c_ioqchzC3LtUpPLNIP4c`). Covers d1104 entry comparisons, harder tilt diagnostics, no-arm runs, ROS/Isaac integration, the 0/20 batch, paper method and proposed next tests. Sources in speaker notes, native result tables, saved scene/diagnostic images. Rendered and inspected all 14 slides; corrected image sources and enlarged the F2G panels. Kept nominal controller capability separate from the Nov 8 batch settings (5 ms, settle). No training or rollouts run.
+
+## Entry Method 2 with the box pose fitted to the cloud (2026-11-11, user-requested)
+- **What.** Method 2 (F2G object frame, d1104 demos, arm in text) retrained on an object frame whose place-target
+  (box) pose is corrected by `object_frame.refine_yaw_with_cloud`: yaw about F2G's up axis, centre and size re-fitted
+  so the merged cloud lies in the box. Mugs keep F2G's pose (their yaw comes from the handle). Config
+  `robotwin_place_mug_cardbox_d1104_objf_ref.yaml`, runner `run_d1104_objf_ref.sh`, fit check `check_box_fit.py`.
+- **Fit.** Box: cloud points inside the box 0.43 (min 0.23) with the raw F2G pose -> 1.00 corrected; all 20 turned
+  by -84 to -90 deg. Mugs: 0.98 inside, unchanged.
+- **Result (3 seeds, medoid, m / rad).** Val 0.078/0.79 -> 0.077/0.77; test 0.056/0.82 -> 0.057/0.89. Place samples,
+  the only ones the correction changes: val 0.115/0.48 -> 0.104/0.54, test 0.061/0.53 -> 0.064/0.55, i.e. no clear
+  change. Rotation error is dominated by the pick (1.0-1.2 rad), whose frame is untouched. Method 1 stays better on
+  rotation (val 0.44, test 0.52). Outputs `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref/` (seed 0)
+  and `runs/entry_diffusion/d1104_objf_ref_compare/`. Not deployed; deploy with `--refine-pose auto`.
