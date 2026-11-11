@@ -76,8 +76,8 @@ moveit:
   planning_attempts: 5
   pos_tol_m: 0.005                             # goal region of the hand_tcp position (sphere radius)
   rot_tol_rad: 0.02                            # per-axis orientation tolerance
-  velocity_scaling: 0.2              # arm plans: also sets the speed of the queued free-motion path
-  acceleration_scaling: 0.2
+  velocity_scaling: 0.1              # arm plans: also sets the speed of the queued free-motion path
+  acceleration_scaling: 0.1
   gripper_velocity_scaling: 1.0
 
 entry:
@@ -88,7 +88,7 @@ entry:
   timeout_s: 900
   repo_root: ~/Projects/entryVLA     # cwd of the local mode
   ssh:
-    host: hierlab@10.154.19.84
+    host: hierlab@10.0.0.1             # wired link (2026-11-10); wireless: hierlab@10.154.19.84
     remote_root: /home/hierlab/ws_tony/entry-VLA
     remote_tmp: runs/ros_deploy_tmp
   model:                             # scripts/entry_model/predict_robotwin_entry.py (paths relative to the repo root)
@@ -97,30 +97,55 @@ entry:
     # 2026-11-07: Method 2 on the d1104 demos, arm not named in the text ("noarm"): F2G-Pose object frame (T_WO from
     # the head view; candidates mapped back to W), text + PointNet++ on the object-frame cloud, no crops / centroid.
     # Previous: configs/entry_model/robotwin_place_mug_cardbox.yaml + runs/entry_diffusion/robotwin_place_mug_cardbox_s2gt
-    config: configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml
-    # last checkpoint (user, 2026-11-07): the same run trained the full 6000 steps without early stopping, final
-    # weights (last.pt). The early-stopped run's best.pt (step 1500) is in runs/entry_diffusion/..._objf_noarm/.
+    # 2026-11-10 (user): arm named in the model text again ("{arm} arm: {instruction}"), Method 2 d1104 model
+    # with arm text, best.pt. Before: ..._d1104_objf_noarm(.yaml, _full/best.pt), text "{instruction}"
+    # 2026-11-11 (user): Method 2 d1104 trained on cloud-refined box poses ("_ref"), arm in the text, best.pt.
+    # Before: robotwin_place_mug_cardbox_d1104_objf (raw F2G poses) + refine_pose always
+    config: configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_ref.yaml
+    # best checkpoint (user, 2026-11-10): best validation weights of the full 6000-step run (best.pt); before:
+    # last.pt of the same run (2026-11-07). The early-stopped run's best.pt (step 1500) is in .../_objf_noarm/.
     # Train once on the server (entrytrain env):
     #   python scripts/entry_model/train_entry_diffusion.py --config configs/entry_model/robotwin_place_mug_cardbox_d1104_objf_noarm.yaml \
     #     --device cuda:1 --seed 0 --patience 0 --out runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm_full
-    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_noarm_full/last.pt
+    # 2026-11-11 (user): the _ref model trained on all d1104 demos (no held-out split, fixed 3000 steps, so the
+    # final weights last.pt; best.pt had no validation to select by). Before: ..._objf_ref/best.pt (step 500)
+    # 2026-11-11 (user, later): same all-data _ref training stopped at 1000 steps (_alldata_1k, last.pt).
+    # Before: ..._ref_alldata/last.pt (3000 steps)
+    ckpt: runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref_alldata_1k/last.pt
     device: cuda:0                   # inside the child, after CUDA_VISIBLE_DEVICES
     cuda_visible_devices: "1"        # server default GPU
+    refine_pose: auto                # auto (as the cache was built: raw F2G for the d1104 models) | always | never.
+                                     # always (user, 2026-11-10): F2G's box pose is re-fitted to the box cloud (long
+                                     # side along the cloud's long side, centre and size from the cloud); F2G turned
+                                     # the box 90 deg in seed 21. The d1104 models were trained on raw F2G poses.
     samples: 32
     top: 8
     seed: 0
 
 vla:                                 # scripts/smolvla/smolvla_policy_server.py (smolvla env)
-  host: localhost                    # e.g. an ssh tunnel: ssh -N -L 6030:localhost:6030 hierlab@10.154.19.84
+  host: localhost                    # ssh tunnel over the wired link: ssh -N -L 6030:localhost:6030 hierlab@10.0.0.1
   port: 6030
   authkey: entry-vla-smolvla
   # 2026-11-07: d1104 demos, prompt without the arm name (arm_prompt false, read from the server), binary gripper state
   # + direction action, 5000 steps (last checkpoint). Previous: place_mug_cardbox_wristhead_h16_s1000_seed0/
   # checkpoint_001000 (continuous gripper state, arm prompt)
-  checkpoint_name: place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/checkpoint_005000
+  # 2026-11-10 (user): back to the continuous-gripper checkpoint (continuous closedness state + commanded action,
+  # '<arm> arm: <instruction>' prompt). Before: place_mug_cardbox_d1104_noarm_wristhead_bingrip_h16_s5000_seed0/
+  # checkpoint_005000 (binary state + direction action, no arm in the prompt)
+  # 2026-11-10 (user, later): d1104 binary-gripper checkpoint again (the continuous one never released in S2)
+  # 2026-11-11 (user): place_mug_cardbox_wristhead_h16_s5000 (continuous closedness state, commanded gripper action
+  # > 0.5 = close, '<arm> arm: <instruction>' prompt, 5000 steps). Before: d1104 binary-gripper s5000 checkpoint
+  checkpoint_name: place_mug_cardbox_wristhead_h16_s5000_seed0/checkpoint_005000
   frame: entry                       # entry | world; checked against the server's checkpoint metadata
-  gripper_state: binary              # 1 = opening < max_opening_m - closed_margin_m; checked against the server
-  gripper_threshold: 0.5             # predicted gripper > this = close
+  gripper_state: continuous          # closedness 1 - opening / max_opening_m (binary: 1 = opening < max - margin); checked against the server
+  gripper_threshold: 0.5             # binary command: predicted gripper > this = close
+  gripper_command: binary            # binary: MoveIt open / close on threshold flips | continuous (user, 2026-11-10):
+                                     # opening target = (1 - min(p / gripper_close_at, 1)) x max_opening_m per
+                                     # waypoint, p = predicted slot (1 = closed); p < 0 keeps the previous command
+  gripper_close_at: 0.75             # continuous: p at or above this = fully closed (seed 3: "close" settles at
+                                     # p ~ 0.8, which (1 - p) alone turned into a 1.6 cm opening)
+  gripper_width_eps_m: 0.0005        # continuous: re-send only when the target moved more than this
+  hand_trajectory_topic: /{arm}_hand_controller/joint_trajectory   # continuous: finger_joint1 = opening / 2
   closed_margin_m: 0.0005
   max_opening_m: 0.08                # both fingers, as in training
   timeout_s: 120
@@ -130,8 +155,8 @@ vla:                                 # scripts/smolvla/smolvla_policy_server.py 
   wrist_cameras: {left: left_handeye, right: right_handeye}
 
 execution:
-  vla_calls: 20                      # TASK.md: no termination check yet; a fixed number of policy queries
-  n_action_steps: 8                  # waypoints executed per query (of the 16 predicted)
+  vla_calls: 5                      # TASK.md: no termination check yet; a fixed number of policy queries
+  n_action_steps: 16                  # waypoints executed per query (of the 16 predicted)
   step_dt_s: 0.06                    # spacing of the VLA waypoints (the demos' control period); safety step limits
                                      # and prefetch_steps are per step_dt_s
   control_dt_s: 0.002                # control period: the queue worker sends one target every 2 ms (500 Hz); MoveIt
@@ -142,18 +167,18 @@ execution:
                                      # commanded entry pose and the first query overlaps the end of the entry path.
                                      # settle: drain, settle, flush, re-measure the entry frame, reset the policy
                                      # (the evaluation protocol in CLAUDE.md "after arrival: stop, settle, flush")
-  prefetch_steps: 5                  # query the policy when this many steps of motion are left in the queue (5 x 0.06 s =
+  prefetch_steps: 0                  # query the policy when this many steps of motion are left in the queue (5 x 0.06 s =
                                      # 0.30 s >= the measured 0.24-0.29 s latency); 0 = only when the queue is empty
   settle_vel_rad_s: 0.02             # handoff: arm joint speeds below this ...
   settle_time_s: 1.0                 # ... for this long
-  settle_timeout_s: 8.0              # settle (handoff: settle, lift, ready, debug cells): wait for the arm to stop
-  arrival_tol_m: 0.01                # after settling, the entry pose is checked against these (warning in the record)
+  settle_timeout_s: 2.0              # settle (handoff: settle, lift, ready, debug cells): wait for the arm to stop
+  arrival_tol_m: 0.005                # after settling, the entry pose is checked against these (warning in the record)
   arrival_tol_rad: 0.05
   flush_s: 0.2                       # wait so camera / joint queues hold post-stop data
 
 safety:                              # checked on every queued Cartesian target of both phases (hand_tcp, rail_link)
   max_step_m: 0.05
-  max_step_rad: 0.35
+  max_step_rad: 0.3
   interp_margin: 2.0                 # a point control_dt_s after the previous one may move control_dt/step_dt x this
                                      # x max_step (interpolation can be locally faster than the waypoint spacing)
   workspace_min: [0.0, -0.75, -0.01]
