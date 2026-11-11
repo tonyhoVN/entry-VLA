@@ -44,6 +44,10 @@ def main():
     ap.add_argument("--ddim-steps", type=int, default=None)
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--refine-pose", choices=["auto", "always", "never"], default="auto",
+                    help="F2G pose yaw/size fit to the object cloud: auto = as the checkpoint's cache was built; "
+                         "always = for every entry object with an elongated footprint (fixes 90 deg swaps of a box "
+                         "even if training used raw F2G poses); never = raw F2G pose")
     ap.add_argument("--dry-run", action="store_true")
     apply_yaml_defaults(ap, "predict")
     a = ap.parse_args()
@@ -124,10 +128,19 @@ def main():
             T_WO = T_WO_from_camera(views[pose_frame["camera"]].T_WC, f2g["R_cam_obj"], f2g["t_cam_obj_m"])
             from entry_vla.perception.skill_decompose import SKILLS        # same rule as robotwin_entry.entry_object
             role = "target" if SKILLS.get(a.skill, {}).get("kind") == "place" else "object"
-            if pose_frame.get("refine") and role in (pose_frame.get("refine_roles") or []):   # as in training
+            as_trained = bool(pose_frame.get("refine")) and role in (pose_frame.get("refine_roles") or [])
+            refine = {"auto": as_trained, "always": True, "never": False}[a.refine_pose]
+            geo_info["refine_pose"] = a.refine_pose
+            geo_info["refine_as_trained"] = as_trained
+            if refine:
+                # rotate F2G's pose about its up axis so its long side lies along the cloud's long side and re-fit
+                # centre and size to the cloud (a box whose long and short sides F2G swapped is turned 90 deg)
                 from entry_vla.data.object_frame import refine_yaw_with_cloud
-                T_WO, _, info = refine_yaw_with_cloud(T_WO, f2g["size_m"], obj_points[:, :3] + s["centroid"])
+                T_WO, size_fit, info = refine_yaw_with_cloud(T_WO, f2g["size_m"], obj_points[:, :3] + s["centroid"])
                 geo_info["yaw_correction_deg"] = info["yaw_correction_deg"]
+                geo_info["refine_info"] = info
+                if info.get("applied"):
+                    geo_info["box_size_m"] = np.asarray(size_fit).round(4).tolist()   # cloud-fitted (x, y, z)
             obj_points[:, :3] = points_to_object(T_WO, obj_points[:, :3] + s["centroid"])
             geo_info["T_WO"] = T_WO.round(5).tolist()
     n_store = obj_points.shape[0]

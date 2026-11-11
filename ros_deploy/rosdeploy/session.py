@@ -352,6 +352,9 @@ class DeploySession:
         from .viz import upright_bbox
         geo = self.pred.get("geo") or {}
         if geo.get("T_WO") is not None and geo.get("f2g_size_m") is not None:
+            if geo.get("box_size_m") is not None:          # pose refined to the cloud: its fitted size
+                return (np.asarray(geo["T_WO"], float), np.asarray(geo["box_size_m"], float),
+                        f"object pose (F2G-Pose, cloud fit, yaw {geo.get('yaw_correction_deg')} deg)")
             return np.asarray(geo["T_WO"], float), np.asarray(geo["f2g_size_m"], float), "object pose (F2G-Pose)"
         if len(pts) < 10:
             return None

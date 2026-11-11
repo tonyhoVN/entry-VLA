@@ -133,6 +133,7 @@ class EntryPredictor:
              "--skill", skill["skill"], "--instruction", skill["instruction"], "--object", skill["entry_object"],
              "--out", out, "--samples", str(m["samples"]), "--top", str(m["top"]), "--device", m["device"],
              "--seed", str(m["seed"])]
+        a += ["--refine-pose", str(m.get("refine_pose", "auto"))]   # F2G pose fit to the cloud (see config)
         return a + (["--ckpt", m["ckpt"]] if m.get("ckpt") else [])
 
     def __call__(self, frame0_path: str, arm: str, skill: Dict, tag: str) -> Dict:
