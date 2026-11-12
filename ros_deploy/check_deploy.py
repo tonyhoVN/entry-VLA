@@ -80,9 +80,9 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
     # 1b. hold after motion: at start-up the arms rest exactly at their start pose, so an oscillation only shows
     #     once a joint has moved (Isaac 2026-11-06: joint 6 swung 0.12-0.16 rad after MoveIt motions)
     out["hold_after_motion"] = hold_check(s, hold_s)
-    # 2. gripper through MoveIt named states
+    # 2. gripper through the configured backend (MoveIt named states, or franka_gripper Move on the real robot)
     for st in ("close", "open"):
-        res = s.moveit.gripper(arm, st)
+        res = s.gripper(arm, st)
         s.io.sleep(1.0)                          # /joint_states lags the hand controller's success by ~0.5 s
         out[f"gripper_{st}"] = {"result": res, "opening_m": s.io.opening(arm)}
     # 3. VLA-style targets: steps of +x then back through the same queue, each reached in 5 step_dt and

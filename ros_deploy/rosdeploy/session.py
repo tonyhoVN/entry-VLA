@@ -100,6 +100,8 @@ class DeploySession:
         self.io = self.switch = self.moveit = self.cart = self.vla = self.worker = None
         self._grip_pool = None                     # one thread for MoveIt gripper calls (never blocks the worker)
         self.gripper_errors: List[Dict] = []
+        self._move_clients: Dict[str, object] = {}  # franka_gripper Move action clients (gripper.backend franka_move)
+        self._grip_t: Dict[str, float] = {}        # time of the last Move goal per arm
         self.vla_steps: List[Dict] = []
         self.T_W_entry: Optional[np.ndarray] = None
         self.gripper_cmd: Dict[str, Optional[str]] = {"left": None, "right": None}
@@ -183,6 +185,12 @@ class DeploySession:
         """Worker callback: MoveIt open / close only when the command flips. The MoveIt call (a short plan, then a
         non-blocking execution) runs in the gripper thread, so the worker keeps its period. A float (continuous
         mode) is an opening target in m, published to the hand controller when it moved by > gripper_width_eps_m."""
+        if self.cfg.get("gripper", {}).get("backend", "moveit") == "franka_move":
+            # real Franka: franka_gripper Move action, in the gripper thread (the worker keeps its period)
+            fut = self._grip_pool.submit(self._franka_move, arm, want)
+            fut.add_done_callback(lambda f, a=arm, g=want: f.exception() and self.gripper_errors.append(
+                {"arm": a, "cmd": g, "error": repr(f.exception())}))
+            return
         if isinstance(want, float):
             self._gripper_width(arm, want)
             return
@@ -192,6 +200,71 @@ class DeploySession:
             # a failed MoveIt gripper call is recorded (it does not stop the arm motion)
             fut.add_done_callback(lambda f, a=arm, g=want: f.exception() and self.gripper_errors.append(
                 {"arm": a, "cmd": g, "error": repr(f.exception())}))
+
+    def gripper(self, arm: str, state, wait: bool = True):
+        """Open / close (or an opening in m) through the configured backend; wait=True blocks until it is done
+        (MoveIt) or the Move action returned. Used by check_deploy and debug cells."""
+        if self.cfg.get("gripper", {}).get("backend", "moveit") == "franka_move":
+            return self._franka_move(arm, state, wait=wait, force=True)
+        return self.moveit.gripper(arm, state, wait)
+
+    def _franka_move(self, arm: str, want, wait: bool = False, force: bool = False):
+        """franka_gripper Move action (width m, speed m/s): open = gripper.open_width_m, close = close_width_m, a
+        float = that width (continuous mode). Skipped when the width is within gripper.width_eps_m of the last goal
+        or (continuous) sent less than gripper.min_period_s ago; a new goal preempts the running one on the robot.
+        Move stops where an object blocks the fingers and then reports failure, so a failed close on an object is
+        expected and only recorded (gripper_errors)."""
+        g = self.cfg["gripper"]
+        width = {"open": float(g["open_width_m"]), "close": float(g["close_width_m"])}.get(want, want)
+        width = float(np.clip(float(width), 0.0, float(g["open_width_m"])))
+        last, now = self.gripper_cmd[arm], time.monotonic()
+        if not force and isinstance(last, float):
+            if abs(width - last) < float(g.get("width_eps_m", 0.002)):
+                return None
+            if isinstance(want, float) and now - self._grip_t.get(arm, 0.0) < float(g.get("min_period_s", 0.1)):
+                return None
+        try:
+            from franka_msgs.action import Move
+        except ImportError as e:
+            raise ImportError("franka_msgs not importable: source ~/Projects/franka_ws/install/local_setup.bash "
+                              "(ros_deploy/env/ros_env.sh does when it exists)") from e
+        from rclpy.action import ActionClient
+        if arm not in self._move_clients:
+            name = g.get("move_action", "/{arm}_franka_gripper/move").format(arm=arm)
+            self._move_clients[arm] = ActionClient(self.io.node, Move, name)
+            if not self._move_clients[arm].wait_for_server(timeout_sec=float(g.get("server_timeout_s", 5.0))):
+                raise RuntimeError(f"franka_gripper Move action {name} not available")
+        self.gripper_cmd[arm], self._grip_t[arm] = width, now
+        goal = Move.Goal(width=width, speed=float(g.get("speed_mps", 0.1)))
+        fut = self._move_clients[arm].send_goal_async(goal)
+
+        def _done(f, a=arm, w=width):
+            # goal handle -> result; failures (rejected, aborted, success False) go into gripper_errors
+            try:
+                h = f.result()
+                if not h.accepted:
+                    self.gripper_errors.append({"arm": a, "cmd": w, "error": "Move goal rejected"}); return
+                h.get_result_async().add_done_callback(lambda r: (not r.result().result.success) and
+                    self.gripper_errors.append({"arm": a, "cmd": w, "error": r.result().result.error or "Move failed"}))
+            except Exception as ex:                    # noqa: BLE001
+                self.gripper_errors.append({"arm": a, "cmd": w, "error": repr(ex)})
+        if not wait:
+            fut.add_done_callback(_done)
+            return None
+        # blocking (check / debug): wait for acceptance and the result on the node's background executor
+        t_end = time.monotonic() + float(g.get("result_timeout_s", 10.0))
+        while not fut.done() and time.monotonic() < t_end:
+            time.sleep(0.01)
+        h = fut.result() if fut.done() else None
+        if h is None or not h.accepted:
+            return {"success": False, "error": "Move goal not accepted (timeout or rejected)", "width_m": width}
+        rf = h.get_result_async()
+        while not rf.done() and time.monotonic() < t_end:
+            time.sleep(0.01)
+        if not rf.done():
+            return {"success": False, "error": "Move result timeout", "width_m": width}
+        r = rf.result().result
+        return {"success": bool(r.success), "error": r.error, "width_m": width}
 
     def _gripper_width(self, arm: str, width_m: float) -> None:
         """Continuous gripper: one-point JointTrajectory (finger_joint1 = width / 2, reached in step_dt_s) on

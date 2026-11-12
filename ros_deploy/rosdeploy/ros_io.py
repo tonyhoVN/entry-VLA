@@ -87,6 +87,13 @@ class RobotIO:
 
         n = self.node
         n.create_subscription(JointState, self.cfg["robot"]["joint_states_topic"], self._on_joints, 10)
+        # real Franka: the finger joints come from franka_gripper's own joint_states (one topic per arm)
+        self.gjoints: Dict[str, JointSnapshot] = {}
+        gtopic = self.cfg["robot"].get("gripper_joint_states_topic")
+        if gtopic:
+            for arm in ("left", "right"):
+                self.gjoints[arm] = JointSnapshot()
+                n.create_subscription(JointState, gtopic.format(arm=arm), lambda m, a=arm: self._on_gjoints(a, m), 10)
         # /robot_description is latched (transient local): the URDF used for FK
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
@@ -113,6 +120,11 @@ class RobotIO:
         with self._lock:
             self.joints = JointSnapshot(list(m.name), np.asarray(m.position, float),
                                         np.asarray(m.velocity, float), stamp_s(m.header), self.joints.n + 1)
+
+    def _on_gjoints(self, arm: str, m):
+        with self._lock:
+            self.gjoints[arm] = JointSnapshot(list(m.name), np.asarray(m.position, float),
+                                              np.asarray(m.velocity, float), stamp_s(m.header), self.gjoints[arm].n + 1)
 
     def _on_description(self, m):
         # parse the URDF string with the repo's numpy URDF reader (FK only; meshes are not loaded)
@@ -220,10 +232,19 @@ class RobotIO:
         return (self.tcp_fk(arm) if src == "fk" else self.tcp_tf(arm))[0]
 
     def opening(self, arm: str) -> float:
+        """Opening between the fingers (m): from the arm's gripper joint_states topic when configured (sum of its
+        finger joints, or 2 x the one published), else from /joint_states (<arm>_fr3_finger_joint1/2)."""
         with self._lock:
-            w = gripper_opening(self.joints.names, self.joints.position, arm)
+            if arm in getattr(self, "gjoints", {}):
+                g = self.gjoints[arm]
+                q = [float(p) for nm, p in zip(g.names, g.position) if "finger_joint" in nm]
+                w = None if not q else (sum(q) if len(q) >= 2 else 2.0 * q[0])
+                src = self.cfg["robot"]["gripper_joint_states_topic"].format(arm=arm)
+            else:
+                w = gripper_opening(self.joints.names, self.joints.position, arm)
+                src = self.cfg["robot"]["joint_states_topic"]
         if w is None:
-            raise RuntimeError(f"{arm} finger joint not in {self.cfg['robot']['joint_states_topic']}")
+            raise RuntimeError(f"{arm} finger joint not in {src} (no message yet, or no *finger_joint* name)")
         return w
 
     def benchmark_tcp(self, arm: str, n: int = 200, period_s: float = 0.01) -> Dict:
