@@ -30,7 +30,9 @@ phase just before the entry (the planner transit), at the end of the arm's previ
 policy also sees states approaching the entry. Those frames keep the recorded gripper command (open before a grasp);
 in --frame entry the reference stays the entry TCP (not the first exported frame). The index records per segment
 entry_frame (the handoff) and pre_entry_frames (rows 0..pre_entry_frames-1 of the LeRobot episode are pre-entry),
-so evaluations can drop them. --min/--max-frames act on the entry..end length, so K does not change which segments
+so evaluations can drop them. --full-episode (bare-VLA baseline): one LeRobot episode per acting arm over the whole
+demo (frames 0..last, planner and VLA phases alike), prompted with the episode's task instruction (library
+"instruction"); combine with --frame world. --min/--max-frames act on the entry..end length, so K does not change which segments
 are kept.
 Split by RoboTwin episode (scene seed), never by frame: --split val takes --val-eps, --split test takes --test-eps
 (default none), train the rest. --skill-alias renames skill labels in the index (e.g. insert=place).
@@ -149,6 +151,18 @@ def parse_alias(s):
     return dict(kv.split("=", 1) for kv in s.split(",") if kv)
 
 
+def full_episode_segments(lib, task, ep, i, st, n_frames):
+    """--full-episode: one segment per arm that runs any skill, frames 0..n_frames-1 (no phase split), prompted with
+    the episode's task instruction. The library only names the acting arm(s); its phases are not used."""
+    out = []
+    for arm in sorted({sk.get("arm") for sk in lib.get("skills", []) if sk.get("arm") in ARMS}):
+        out.append({"task": task, "episode": ep, "episode_index": i, "states": st, "skill_id": None, "run": 0,
+                    "skill": "full_episode", "arm": arm, "label": None, "coordination": None,
+                    "prompt": lib.get("instruction") or task, "start_frame": 0, "end_frame": int(n_frames) - 1,
+                    "entry_frame": 0, "pre_entry_frames": 0, "pre_entry_lower_bound": 0, "pre_entry_phase": None})
+    return out
+
+
 def collect(a):
     """Segments of the requested split, without reading images."""
     val_eps, test_eps = eps_range(a.val_eps), eps_range(a.test_eps) if a.test_eps else set()
@@ -169,6 +183,11 @@ def collect(a):
             skipped["no_states"] += 1
             continue
         lib = json.load(open(path))
+        if getattr(a, "full_episode", False):
+            # whole demo, frames 0..last; the state length bounds it (the HDF5 bound is applied at export)
+            n = len(np.load(os.path.join(st, "states.npz"))[f"tcp_pose/{ARMS[0]}"])
+            segs += full_episode_segments(lib, task, ep, i, st, n)
+            continue
         runs_of_arm = arm_vla_runs(lib)
         for sk in lib["skills"]:
             runs = vla_runs(sk)
@@ -228,8 +247,13 @@ def main():
     ap.add_argument("--finger-max-opening", type=float, default=0.04, help="m per finger (configs/event_segment.yaml)")
     ap.add_argument("--max-segments", type=int, default=0, help="0 = all (small values for a smoke test)")
     ap.add_argument("--repo-id", default=None, help="local LeRobot repo id under $HF_LEROBOT_HOME")
+    ap.add_argument("--full-episode", action="store_true",
+                    help="bare-VLA baseline: one segment per acting arm over the whole demo (no phase split), task "
+                         "instruction as prompt; use with --frame world")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if a.full_episode and a.pre_entry_frames:
+        ap.error("--full-episode starts at frame 0; --pre-entry-frames does not apply")
     if not 0 <= a.pre_entry_frames <= 100:
         ap.error("--pre-entry-frames must be in [0, 100]")
     segs, skipped = collect(a)
@@ -299,7 +323,8 @@ def main():
                               "lerobot_episode": len(index), "frames": e - s["start_frame"] + 1})
                 n_frames += e - s["start_frame"] + 1
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
-    meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "pre_entry_frames": a.pre_entry_frames, "libraries": a.libraries, "tag": a.tag,
+    meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "pre_entry_frames": a.pre_entry_frames,
+            "full_episode": a.full_episode, "libraries": a.libraries, "tag": a.tag,
             "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,

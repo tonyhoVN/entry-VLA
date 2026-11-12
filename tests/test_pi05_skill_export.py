@@ -200,3 +200,15 @@ def test_collect_records_pre_entry_frames(tmp_path):
         [(4, 10, 6, "travel"), (50, 60, 10, "carry")]
     a.pre_entry_frames = 0
     assert [(s["start_frame"], s["pre_entry_frames"]) for s in ex.collect(a)[0]] == [(10, 0), (60, 0)]
+
+
+def test_full_episode_segments_cover_the_whole_demo_per_acting_arm():
+    # bare-VLA baseline: one segment per arm that has skills, frames 0..n-1, task instruction as prompt
+    lib = {"instruction": "Pick up the mug and put it in the box.",
+           "skills": [{"arm": "right", "skill": "pick_up", "phases": [{"executor": "vla", "start_frame": 17, "end_frame": 69}]},
+                      {"arm": "right", "skill": "place", "phases": [{"executor": "vla", "start_frame": 105, "end_frame": 141}]}]}
+    segs = ex.full_episode_segments(lib, "place_mug_cardbox", "episode_0000000", 0, "st", 155)
+    assert len(segs) == 1
+    s = segs[0]
+    assert (s["arm"], s["start_frame"], s["end_frame"], s["entry_frame"], s["pre_entry_frames"]) == ("right", 0, 154, 0, 0)
+    assert s["prompt"] == lib["instruction"] and s["skill"] == "full_episode"
