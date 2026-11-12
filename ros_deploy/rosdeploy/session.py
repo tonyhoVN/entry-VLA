@@ -374,13 +374,16 @@ class DeploySession:
         return self.record("tcp_benchmark", {"arm": arm, "n": n, **self.io.benchmark_tcp(arm, n)})
 
     # ------------------------------------------------------------ stage 2: frame-0 RGB-D
-    def frame0(self) -> Dict:
+    def frame0(self, name: str = "frame0") -> Dict:
+        """Capture the RGB-D frame the next entry predictions use (all cameras, K, T_WC) -> <out>/<name>_rgbd.npz.
+        Call it again before a later skill (e.g. name="frame0_S2") when the scene has changed since frame 0; the
+        earlier capture stays on disk and predict_entry uses the latest one."""
         from .entry import capture_frame0, save_frame0
         arr = capture_frame0(self.io, self.fm, self.cfg)
         self.frame0_arrays = arr
-        self.frame0_path = save_frame0(arr, os.path.join(self.out, "frame0_rgbd.npz"))
-        return self.record("frame0", {"path": self.frame0_path, "meta": json.loads(str(arr["meta_json"])),
-                                      "cameras": [str(c) for c in arr["cameras"]]})
+        self.frame0_path = save_frame0(arr, os.path.join(self.out, f"{name}_rgbd.npz"))
+        return self.record(name, {"path": self.frame0_path, "meta": json.loads(str(arr["meta_json"])),
+                                  "cameras": [str(c) for c in arr["cameras"]]})
 
     # ------------------------------------------------------------ stage 3: entry prediction
     def predict_entry(self, skill_idx: Optional[int] = None, arm: Optional[str] = None) -> Dict:

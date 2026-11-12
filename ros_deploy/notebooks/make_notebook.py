@@ -168,9 +168,12 @@ plt.show()"""),
     code("""s.end_vla()"""),
     code("""s.lift()"""),
     md("""## Next skill (S2: insert the mug into the box)
-The RoboTwin deployment predicts every skill's entry from the same frame 0, so stage 2 is not repeated. Run stages
-3 to 6 again with `skill_idx=1`. `arm: same` keeps the arm of S1."""),
-    code("""ent2 = s.predict_entry(skill_idx=1)
+The scene has changed since frame 0 (the mug is in the hand, the arm moved), so the RGB-D frame is captured again
+(`frame0_S2_rgbd.npz`; frame 0 stays on disk) and the S2 entry is predicted from it. Then run stages 4 to 6 again.
+`arm: same` keeps the arm of S1."""),
+    code("""f0_s2 = s.frame0(name="frame0_S2")                      # new observation: the scene after S1
+print(f0_s2["path"])
+ent2 = s.predict_entry(skill_idx=1)
 print({k: ent2[k] for k in ("skill", "arm", "centroid_world", "wall_s")})
 s.plot_entry(); plt.show()"""),
     code("""s.plan_entry()
