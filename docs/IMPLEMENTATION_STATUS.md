@@ -1520,3 +1520,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `runs/entry_diffusion/robotwin_place_mug_cardbox_d1104_objf_ref_alldata/`. There is no held-out measure. Fit on its
   own training demos: 2 mm / 0.04 rad, sample spread 5 mm, so it reproduces the demos almost exactly.
   A 1000-step version (`..._objf_ref_alldata_1k/`) fits them less tightly: 5 mm / 0.07 rad, sample spread 16 mm.
+
+## Stage 5 round 9 (2026-11-13, user-requested): bare-VLA baseline on the round 6/8 sets, 29 trials
+- **Policy:** one SmolVLA trained on whole d1104 demos (export `--full-episode --frame world`, 14 train episodes,
+  binary gripper, arm prompt, 5000 steps; `configs/train/smolvla_place_mug_cardbox_d1104_bare_world.yaml`).
+  Offline: val 5.95 cm / 12.8 deg (hold-pose 5.08 cm / 3.7 deg), test 4.51 cm / 12.9 deg.
+- **Deploy:** `scripts/deploy/run_robotwin_bare.py`. From the ready pose the VLA drives one arm for 600 steps (36 s;
+  demos 145-210), 8 of 16 steps per query; no entry, planner or monitor. Arm = LABELLED ORACLE mug side. Fixed
+  instruction from train episode 4. Success = simulator predicate at the end. Launcher
+  `runs/deploy/mug_cardbox/round9_bare/logs/r9_launch.sh`.
+- **Results:** ID 0/9, OOD upright 0/10, OOD tilt 0/10; all 0/29 [0, 0.12]. Predicate never true at any step.
+  Decomposed on the same trials: round 6 Method 1 23/29, Method 2 9/29; round 8 7/29.
+- **Failures:** the mug is untouched in 21/29 trials (final pose = initial). It is moved in 8 (all 6 of episodes 13 and
+  17, plus seed 102 trials). It is lifted 4-8 cm in 3 (episode 13 t1, episode 17 t1/t2) but never put in the box.
+- **Outputs:** `runs/deploy/mug_cardbox/round9_bare/` on the server (per-trial json + mp4, summary.json). Servers stopped.
