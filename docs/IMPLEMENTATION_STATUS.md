@@ -1534,3 +1534,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Failures:** the mug is untouched in 21/29 trials (final pose = initial). It is moved in 8 (all 6 of episodes 13 and
   17, plus seed 102 trials). It is lifted 4-8 cm in 3 (episode 13 t1, episode 17 t1/t2) but never put in the box.
 - **Outputs:** `runs/deploy/mug_cardbox/round9_bare/` on the server (per-trial json + mp4, summary.json). Servers stopped.
+
+## Stage 5 round 10 (2026-11-17, user-requested): round 6 Method 2, full 16-step chunks, 29 trials
+- **Change:** only `execution.n_action_steps=16` (was 8). The runtime executes the whole predicted chunk, then waits
+  for the next query (synchronous, no blending). Confirmed in the trial records (queries every 16 steps).
+- **Same as round 6 Method 2:** entry `d1104_compare/method2_seed1` and SmolVLA `d1104_wristhead_bingrip_h16_s1000`,
+  both with the arm name in the text; same sets, seeds, lift and termination. Launcher
+  `runs/deploy/mug_cardbox/round10_m2_full16/logs/r10_launch.sh` (ports 6130-6132, GPU 0).
+- **Results (round 10 vs round 6 Method 2):** ID 0/9 (0/9), OOD upright 2/10 (3/10), OOD tilt 6/10 (6/10);
+  all 8/29 [0.15, 0.46] (9/29). Failures: all skills done but mug not in the box 11 (8), S1 judged failed 7 (10),
+  S1 timeout 3 (2). No measurable change from executing full chunks.
+- **Outputs:** `runs/deploy/mug_cardbox/round10_m2_full16/` on the server. Servers stopped.
