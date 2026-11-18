@@ -1,0 +1,49 @@
+# 20k-step variant of smolvla_place_mug_cardbox_d1104_bare_world.yaml: same export, data and settings, 4x the steps.
+# Train only (the export already exists):
+#   CFG=configs/train/smolvla_place_mug_cardbox_d1104_bare_world_s20000.yaml NAME=place_mug_cardbox_d1104_bare_world \
+#     STAGES="dry train eval" LOG=logs/smolvla/place_mug_cardbox_d1104_bare_world_s20000 bash scripts/smolvla/run_export_train_eval.sh
+# Bare-VLA baseline (no phase split): single-arm SmolVLA on WHOLE place_mug_cardbox demos (fr3-duo-soft, 2026-11-04
+# "d1104" set), absolute world-frame state and actions, one LeRobot episode per demo (frames 0..last, the acting
+# arm), prompt "<arm> arm: <episode task instruction>". Compare with the decomposed policy on the same demos,
+# gripper labels and step count: smolvla_place_mug_cardbox_d1104_noarm*.yaml (#5; entry frame, VLA phases only).
+# Gripper: binary state (0.5 mm margin) + direction action, as #4/#5. Split by episode (val 14/16/18, test 11/13/17).
+# Launcher (server, entry-VLA root):
+#   CFG=configs/train/smolvla_place_mug_cardbox_d1104_bare_world.yaml NAME=place_mug_cardbox_d1104_bare_world \
+#     EXPORT_ARGS="--frame world --full-episode" bash scripts/smolvla/run_export_train_eval.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/place_mug_cardbox_d1104_bare_world_train
+  val_root: data/smolvla/local/place_mug_cardbox_d1104_bare_world_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16                   # 16 x 0.06 s = 0.96 s, as the pi0.5 skill runs
+  gripper_state: binary         # 1 = opening < max - closed_margin_m
+  closed_margin_m: 0.0005
+  gripper_action: direction     # inward = close, outward = open
+  gripper_motion_eps_m: 0.0001  # opening change per 0.06 s step below which the previous command holds
+  gripper_max_opening_m: 0.08   # both fingers (2 x export --finger-max-opening 0.04)
+  steps: 20000
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # lerobot SmolVLA fine-tuning defaults: action expert + state projection trained
+  train_expert_only: 1
+  device: cuda:1
+  seed: 0
+  num_workers: 4
+  log_every: 10
+  save_every: 5000
+  run_dir: runs/smolvla/place_mug_cardbox_d1104_bare_world_wristhead_bingrip_h16_s20000_seed0
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
+  splits:
+    - val=data/smolvla/local/place_mug_cardbox_d1104_bare_world_val
+    - test=data/smolvla/local/place_mug_cardbox_d1104_bare_world_test
+  device: cuda:1
+  batch_size: 16
+  stride: 1
+  seed: 0
