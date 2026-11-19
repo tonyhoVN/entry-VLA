@@ -1556,3 +1556,28 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   any step. ID: mug moved in 5/9, lifted 4-9 cm in 3, knocked off the table in 1 (round 9: 5 moved, 3 lifted). OOD
   upright and tilt: mug untouched in 20/20 (round 9: 19/20). Longer training does not help the bare baseline.
 - **Outputs:** `runs/deploy/mug_cardbox/round11_bare_s20000/` (local copy without the camera npz). Servers stopped.
+
+## Stage 5 round 12 (2026-11-19, user-requested): bare-VLA data scaling, 15/30/45 demos, 29 trials each
+- **Demos:** `data/raw/robotwin/demo_custom_fr3duo_soft_n51/place_mug_cardbox/` = the 20 d1104 demos (copied) + 31 new
+  (seeds 22-52, all succeeded first try; same task code and config, `episode_num: 51`). Segmentation (Qwen3.8 + s2gt)
+  in `data/entry_process/fr3duo_soft_n51` (episodes 0-19 linked to the d1104 outputs). Val 14/16/18, test 11/13/17 as
+  before; train = the first 15 / 30 / 45 other episodes (nested, `export --max-train-eps`).
+- **Training:** SmolVLA, same settings as rounds 9/11 (whole demos, world frame, arm prompt + each demo's own
+  instruction, binary/direction gripper); `configs/train/bare_vla/mug51_n{15,30,45}_s{20000,40000,60000}.yaml`, 176 /
+  294 / 433 min (two runs shared cuda:1). Pipeline `scripts/smolvla/run_bare_scaling.sh`. All bare runs + logs (also
+  the old 5k/20k ones, renamed `d1104_n14_s*`; old paths are links) in `runs/smolvla/bare_vla/`.
+- **Deploy:** as rounds 9/11 except the instruction, now the generic `"Put the mug in the rectangular box."` (deploy
+  only). Trials in `runs/deploy/mug_cardbox/round12_bare_scaling/<run>/`.
+
+| Bare model | Offline test pos / rot / grip | ID | OOD upright | OOD tilt | All (Wilson 95%) |
+|---|---|---|---|---|---|
+| 14 demos, 5k (round 9) | 4.51 cm / 12.9° / 0.74 | 0/9 | 0/10 | 0/10 | 0/29 [0, 0.12] |
+| 14 demos, 20k (round 11) | 4.91 cm / 13.0° / 0.75 | 0/9 | 0/10 | 0/10 | 0/29 [0, 0.12] |
+| 15 demos, 20k | 4.58 cm / 13.0° / 0.76 | 0/9 | 0/10 | 0/10 | 0/29 [0, 0.12] |
+| 30 demos, 40k | 3.57 cm / 10.2° / 0.78 | 0/9 | 2/10 | 0/10 | 2/29 [0.02, 0.22] |
+| 45 demos, 60k | 3.46 cm / 5.6° / 0.76 | 0/9 | 0/10 | 0/10 | 0/29 [0, 0.12] |
+
+- **Reading:** offline error falls with data (val 4.65 → 4.00 → 3.18 cm, 8.1 → 4.3 → 3.8°), but closed-loop success
+  stays at or near zero. The 2 successes of the 30-demo model are both trials of one scene (seed 102). The 45-demo model
+  ends with the mug lifted in 5/9 ID trials (never placed) and is momentarily successful once in OOD tilt (not at the
+  end). Rounds 9/11 used another instruction (d1104 episode 4's), so 14-demo vs 15-demo rows differ in prompt too.
