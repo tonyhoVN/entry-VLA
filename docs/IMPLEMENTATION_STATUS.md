@@ -1545,3 +1545,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   all 8/29 [0.15, 0.46] (9/29). Failures: all skills done but mug not in the box 11 (8), S1 judged failed 7 (10),
   S1 timeout 3 (2). No measurable change from executing full chunks.
 - **Outputs:** `runs/deploy/mug_cardbox/round10_m2_full16/` on the server. Servers stopped.
+
+## Stage 5 round 11 (2026-11-18, user-requested): bare VLA trained 20k steps, round 9 sets, 29 trials
+- **Change:** only the training length: 20000 steps instead of 5000 (same export, data, settings, seed;
+  `configs/train/smolvla_place_mug_cardbox_d1104_bare_world_s20000.yaml`, 116 min on cuda:1). Offline (vs 5k):
+  val 6.47 cm / 11.8 deg / gripper 0.80 (5.95 / 12.8 / 0.80), test 4.91 cm / 13.0 deg / 0.75 (4.51 / 12.9 / 0.74).
+- **Deploy:** identical to round 9 (oracle arm, 600 steps, 8 of 16 steps per query). Policy servers on cuda:1, ports
+  6140-6142; launcher `runs/deploy/mug_cardbox/round11_bare_s20000/logs/r11_launch.sh`.
+- **Results:** ID 0/9, OOD upright 0/10, OOD tilt 0/10; all 0/29 [0, 0.12], same as round 9. Predicate never true at
+  any step. ID: mug moved in 5/9, lifted 4-9 cm in 3, knocked off the table in 1 (round 9: 5 moved, 3 lifted). OOD
+  upright and tilt: mug untouched in 20/20 (round 9: 19/20). Longer training does not help the bare baseline.
+- **Outputs:** `runs/deploy/mug_cardbox/round11_bare_s20000/` (local copy without the camera npz). Servers stopped.
