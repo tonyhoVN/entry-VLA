@@ -32,6 +32,8 @@ echo "$(date) STAGES=$STAGES"
 seg() {
   # the collection must be finished: the segmentation launcher skips HDF5 files still being written
   until grep -q ALL_DONE logs/robotwin/mug51_launcher.log 2>/dev/null; do sleep 60; done
+  # run_skill_library_gt.sh skips HDF5 files modified in the last 2 min (still being written): let the last ones age
+  while [ -n "$(find data/raw/robotwin/$DS/$TASK/fr3_duo_soft/data -name '*.hdf5' -mmin -3)" ]; do sleep 30; done
   n=$(ls data/raw/robotwin/$DS/$TASK/fr3_duo_soft/data/*.hdf5 | wc -l); [ "$n" = 51 ] || fail "collection has $n/51 demos"
   CONFIG=$DS DATASET=$DS NS=$NS TASKS=$TASK EPS="$(seq 0 50)" GPU=1 JOBS=2 \
     bash scripts/phase_split/run_skill_library_gt.sh > "$LOG/seg.log" 2>&1
