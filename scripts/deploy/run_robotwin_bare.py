@@ -42,9 +42,10 @@ sys.path.insert(0, HERE)
 from entry_vla.utils.config import load_config  # noqa: E402
 from run_robotwin_deploy import VideoSink, make_policy, read_seed_file, rel, scene_list  # noqa: E402
 
-# a train-split task instruction (d1104 episode 4) that names no arm; every trial uses it, as the decomposed runs use
-# one fixed instruction per skill for every scene
-DEFAULT_INSTRUCTION = "Put the drinking mug with smooth body in the smooth rectangular box."
+# one generic task instruction (no arm, no object attributes; set by the user 2026-11-19, rounds 9/11 used d1104
+# episode 4's "Put the drinking mug with smooth body in the smooth rectangular box."); every trial uses it, as the
+# decomposed runs use one fixed instruction per skill for every scene
+DEFAULT_INSTRUCTION = "Put the mug in the rectangular box."
 MUG_ACTOR = "cup"              # place_mug_cardbox subclasses place_cup_cardbox: the mug actor is env.cup
 LABELS = ["RoboTwin 2.0 sim, fr3-duo-soft, RGB only", "bare VLA: one SmolVLA on whole demos, world frame",
           "no entry pose, no planner, no monitor", "arm: LABELLED ORACLE side of the simulator mug pose (x > 0 -> right)",

@@ -169,7 +169,7 @@ def collect(a):
     alias = parse_alias(a.skill_alias)
     labels = set(a.labels.split(","))
     coords = set(a.coordination.split(","))
-    segs, skipped = [], collections.Counter()
+    segs, skipped, kept_train = [], collections.Counter(), set()
     pattern = os.path.join(a.libraries, "*", "episode_*", a.tag, "skill_library.json")
     for path in sorted(glob.glob(pattern)):
         task, ep = path.split(os.sep)[-4:-2]
@@ -182,6 +182,13 @@ def collect(a):
         if not os.path.exists(os.path.join(st, "states.npz")):
             skipped["no_states"] += 1
             continue
+        # --max-train-eps N: keep only the first N train episodes (ascending index), so data-scaling subsets are nested
+        key = (task, i)
+        if a.split == "train" and getattr(a, "max_train_eps", 0) and key not in kept_train:
+            if len(kept_train) >= a.max_train_eps:
+                skipped["beyond_max_train_eps"] += 1
+                continue
+            kept_train.add(key)
         lib = json.load(open(path))
         if getattr(a, "full_episode", False):
             # whole demo, frames 0..last; the state length bounds it (the HDF5 bound is applied at export)
@@ -247,6 +254,8 @@ def main():
     ap.add_argument("--finger-max-opening", type=float, default=0.04, help="m per finger (configs/event_segment.yaml)")
     ap.add_argument("--max-segments", type=int, default=0, help="0 = all (small values for a smoke test)")
     ap.add_argument("--repo-id", default=None, help="local LeRobot repo id under $HF_LEROBOT_HOME")
+    ap.add_argument("--max-train-eps", type=int, default=0,
+                    help="train split only: keep the first N train episodes by index (0 = all); nested subsets for data scaling")
     ap.add_argument("--full-episode", action="store_true",
                     help="bare-VLA baseline: one segment per acting arm over the whole demo (no phase split), task "
                          "instruction as prompt; use with --frame world")
@@ -324,7 +333,7 @@ def main():
                 n_frames += e - s["start_frame"] + 1
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
     meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "pre_entry_frames": a.pre_entry_frames,
-            "full_episode": a.full_episode, "libraries": a.libraries, "tag": a.tag,
+            "full_episode": a.full_episode, "max_train_eps": a.max_train_eps, "libraries": a.libraries, "tag": a.tag,
             "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,

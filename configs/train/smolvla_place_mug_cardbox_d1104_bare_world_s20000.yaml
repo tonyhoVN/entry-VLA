@@ -37,7 +37,7 @@ train:            # scripts/smolvla/train_smolvla_skill.py
   num_workers: 4
   log_every: 10
   save_every: 5000
-  run_dir: runs/smolvla/place_mug_cardbox_d1104_bare_world_wristhead_bingrip_h16_s20000_seed0
+  run_dir: runs/smolvla/bare_vla/d1104_n14_s20000   # moved 2026-11-19; the old path is a link
 
 eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
   splits:

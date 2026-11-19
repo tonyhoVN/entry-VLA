@@ -40,7 +40,7 @@ from entry_vla.policies.smolvla_skill import (ACTION_DIM, STATE_DIM, apply_gripp
                                               load_split, make_torch_dataset, pre_entry_mask, split_frame)
 from entry_vla.utils.cli_config import apply_yaml_defaults  # noqa: E402
 
-MAX_STEPS = 50_000
+MAX_STEPS = 100_000   # bounded option; raised from 50k for the 60k-step bare-VLA scaling run (2026-11-19)
 
 
 def build_parser():

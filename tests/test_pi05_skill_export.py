@@ -212,3 +212,28 @@ def test_full_episode_segments_cover_the_whole_demo_per_acting_arm():
     s = segs[0]
     assert (s["arm"], s["start_frame"], s["end_frame"], s["entry_frame"], s["pre_entry_frames"]) == ("right", 0, 154, 0, 0)
     assert s["prompt"] == lib["instruction"] and s["skill"] == "full_episode"
+
+
+def test_max_train_eps_keeps_the_first_train_episodes_and_leaves_held_out_splits(tmp_path):
+    import argparse
+    import json
+    lib, st = tmp_path / "lib", tmp_path / "states"
+    for i in (0, 1, 2, 11, 14, 20, 21):
+        ep = f"episode_{i:07d}"
+        d = lib / "place_mug_cardbox" / ep / "tag"
+        d.mkdir(parents=True)
+        skills = [{"id": "S1", "skill": "pick_up", "arm": "right", "label": "grounded", "coordination": "single",
+                   "vla_instruction": "pick up the mug", "phases": [{"executor": "vla", "start_frame": 0, "end_frame": 9}]}]
+        (d / "skill_library.json").write_text(json.dumps({"skills": skills}))
+        (st / "place_mug_cardbox" / ep).mkdir(parents=True)
+        (st / "place_mug_cardbox" / ep / "states.npz").write_bytes(b"")
+    a = argparse.Namespace(val_eps="14", test_eps="11", skill_alias="", labels="grounded", coordination="single",
+                           libraries=str(lib), states=str(st), tag="tag", tasks="", split="train", max_train_eps=3)
+    eps = lambda: sorted({s["episode_index"] for s in ex.collect(a)[0]})  # noqa: E731
+    assert eps() == [0, 1, 2]                      # held-out 11 and 14 are not counted
+    a.max_train_eps = 4
+    assert eps() == [0, 1, 2, 20]                  # nested: the 3-episode set plus the next one
+    a.max_train_eps = 0
+    assert eps() == [0, 1, 2, 20, 21]
+    a.split, a.max_train_eps = "val", 1            # other splits ignore the cap
+    assert eps() == [14]
