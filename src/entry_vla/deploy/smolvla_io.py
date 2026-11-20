@@ -83,7 +83,7 @@ def check_frame(declared: Optional[str], resolved: Optional[str], what: str = "S
 # runs); "direction" = the direction the fingers move from step k to k + 1 (inward = close, outward = open; within
 # GRIPPER_MOTION_EPS_M the previous command holds; the first row of a segment starts from its binary state).
 GRIPPER_STATES = ("continuous", "binary")
-GRIPPER_ACTIONS = ("commanded", "direction")
+GRIPPER_ACTIONS = ("commanded", "direction", "continuous")   # continuous: the export's commanded closedness in [0, 1]
 CLOSED_MARGIN_M = 0.0005
 GRIPPER_MOTION_EPS_M = 0.0001         # opening change per step (0.06 s) below which the fingers count as still
 GRIPPER_MAX_OPENING_M = 0.08          # both fingers (2 x 0.04 m, export --finger-max-opening)

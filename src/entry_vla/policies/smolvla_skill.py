@@ -144,6 +144,10 @@ def apply_gripper_state(split: Dict[str, Any], mode: str, max_opening_m: float, 
     if action_mode == "commanded":
         if not np.isin(actions[:, 9], (0.0, 1.0)).all():
             raise ValueError(f"action gripper values not binary: {np.unique(actions[:, 9])[:10]}")
+    elif action_mode == "continuous":
+        # export --gripper-cmd continuous: closedness 1 - recorded command, kept as is (only range-checked)
+        if not ((actions[:, 9] >= 0.0) & (actions[:, 9] <= 1.0)).all():
+            raise ValueError(f"continuous action gripper outside [0, 1]: {actions[:, 9].min()}..{actions[:, 9].max()}")
     else:
         actions[:, 9] = direction_gripper_command(state[:, 9], split["episode_index"], max_opening_m, margin_m,
                                                   GRIPPER_MOTION_EPS_M if eps_m is None else eps_m)

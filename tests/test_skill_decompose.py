@@ -426,3 +426,36 @@ def test_one_arm_robot_runs_stage2_with_a_single_arm():
     assert [(s["arm"], s["status"]) for s in out["skills"]] == [("right", "grounded"), ("right", "grounded")]
     assert set(out["arm_timelines"]) == {"right"}
     assert all(p["coordination"] in ("single", "none") for s in out["skills"] for p in s["phases"])
+
+
+def test_release_still_cap_ends_a_still_demo_in_rest():
+    # place event 40..60, arm still from frame 61 to the end (teleop demo that stops after the release)
+    still = np.zeros(100, bool)
+    still[61:] = True
+    holding = np.zeros(100, bool)
+    holding[:61] = True
+    ev = {"s": 40, "e": 60}
+    ph, _ = sd.skill_phases({"kind": "place"}, ev, 0, 99, still, holding, lead=10, min_rest=8)
+    assert ph[-1]["phase"] == "place" and ph[-1]["end_frame"] == 99          # default: stillness absorbed
+    ph, _ = sd.skill_phases({"kind": "place"}, ev, 0, 99, still, holding, lead=10, min_rest=8, release_still_max=5)
+    names = [(p["phase"], p["start_frame"], p["end_frame"]) for p in ph]
+    assert ("place", 30, 65) in names and names[-1] == ("rest", 66, 99)
+
+
+def test_contact_radius_entry_is_last_entry_into_the_sphere():
+    # TCP moves 1 cm / frame along x towards the object, contact at frame 40 (first True of the contact mask)
+    pos = np.c_[np.arange(60) * 0.01, np.zeros(60), np.zeros(60)]
+    contact = np.zeros(60, bool)
+    contact[40:50] = True
+    ev = {"s": 38, "e": 55}
+    ent, rule, c = sd.contact_radius_entry(ev, 0, pos, "grasp", contact, radius_m=0.20)
+    assert c == 40 and ent == 20 and rule.startswith("contact_radius")  # 20 frames x 1 cm = 0.20 m
+    # an earlier pass through the sphere does not count: only the last uninterrupted stretch
+    pos2 = pos.copy()
+    pos2[25] = [1.0, 0, 0]
+    assert sd.contact_radius_entry(ev, 0, pos2, "grasp", contact, 0.20)[0] == 26
+    # place: contact frame = last contact (release); entry never after the event start
+    ent_p, rule_p, c_p = sd.contact_radius_entry({"s": 45, "e": 55}, 0, pos, "place", contact, 0.20)
+    assert c_p == 49 and ent_p == 29
+    ent_q, rule_q, _ = sd.contact_radius_entry({"s": 45, "e": 55}, 0, pos, "place", contact, 0.01)
+    assert ent_q == 45 and rule_q.endswith("+event_start")

@@ -95,9 +95,13 @@ def tcp10(tcp_wxyz, closed):
                           1).astype(np.float32)
 
 
-def segment_arrays(S, arm, s, e, finger_max, frame="entry", entry_k=0):
+def segment_arrays(S, arm, s, e, finger_max, frame="entry", entry_k=0, gripper_cmd="binary"):
     """state (n, 10), actions (n, 10) for frames s..e (inclusive) of one arm from a states.npz mapping.
-    frame "entry": expressed in the TCP of row entry_k (frame s + entry_k, the handoff); "world": unchanged."""
+    frame "entry": expressed in the TCP of row entry_k (frame s + entry_k, the handoff); "world": unchanged.
+    gripper_cmd "binary": action gripper = 1 (close) where the command < 0.5, else 0; "continuous": the command as
+    closedness 1 - command (recorded command 1 = open, so a teleop trigger half pressed gives 0.5), clipped to [0, 1]."""
+    if gripper_cmd not in ("binary", "continuous"):
+        raise ValueError(f"gripper_cmd must be binary or continuous, got {gripper_cmd!r}")
     if frame not in ("entry", "world"):
         raise ValueError(f"frame must be entry or world, got {frame!r}")
     if not 0 <= entry_k <= e - s:
@@ -105,7 +109,9 @@ def segment_arrays(S, arm, s, e, finger_max, frame="entry", entry_k=0):
     tcp = S[f"tcp_pose/{arm}"][s:e + 1]
     opening = np.asarray(S[f"finger_qpos/{arm}"][s:e + 1]).sum(1)
     closedness = np.clip(1.0 - opening / (2 * finger_max), 0.0, 1.0)
-    cmd_closed = (np.asarray(S[f"gripper_cmd/{arm}"][s:e + 1]) < 0.5).astype(np.float64)
+    cmd = np.asarray(S[f"gripper_cmd/{arm}"][s:e + 1], np.float64)
+    # commanded gripper as closedness: thresholded (binary) or the raw command (continuous)
+    cmd_closed = (cmd < 0.5).astype(np.float64) if gripper_cmd == "binary" else np.clip(1.0 - cmd, 0.0, 1.0)
     state = tcp10(tcp, closedness)
     target = tcp10(np.r_[tcp[1:], tcp[-1:]], np.r_[cmd_closed[1:], cmd_closed[-1:]])
     if frame == "entry":
@@ -252,6 +258,10 @@ def main():
                     help="drop segments longer than this (0 = keep all); the long tail is open_microwave demos whose "
                          "expert retries the door for up to ~90 s, which would otherwise be ~1/3 of all frames")
     ap.add_argument("--finger-max-opening", type=float, default=0.04, help="m per finger (configs/event_segment.yaml)")
+    ap.add_argument("--gripper-cmd", choices=("binary", "continuous"), default="binary",
+                    help="action gripper: thresholded command (1 = close) or the continuous command as closedness")
+    ap.add_argument("--step-s", type=float, default=0.06, help="seconds per frame, recorded in the index "
+                    "(RoboTwin 0.06; real teleop rosbags ~0.067 = 15 Hz EGO frames)")
     ap.add_argument("--max-segments", type=int, default=0, help="0 = all (small values for a smoke test)")
     ap.add_argument("--repo-id", default=None, help="local LeRobot repo id under $HF_LEROBOT_HOME")
     ap.add_argument("--max-train-eps", type=int, default=0,
@@ -318,7 +328,7 @@ def main():
                           for c in cams}
                 e = min(s["end_frame"], min(len(v) for v in colors.values()) - 1)   # the HDF5 drops the last frame
                 state, actions = segment_arrays(S, arm, s["start_frame"], e, a.finger_max_opening, a.frame,
-                                                s["pre_entry_frames"])
+                                                s["pre_entry_frames"], a.gripper_cmd)
                 prompt = s["prompt"] if a.no_arm_prompt else f"{arm} arm: {s['prompt']}"
                 for k, fi in enumerate(range(s["start_frame"], e + 1)):
                     frame = {"state": state[k], "actions": actions[k], "task": prompt}
@@ -337,9 +347,10 @@ def main():
             "cameras": cams, "arm_prompt": not a.no_arm_prompt,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,
-            "step_s": 0.06, "state": "measured TCP [xyz, rot6d, gripper closedness]",
-            "finger_max_opening": a.finger_max_opening,
-            "actions": "derived: measured TCP at k+1 + commanded gripper (1 = close)",
+            "step_s": a.step_s, "state": "measured TCP [xyz, rot6d, gripper closedness]",
+            "finger_max_opening": a.finger_max_opening, "gripper_cmd": a.gripper_cmd,
+            "actions": "derived: measured TCP at k+1 + commanded gripper (" + (
+                "1 = close" if a.gripper_cmd == "binary" else "closedness 1 - command, continuous") + ")",
             "frame_note": "entry: poses in the segment's entry (handoff) TCP frame; world: absolute world-frame TCP",
             "pre_entry_note": "rows 0..pre_entry_frames-1 of each LeRobot episode precede the entry (transit)",
             "segments": index}

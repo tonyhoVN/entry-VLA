@@ -428,6 +428,7 @@ package values (0.1 rad, 1.2), the wrist oscillation aborted 2 of 7 arm executio
 | `jupyterlab` 4.6.6, `ipykernel` 7.3.0 | `pip install --user` (by the user) | `pip uninstall jupyterlab ipykernel` |
 | Jupyter kernel `ros2-humble-deploy` | `bash ros_deploy/env/install_ros_kernel.sh` (writes `~/.local/share/jupyter/kernels/ros2-humble-deploy/kernel.json`) | `jupyter kernelspec uninstall -y ros2-humble-deploy` |
 | `matplotlib-inline` 0.1.6 (was 0.2.2) | `pip install --user "matplotlib-inline==0.1.6"`. Version 0.2.2 calls `rcParams._get`, which the system matplotlib 3.5.1 lacks, so `import matplotlib.pyplot` failed in the kernel. | `pip install --user -U matplotlib-inline` (needs matplotlib ≥ 3.7) |
+| `trimesh` 4.4.9 (2026-11-18) | `python3 -m pip install --user --no-deps trimesh==4.4.9` (system Python 3.10), for the arm tint of `scripts/phase_split/rosbag_real_episode.py --arm-masks` | `python3 -m pip uninstall trimesh` |
 
 ## Live check on Isaac Sim (2026-11-06, earlier design: trajectory controller for free motion)
 

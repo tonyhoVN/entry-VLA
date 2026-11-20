@@ -237,3 +237,15 @@ def test_max_train_eps_keeps_the_first_train_episodes_and_leaves_held_out_splits
     assert eps() == [0, 1, 2, 20, 21]
     a.split, a.max_train_eps = "val", 1            # other splits ignore the cap
     assert eps() == [14]
+
+
+def test_segment_arrays_continuous_gripper_command_is_closedness():
+    # real teleop: the recorded command is a continuous open fraction (1 = open); continuous keeps 1 - command
+    S = _states()
+    S["gripper_cmd/right"] = np.array([1.0, 0.8, 0.4, 0.0, 0.0, 0.3])
+    _, act = ex.segment_arrays(S, "right", 0, 5, 0.04, frame="world", gripper_cmd="continuous")
+    np.testing.assert_allclose(act[:, 9], [0.2, 0.6, 1.0, 1.0, 0.7, 0.7], atol=1e-6)   # target = next frame's command
+    _, act_b = ex.segment_arrays(S, "right", 0, 5, 0.04, frame="world")                 # default: thresholded
+    np.testing.assert_array_equal(act_b[:, 9], [0, 1, 1, 1, 1, 1])
+    with pytest.raises(ValueError):
+        ex.segment_arrays(S, "right", 0, 5, 0.04, gripper_cmd="half")

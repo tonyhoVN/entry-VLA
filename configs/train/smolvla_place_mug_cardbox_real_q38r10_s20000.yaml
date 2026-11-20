@@ -1,0 +1,53 @@
+# Single-arm SmolVLA on the VLA phases of the REAL dual-Franka teleop demos "Put mug inside cardbox" (10 rosbags,
+# 2026-11-19; only the left arm acts). Segments: Qwen3.8 skill library with the 10 cm contact-radius entry rule
+# (qwen38_contact_radius_10cm), 1 s post-release cap. Entry-frame state / actions, wrist + ego ("head") RGB.
+# Gripper (user, 2026-11-20): CONTINUOUS — state = closedness 1 - opening / 0.0774 m (the soft gripper opens to
+# 2 x 0.0387 m, not 0.08), action = the recorded teleop command as closedness 1 - target_gripper_width_percent
+# (0 = open, 1 = closed). Deploy with ros_deploy gripper_command: continuous and gripper_state: continuous.
+# Frames are the 15 Hz EGO frames (0.067 s), so a 16-step chunk spans ~1.07 s. Split by episode (bag): val 8
+# (06_30_09), test 9 (06_32_33), same as configs/entry_model/real_place_mug_cardbox_q38r10.yaml.
+# Export (server, entry-VLA root, once per split train | val | test):
+#   HF_LEROBOT_HOME=data/smolvla HF_HUB_OFFLINE=1 ~/ws_tony/openpi/.venv/bin/python scripts/pi05/export_pi05_skill_lerobot.py \
+#     --libraries data/entry_process/real_dual_arm/robotwin_layout/libraries --tag qwen38_contact_radius_10cm \
+#     --states data/entry_process/real_dual_arm/robotwin_layout/states --tasks place_mug_cardbox_real \
+#     --labels grounded,accepted,needs_review --val-eps 8 --test-eps 9 --skill-alias insert=place \
+#     --cameras wrist,head --frame entry --finger-max-opening 0.0387 --gripper-cmd continuous --step-s 0.0667 --fps 15 \
+#     --split train --repo-id local/place_mug_cardbox_real_q38r10_wristhead_train
+# Launcher: scripts/smolvla/run_real_entry_train.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_train
+  val_root: data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous      # closedness 1 - opening / gripper_max_opening_m
+  closed_margin_m: 0.0005        # (binary state only; kept for the contract)
+  gripper_action: continuous     # export --gripper-cmd continuous: commanded closedness in [0, 1]
+  gripper_motion_eps_m: 0.0001   # (direction action only)
+  gripper_max_opening_m: 0.0774  # = 2 x export --finger-max-opening 0.0387 (measured open width of the soft gripper)
+  steps: 20000                   # user request (2026-11-20)
+  batch_size: 8
+  grad_accum: 4                  # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1
+  train_expert_only: 1
+  device: cuda:1
+  seed: 0
+  num_workers: 4
+  log_every: 50
+  save_every: 5000
+  run_dir: runs/smolvla/place_mug_cardbox_real_q38r10_wristhead_contgrip_h16_s20000_seed0
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
+  splits:
+    - val=data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_val
+    - test=data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_test
+  device: cuda:1
+  batch_size: 16
+  stride: 1
+  seed: 0

@@ -140,9 +140,11 @@ def timeline(skills, results, T, path, modes=(), title=None):
     fig, axes = plt.subplots(len(present), 1, figsize=(12, 1.8 * len(present)), sharex=True, facecolor="#fcfcfb",
                              squeeze=False)
     for ax, arm in zip(axes[:, 0], present):
-        for g in results[arm].segments:  # fine primitives (thin, top)
-            ax.axvspan(g["start_frame"] - .5, g["end_frame"] + .5, ymin=.78, ymax=.98, color="#ddd" if g["phase"] == "transit"
-                       else "#999", lw=0)
+        # top strip: measured contact mask (dark = gripper in contact; tactile / simulator / wrist depth, per source)
+        contact = np.asarray(results[arm].masks.get("contact", np.zeros(T, bool)), bool)
+        ax.axvspan(-.5, T - .5, ymin=.88, ymax=.98, color="#eee", lw=0)
+        for a_, b_ in sd._runs(contact):
+            ax.axvspan(a_ - .5, b_ + .5, ymin=.88, ymax=.98, color="#444", lw=0)
         for m in modes:  # bimanual coordination strip: purple = both arms on one object, green = both on different ones
             if m["mode"] in COORD_COLORS:
                 ax.axvspan(m["start_frame"] - .5, m["end_frame"] + .5, ymin=.715, ymax=.765, color=COORD_COLORS[m["mode"]],
@@ -158,7 +160,7 @@ def timeline(skills, results, T, path, modes=(), title=None):
             ax.text(s["start_frame"], .03, f"{s['id']} {s['skill']}", fontsize=7, va="bottom")
         ax.set_ylim(0, 1)
         ax.set_yticks([])
-        ax.set_ylabel(f"{arm}\n(top: events,\nstrip: dual)", fontsize=8)
+        ax.set_ylabel(f"{arm}\n(top: contact,\nstrip: dual)", fontsize=8)
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
         ax.set_facecolor("#fcfcfb")

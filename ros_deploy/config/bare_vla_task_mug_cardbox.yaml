@@ -1,0 +1,19 @@
+# Task file of the bare-VLA notebook (ros_deploy/notebooks/deploy_bare_vla.ipynb): no entry model, no MoveIt entry
+# motion. Each skill runs SmolVLA from wherever the arm is when the skill starts (open loop: a fixed number of policy
+# queries, no success check, no replanning). The instructions should be the policy's training commands (the skill
+# library's wording), as in ros_deploy/config/isaac_place_mug_cardbox.yaml `skills:`.
+task: Pick up the mug and put it in the box    # recorded only
+start: current          # current: start where the arms are | ready: MoveIt to the SRDF ready pose first
+skills:
+  - id: S1
+    arm: right                                  # left | right (no entry model, so no 'auto' side rule)
+    instruction: pick up the medium beige mug
+    vla_calls: 20                               # policy queries (n_action_steps waypoints each, step_dt_s apart)
+    open_gripper_before: true                   # open the hand before the first query of this skill
+    lift_after_m: 0.0                           # optional straight-up MoveIt lift after the VLA phase (0 = none)
+  - id: S2
+    arm: same                                   # same = the arm of the previous skill
+    instruction: insert the ceramic mug into the box with brown corners and edges
+    vla_calls: 20
+    open_gripper_before: false                  # S2 starts holding the mug
+    lift_after_m: 0.10

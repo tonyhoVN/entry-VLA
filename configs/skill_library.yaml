@@ -22,6 +22,12 @@ refine:
   still_speed: 0.02         # TCP speed below this = still (m/s)
   min_rest_s: 0.4           # still runs at least this long inside a motion phase = wait / hold / rest
   end_fold_s: 0.75          # a remainder shorter than this at the episode end is folded into the VLA phase
+  entry_mode: rules         # rules = choose_entry (pause / slowdown / standoff); contact_radius = the TCP's last entry
+                            # into a contact_radius_m sphere around its position at the contact frame (grasp: first
+                            # contact, place: last contact = release)
+  contact_radius_m: 0.20
+  release_still_max_s: null  # place: at most this long of stillness after the release joins the VLA phase (null = all;
+                            # real teleop demos that end still: 1.0)
   arm_cost: 60.0            # matching costs, frames (skill_decompose.match_skills)
   instructed_arm_cost: 60.0   # instructions may name the wrong arm: physics can override
   unclaimed_cost: 30.0

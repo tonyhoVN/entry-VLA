@@ -1581,3 +1581,61 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   stays at or near zero. The 2 successes of the 30-demo model are both trials of one scene (seed 102). The 45-demo model
   ends with the mug lifted in 5/9 ID trials (never placed) and is momentarily successful once in OOD tilt (not at the
   end). Rounds 9/11 used another instruction (d1104 episode 4's), so 14-demo vs 15-demo rows differ in prompt too.
+
+## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
+
+- **Code:** `src/entry_vla/data/rosbag_real.py` (bag reader, resampling, tactile debounce, duo-URDF FK),
+  `scripts/phase_split/rosbag_real_episode.py` + `configs/real_dual_arm.yaml` (bag -> signal cache, episode.npz,
+  per-arm EGO|WRIST videos with arm tint; `real_fr3duo_soft` in `configs/arm_masks.yaml`),
+  `scripts/phase_split/skill_plan_manual.py` (hand-written plan in place of Stages 0/1 when no VLM is served).
+  `skill_phases` / `refine_skills`: new `release_still_max_s` (default null = old behaviour): caps the post-release
+  stillness a place's VLA phase absorbs; a demo that stops still then ends in `rest`.
+- **Decisions:** time base = EGO colour frames (bag receive time, 15 Hz). W = rail_link of
+  `prismatic_fr3_duo_soft.urdf` (slider 0); TCP = `{arm}_fr3_hand_tcp` (0.195 m, not the bag URDF's 0.1034). An arm
+  without joint topics = SRDF ready pose, gripper assumed open (flagged in `availability`). Contact = tactile Bool
+  (runs < 0.1 s dropped); `closed_empty_aperture` = null because the soft pads close to ~0 width on the mug.
+  Wrist depth reduced to the ROI gap (`tip_m` 0 assumed for the soft pads).
+- **Ran:** conversion of `rosbag2_2026_11_17-15_26_37` (420 frames, 28 s; only the left arm moves; left tactile
+  9.87-19.48 s; one 20 ms right-tactile blip dropped); Stage 2 with the manual plan (pick_up mug, place mug on
+  cardbox, arm "any") and `refine.release_still_max_s=1.0`. Both skills ground on the left arm. Outputs:
+  `data/entry_process/real_dual_arm/rosbag2_2026_11_17-15_26_37/skill_library/manual_plan/`. Tests:
+  `tests/test_rosbag_real.py`, `tests/test_skill_decompose.py` 30 passed (entryvla env). Arm tint checked by eye on
+  frame 0 (aligns with both arms). Installed `trimesh` 4.4.9 user-local for the system Python (ros_deploy/README.md).
+- **Not run:** Stages 0/1 (VLM plan and per-arm segmentation) and Stage 3 (`--verify`): no Qwen server was up.
+  The current result is "manual plan + physical grounding", not the full VLM method.
+- **Contact-radius entry rule (2026-11-19):** `refine.entry_mode: contact_radius` (default `rules` = unchanged
+  `choose_entry`). Entry = first frame of the last uninterrupted stretch where the TCP stays within
+  `contact_radius_m` (0.20) of its position at the contact frame (grasp: first contact-mask frame in the event;
+  place: last one = release); never after the event start. Reason: on the real bag the wrist-depth standoff pulled
+  the S1 entry to 7.07 s, 2 s before tactile contact. Ran locally (Stage 2 only, manual plan,
+  `release_still_max_s=1.0`): S1 entry frame 62 (4.14 s, contact 148), S2 entry frame 192 (12.81 s, release 292);
+  outputs in `.../skill_library/manual_plan_contact_radius/`. Tests: `tests/test_skill_decompose.py` +
+  `tests/test_rosbag_real.py` 31 passed.
+  Rerun with `contact_radius_m=0.10` (`.../manual_plan_contact_radius_10cm/`): S1 entry frame 94 (6.27 s),
+  S2 entry frame 200 (13.34 s, 10 cm before the release at frame 292); no event-start clamp needed.
+- **Batch, `place_mug_cardbox` (10 bags, 2026-11-19):** `scripts/phase_split/real_rosbag_batch.sh` (convert ->
+  manual plan -> Stage 2, one bag at a time, ~30 s each; skips finished bags). Instruction "Put mug inside cardbox";
+  `skill_plan_manual.py --vla-instruction` added ("pick up the mug", "put the mug inside the cardbox"). Entry rule
+  contact_radius 0.10 m, release cap 1 s. All 10: both skills grounded on the left arm, one tactile run each.
+  Outputs: `data/entry_process/real_dual_arm/place_mug_cardbox/<bag>/skill_library/manual_plan_contact_radius_10cm/`.
+  Still manual plan + physical grounding (no VLM Stages 0/1/3).
+- **VLM run, same 10 bags (2026-11-19):** Qwen3.8-27B on the lab server (vLLM, ssh tunnel over 10.0.0.1), Stages 0-3
+  (`skill_coarse/qwen38.json`, `skill_library/qwen38_contact_radius_10cm/`, ~2 min per bag). Plan in all 10:
+  pick_up mug -> insert mug into cardbox. Stage 1: both arms claim both skills in all 10 (right arm never moves);
+  Stage 2 resolves the arm to left from physics, and its phases equal the manual-plan run in 10/10. Stage 3: S1
+  verified 2/10, S2 verified 3/10, rest rejected / inconclusive; most claim answers misplace the WRIST camera on the
+  right arm (the left arm is at the EGO image edge, the right arm out of view). Open: EGO view / arm-identity prompt.
+- **Training on the real demos (2026-11-20, user-requested; server GPU 1):**
+  - Local, from the bags: `scripts/phase_split/rosbag_real_frames.py` (untinted JPEG frames + frame-0 wrist depth ->
+    `<bag>/frames.npz`, ~6 s/bag) and `real_to_robotwin_layout.py` (RoboTwin layout: states.npz, HDF5, frame0, libraries
+    -> `data/entry_process/real_dual_arm/robotwin_layout`, 1.2 GB, rsync'd). Bags sorted -> episode_0..9; val 8, test 9.
+  - Exporter: `--gripper-cmd continuous` (action = 1 - teleop command) and `--step-s`; trainer action mode `continuous`
+    (`smolvla_io.GRIPPER_ACTIONS`). Soft gripper opens to 2 x 0.0387 m: `gripper_max_opening_m 0.0774` (not 0.08).
+  - SmolVLA: `configs/train/smolvla_place_mug_cardbox_real_q38r10_s20000.yaml` (continuous state + continuous action,
+    wrist + ego, entry frame, 20k steps), launcher `scripts/smolvla/run_real_entry_train.sh`, log
+    `logs/real_q38r10_smolvla/`. Export 16 / 2 / 2 segments (1488 / 170 / 167 frames). Training started, not finished.
+  - Entry Method 1 (`configs/entry_model/real_place_mug_cardbox_q38r10.yaml`): STOPPED (user). At frame 0 the EGO camera
+    has no depth in these bags, the right wrist never sees the table and the left wrist misses the objects in demos
+    0, 1, 6, 9, so the merged clouds were wrong (|p_C| up to 2.5 m). Aborted run kept as `..._badcloud_aborted`.
+    The user will recollect with EGO depth: `topics.ego_depth` added to `configs/real_dual_arm.yaml`; frames/layout
+    pick it up as head depth when present (untested on a bag with EGO depth).

@@ -263,3 +263,18 @@ def test_resolve_checkpoint_gripper_state(tmp_path):
     assert check_gripper_state(None, "binary") == "binary" and check_gripper_state(None, None) == "continuous"
     with pytest.raises(ValueError):
         check_gripper_state("binary", "continuous")
+
+
+def test_apply_gripper_state_continuous_action_keeps_values_in_range(tmp_path):
+    # the non-binary fixture actions are kept as they are in "continuous" mode (only the [0, 1] range is checked)
+    bad = str(tmp_path / "cont_train")
+    _write_fixture(bad, binary_actions=False)
+    raw = sk.load_split(bad, decode_images=False)["actions"][:, 9].copy()
+    c = sk.apply_gripper_state(sk.load_split(bad, decode_images=False), "continuous", 0.08, 0.0005, "continuous")
+    np.testing.assert_allclose(c["actions"][:, 9], raw)
+    assert c["gripper_action"] == "continuous"
+    out = sk.load_split(bad, decode_images=False)
+    out["actions"] = np.asarray(out["actions"], np.float32).copy()
+    out["actions"][0, 9] = 1.5
+    with pytest.raises(ValueError):
+        sk.apply_gripper_state(out, "continuous", 0.08, 0.0005, "continuous")

@@ -1,0 +1,48 @@
+# Real dual-Franka (fr3-duo, soft finger pads) teleoperation rosbags -> frame-aligned episode + Stage 2 signals + per-arm
+# videos for the skill decomposition (scripts/phase_split/rosbag_real_episode.py; library src/entry_vla/data/rosbag_real.py).
+# Recorded 2026-11-17 setup: only the left arm publishes joint states; an arm without them stays in its ready pose.
+time_base: /ego/color/image_raw      # every stream is resampled onto these frames (bag receive time)
+
+topics:
+  ego_rgb: /ego/color/image_raw
+  ego_info: /ego/color/camera_info
+  ego_depth: /ego/aligned_depth_to_color/image_raw   # not in the 2026-11-17/19 bags; needed for the entry model's cloud
+  wrist_rgb: {left: /hand1/color/image_raw, right: /hand2/color/image_raw}
+  wrist_depth: {left: /hand1/aligned_depth_to_color/image_raw, right: /hand2/aligned_depth_to_color/image_raw}
+  wrist_info: {left: /hand1/color/camera_info, right: /hand2/color/camera_info}
+  joints: {left: /left/franka/joint_states, right: /right/franka/joint_states}      # measured arm joints (1 kHz)
+  gripper: {left: /left/franka_gripper/joint_states, right: /right/franka_gripper/joint_states}  # finger joints (m)
+  gripper_cmd: {left: /left/gripper/gripper_client/target_gripper_width_percent,
+                right: /right/gripper/gripper_client/target_gripper_width_percent}   # 1 = open, 0 = closed
+  tactile: {left: /left/tactile_sensors/detect, right: /right/tactile_sensors/detect}  # std_msgs/Bool, True = contact
+  tf_static: /tf_static
+
+frames:
+  # static TF (bag /tf_static): wrist cameras hang on <arm>_fr3_link8, the ego camera on right_fr3_link0
+  wrist_parent: "{arm}_fr3_link8"
+  wrist_frame: {left: hand1_color_optical_frame, right: hand2_color_optical_frame}
+  ego_parent: right_fr3_link0
+  ego_frame: ego_color_optical_frame
+
+robot:
+  urdf: configs/robots/prismatic_fr3_duo_soft.urdf    # root rail_link = W; TCP 0.195 m past the hand (soft pads)
+  package_dirs: [~/Projects/dual_arm_ws/src]          # franka_description meshes (only for --arm-masks)
+  arm_joint: "{arm}_fr3_joint{k}"
+  joint_names: "{arm}_fr3_joint{k}"                   # names in the bag's JointState messages
+  finger_joints: ["{arm}_fr3_finger_joint1", "{arm}_fr3_finger_joint2"]
+  tcp_link: "{arm}_fr3_hand_tcp"
+  slider_m: 0.0                                       # base_slider_joint (not actuated during the demos)
+  # SRDF 'ready' (dual_arm_ws prismatic_fr3_duo.srdf, fr3_arm group): used for an arm with no joint-state topic
+  ready_q: [0.0, -0.7853981633974483, 0.0, -2.356194490192345, 0.0, 1.5707963267948966, 0.7853981633974483]
+  finger_max_opening_m: 0.08                          # aperture = (finger1 + finger2) / this
+  ready_aperture: 1.0                                 # assumed (open) for an arm with no gripper topic
+
+contact:
+  tactile_min_s: 0.1     # True runs of the tactile Bool shorter than this are sensor blips (dropped, listed in metadata)
+
+wrist_depth:             # gap ahead of the fingers from the wrist depth ROI (wrist_contact_signals.roi_gap); other
+  tip_m: 0.0             # keys from configs/event_segment.yaml wrist_depth. Soft TCP is already at the pad tips (assumed)
+
+video:
+  height: 360            # per-panel height of arm_<arm>.mp4 (EGO | WRIST)
+  fixed_name: EGO

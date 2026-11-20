@@ -225,7 +225,9 @@ def main(argv=None):
                           "measured TCP [xyz, rot6d (R[:, :2] row-major), closedness = 1 - opening / max] in `frame`"),
                 "actions": "absolute next-TCP targets in `frame` + gripper command (> 0.5 = close); " + (
                     "gripper = finger motion direction k -> k+1 (inward = close, outward = open, still = previous)"
-                    if a.gripper_action == "direction" else "gripper = the demo's commanded gripper"),
+                    if a.gripper_action == "direction" else
+                    "gripper = the demo's continuous command as closedness (0 = open, 1 = closed)"
+                    if a.gripper_action == "continuous" else "gripper = the demo's commanded gripper"),
                 "prompt": "<left|right> arm: <instruction>" if export_arm_prompt(train) else "<instruction>"}
     image_hw = train["images"][a.cameras[0]].shape[1:3]
     stats = stats_dict(train)

@@ -41,3 +41,11 @@ dual_rlbench:
   finger_joints: ["{arm}_fr3_finger_joint1", "{arm}_fr3_finger_joint2"]   # gripper_joint_positions (m)
   # RLBench tip = flange + 0.110 m (URDF TCP: + 0.1034 m)
   tcp_check: {link: "{arm}_fr3_hand_tcp", offset: [0.0, 0.0, 0.0066]}
+
+real_fr3duo_soft:                 # real fr3-duo (soft pads), rosbags of scripts/phase_split/rosbag_real_episode.py
+  urdf: configs/robots/prismatic_fr3_duo_soft.urdf     # root rail_link = W of that script
+  package_dirs: [~/Projects/dual_arm_ws/src]           # franka_description meshes (the script expands ~)
+  groups: {left: left_, right: right_}
+  arm_joint: "{arm}_fr3_joint{k}"
+  finger_joints: ["{arm}_fr3_finger_joint1", "{arm}_fr3_finger_joint2"]
+  tcp_check: {link: "{arm}_fr3_hand_tcp", offset: [0.0, 0.0, 0.0]}

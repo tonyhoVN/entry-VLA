@@ -901,6 +901,36 @@ def choose_entry(ev: Dict[str, Any], S: int, speed: np.ndarray, dt: float, dist:
     return max(S, entry), rule
 
 
+def contact_frame(ev: Dict[str, Any], kind: str, contact: Optional[np.ndarray] = None) -> int:
+    """The frame where the skill's contact happens, from the arm's per-frame contact mask inside the event [s, e]:
+    grasp / contact skills: the first contact frame (fingers touch the object); place: the last contact frame (the
+    release on the target). Without a contact mask or contact frames in the event: ev.s (grasp) / ev.e (place)."""
+    s, e = int(ev["s"]), int(ev["e"])
+    on = np.flatnonzero(np.asarray(contact, bool)[s:e + 1]) if contact is not None else np.array([], int)
+    if kind == "place":
+        return s + int(on[-1]) if len(on) else e
+    return s + int(on[0]) if len(on) else s
+
+
+def contact_radius_entry(ev: Dict[str, Any], S: int, pos: np.ndarray, kind: str, contact: Optional[np.ndarray] = None,
+                         radius_m: float = 0.20) -> Tuple[int, str, int]:
+    """Simple alternative to choose_entry: the VLA entry is the first frame of the last uninterrupted stretch in which
+    the TCP stays within ``radius_m`` of its position at the contact frame (contact_frame). Walking back from the
+    contact frame, the entry is where the TCP last entered that sphere; not before the skill tile start S and not
+    after the event start (the VLA phase must contain the event). Returns (entry frame, rule, contact frame)."""
+    pos = np.asarray(pos, float)
+    c = contact_frame(ev, kind, contact)
+    # frames S..c inside the sphere around the contact TCP position
+    inside = np.linalg.norm(pos[S:c + 1] - pos[c], axis=1) <= radius_m
+    # walk back from c while inside: the last frame outside (+1) is the entry
+    out = np.flatnonzero(~inside)
+    entry = S + (int(out[-1]) + 1 if len(out) else 0)
+    rule = f"contact_radius({radius_m:g}m)"
+    if entry > ev["s"]:  # still inside the event (e.g. a place whose release is > radius below the lowering start)
+        entry, rule = int(ev["s"]), rule + "+event_start"
+    return int(entry), rule, int(c)
+
+
 def _split_still(name: str, a: int, b: int, still: np.ndarray, holding: np.ndarray, min_rest: int, T: int,
                  holds: bool) -> List[Tuple[str, int, int]]:
     """A motion-planner phase [a, b] with every still run of >= min_rest frames split out: hold (object in the
@@ -928,21 +958,25 @@ def _runs(mask: np.ndarray) -> List[Tuple[int, int]]:
 
 def skill_phases(skill: Dict[str, Any], ev: Dict[str, Any], S: int, E: int, still: np.ndarray, holding: np.ndarray,
                  lead: int = 15, min_rest: int = 8, T: Optional[int] = None, entry: Optional[int] = None,
-                 end_fold: Optional[int] = None, pos: Optional[np.ndarray] = None, fold_move_m: float = 0.03
-                 ) -> Tuple[List[Dict[str, Any]], Dict]:
+                 end_fold: Optional[int] = None, pos: Optional[np.ndarray] = None, fold_move_m: float = 0.03,
+                 release_still_max: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict]:
     """Phases of one grounded skill tile [S, E] (frames, inclusive) from its physical event ``ev`` (with
     ``ev['vla_end']``: end of the contact-rich part, e.g. the lift height reached after a grasp).
     The VLA phase starts at ``entry`` (default ``lead`` frames before the physical event: the entry pose, before
     contact). A place's VLA phase also takes the stillness right after the release (fingers opening). Returns
     (phases, flags); flags["ends_at_episode_end"] when the demo stops within ``end_fold`` frames (default min_rest)
     of the end of the contact-rich part and the arm moves less than fold_move_m there: the remainder is folded into
-    the VLA phase (no retreat shown). A real retreat, however short, stays a retreat."""
+    the VLA phase (no retreat shown). A real retreat, however short, stays a retreat.
+    ``release_still_max``: at most this many still frames after a release join the place's VLA phase (None = all of
+    them). A demo that stops still after the release (real teleoperation) then ends in a 'rest' phase instead of a
+    VLA phase that runs to the end of the episode."""
     T = T if T is not None else len(still)
     k = skill["kind"]
     entry = max(S, ev["s"] - lead) if entry is None else int(min(max(entry, S), ev["s"]))
     vend = min(max(ev.get("vla_end", ev["e"]), entry), E)
     if k == "place":
-        while vend + 1 <= E and still[vend + 1]:
+        stop = E if release_still_max is None else min(E, vend + release_still_max)
+        while vend + 1 <= stop and still[vend + 1]:
             vend += 1
     first, vla, after = {"grasp": ("travel", "grasp", "carry"), "place": ("carry", "place", "retreat"),
                          "contact": ("travel", "manipulate", "retreat"), "held": ("carry", "manipulate", "carry")}[k]
@@ -993,8 +1027,9 @@ def arm_timeline(skills: Sequence[Dict[str, Any]], arm: str, still: np.ndarray, 
 def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], arm_signals: Dict[str, Any],
                   actor_of: Optional[Dict[str, Optional[str]]] = None, entry_lead_s: float = 0.75,
                   still_speed: float = 0.02, min_rest_s: float = 0.4, lift_m: float = 0.04, end_fold_s: float = 0.75,
-                  entry: Optional[Dict[str, float]] = None,
-                  distances: Optional[Dict[str, Dict[str, np.ndarray]]] = None, **cost_kw) -> Dict[str, Any]:
+                  entry: Optional[Dict[str, float]] = None, release_still_max_s: Optional[float] = None,
+                  distances: Optional[Dict[str, Dict[str, np.ndarray]]] = None, entry_mode: str = "rules",
+                  contact_radius_m: float = 0.20, **cost_kw) -> Dict[str, Any]:
     """Stage 2. ``merged``: Stage 1 skills (merge_arms); ``arms_res``: event_segment.ArmResult per arm;
     ``arm_signals``: event_segment.ArmSignals per arm (TCP pose for phase poses, still detection, gripper events);
     ``distances[arm][object]``: gripper-object distance (m) for the entry standoff; ``entry``: choose_entry options.
@@ -1114,10 +1149,20 @@ def refine_skills(merged: Sequence[Dict[str, Any]], arms_res: Dict[str, Any], ar
             s["start_frame"], s["end_frame"] = int(S_), int(E_)
             s["start_time_s"], s["end_time_s"] = float(sig.t[S_]), float(sig.t[E_])
             d = (distances or {}).get(arm, {}).get(s["event"]["object"])
-            ent, rule = choose_entry(s["event"], S_, speed, dt, d, closings, kind=s["kind"], pos=pos,
-                                     **{"lead_s": entry_lead_s, **(entry or {})})
+            if entry_mode == "contact_radius":
+                # simple rule: entry = where the TCP last entered the sphere around its contact-frame position
+                ent, rule, c_f = contact_radius_entry(s["event"], S_, pos, s["kind"], res.masks.get("contact"),
+                                                      contact_radius_m)
+                s["contact_frame"] = c_f
+            elif entry_mode == "rules":
+                ent, rule = choose_entry(s["event"], S_, speed, dt, d, closings, kind=s["kind"], pos=pos,
+                                         **{"lead_s": entry_lead_s, **(entry or {})})
+            else:
+                raise ValueError(f"entry_mode {entry_mode!r}: expected 'rules' or 'contact_radius'")
             s["phases"], flags = skill_phases(s, s["event"], S_, E_, still, holding, lead, min_rest, T, ent,
-                                              max(1, int(round(end_fold_s / dt))), pos)
+                                              max(1, int(round(end_fold_s / dt))), pos,
+                                              release_still_max=None if release_still_max_s is None
+                                              else int(round(release_still_max_s / dt)))
             s.update(flags)
             s["entry_rule"] = rule
             vla_ph = [p for p in s["phases"] if p["executor"] == "vla"]
