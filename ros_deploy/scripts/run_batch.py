@@ -16,10 +16,10 @@ changes with the seed.
 
 Run from the entryVLA root in a shell with ros_deploy/env/ros_env.sh sourced, with the SmolVLA server reachable
 (ssh tunnel on the vla port), and no other simulator or MoveIt running:
-  python3 ros_deploy/run_batch.py --config ros_deploy/config/batch_isaac_mug.yaml
-  python3 ros_deploy/run_batch.py --seeds 0 1 --out runs/ros_deploy/batch_try
-  python3 ros_deploy/run_batch.py --resume --out runs/ros_deploy/batch_20261108_120000   # skip finished seeds
-  python3 ros_deploy/run_batch.py --dry-run      # config, layouts and inputs only; nothing is started
+  python3 ros_deploy/scripts/run_batch.py --config ros_deploy/config/batch_isaac_mug.yaml
+  python3 ros_deploy/scripts/run_batch.py --seeds 0 1 --out runs/ros_deploy/batch_try
+  python3 ros_deploy/scripts/run_batch.py --resume --out runs/ros_deploy/batch_20261108_120000   # skip finished seeds
+  python3 ros_deploy/scripts/run_batch.py --dry-run      # config, layouts and inputs only; nothing is started
 """
 
 import argparse
@@ -33,9 +33,10 @@ import sys
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
-sys.path[:0] = [str(HERE), str(REPO / "src")]
+HERE = Path(__file__).resolve().parent                # ros_deploy/scripts (run_episode.py, record_video.py)
+PKG = HERE.parent                                     # ros_deploy: rosdeploy/, config/
+REPO = PKG.parent
+sys.path[:0] = [str(PKG), str(REPO / "src")]
 
 import yaml  # noqa: E402
 
@@ -266,7 +267,7 @@ def summarize(out: Path, rows):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=str(HERE / "config" / "batch_isaac_mug.yaml"))
+    ap.add_argument("--config", default=str(PKG / "config" / "batch_isaac_mug.yaml"))
     ap.add_argument("--seeds", type=int, nargs="*", default=None, help="override the config's seeds (<= 200)")
     ap.add_argument("--out", default=None, help="batch folder (default <out_root>/batch_<timestamp>)")
     ap.add_argument("--resume", action="store_true", help="skip seeds that already have a success.json in --out")

@@ -38,6 +38,19 @@ problems) follows the guide.
 | Workstation (this machine, RTX 4090) | Isaac Sim, ros2_control + MoveIt, this folder's notebook and checks |
 | GPU server `hierlab@10.154.19.84` (`~/ws_tony/entry-VLA`) | entry-pose model (called over ssh per prediction), SmolVLA policy server (port 6030) |
 
+## Folder layout
+
+| folder | contents |
+|---|---|
+| `rosdeploy/` | the library (session, ROS I/O, MoveIt, Cartesian queue, VLA client, entry model client, success check) |
+| `scripts/` | runnable entry points: `check_deploy.py`, `run_episode.py`, `run_batch.py`, `record_video.py`, `tune_cartesian_gains.py`, and the notebook generators `make_notebook.py`, `make_bare_vla_notebook.py` |
+| `notebooks/` | the notebooks only (`deploy_place_mug_cardbox.ipynb`, `deploy_bare_vla.ipynb`) |
+| `config/` | YAML configs |
+| `env/` | shell environments and installers (ROS env, Jupyter kernel, moveit_py) |
+
+New runnable code goes into `scripts/` (run from the repo root, e.g. `python3 ros_deploy/scripts/run_batch.py`),
+tests into the repo's `tests/` folder (`tests/test_ros_deploy.py`).
+
 ## Step 1: Install (once)
 
 ### 1.1 ROS 2 Humble, MoveIt and the MoveIt Python API
@@ -164,7 +177,7 @@ runs `scripts/entry_model/predict_robotwin_entry.py` in the `entrytrain` env (GP
 
 ```bash
 python3 -m pytest -p no:anyio tests/test_ros_deploy.py        # frames, decoding, safety, client checks
-python3 ros_deploy/check_deploy.py --dry-run                   # config only
+python3 ros_deploy/scripts/check_deploy.py --dry-run                   # config only
 ```
 
 ### 4.2 Live, bounded (`check_deploy.py`, terminal D)
@@ -173,10 +186,10 @@ Every live run starts with the `--ros` stages, and each further flag adds its st
 `runs/ros_deploy/<timestamp>/`.
 
 ```bash
-python3 ros_deploy/check_deploy.py --ros --motion --arm left
-python3 ros_deploy/check_deploy.py --ros --motion --arm right
-python3 ros_deploy/check_deploy.py --entry          # one entry prediction + planning of its candidates (no motion)
-python3 ros_deploy/check_deploy.py --vla            # entry, MoveIt to it, handoff, ONE policy query (needs terminal C)
+python3 ros_deploy/scripts/check_deploy.py --ros --motion --arm left
+python3 ros_deploy/scripts/check_deploy.py --ros --motion --arm right
+python3 ros_deploy/scripts/check_deploy.py --entry          # one entry prediction + planning of its candidates (no motion)
+python3 ros_deploy/scripts/check_deploy.py --vla            # entry, MoveIt to it, handoff, ONE policy query (needs terminal C)
 ```
 
 | Flag | What it checks | Record |
@@ -416,7 +429,7 @@ package values (0.1 rad, 1.2), the wrist oscillation aborted 2 of 7 arm executio
 | `rosdeploy/session.py` | the stages, each storing its output |
 | `config/isaac_place_mug_cardbox.yaml` | topics, controllers, MoveIt, models, safety limits, skills |
 | `check_deploy.py` | the same stages from the command line, with bounded options (`--dry-run`, `--ros`, `--motion`, `--entry`, `--vla`) |
-| `notebooks/make_notebook.py` | writes the notebook (`python3 ros_deploy/notebooks/make_notebook.py`) |
+| `notebooks/make_notebook.py` | writes the notebook (`python3 ros_deploy/scripts/make_notebook.py`) |
 | `env/install_moveit_py.sh` | installs `moveit_py` without sudo |
 | `env/ros_env.sh` | the shell for the notebook and `check_deploy.py`: ROS 2, `dual_arm_ws`, `moveit_py` |
 

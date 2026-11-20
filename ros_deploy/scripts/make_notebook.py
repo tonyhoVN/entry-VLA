@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes deploy_place_mug_cardbox.ipynb (kept as code so the notebook diff stays reviewable):
-  python3 ros_deploy/notebooks/make_notebook.py
+  python3 ros_deploy/scripts/make_notebook.py
 """
 
 import os
@@ -213,6 +213,6 @@ res_dbg = s.vla_run(progress=lambda i, r: print(i, r["track_err_m"], r["starved_
 nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "ros2-humble-deploy",  # env/install_ros_kernel.sh
                                                                "display_name": "ROS 2 Humble (ros_deploy)",
                                                                "language": "python"}})
-out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy_place_mug_cardbox.ipynb")
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "notebooks", "deploy_place_mug_cardbox.ipynb")
 nbf.write(nb, out)
 print("wrote", out)

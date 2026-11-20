@@ -9,8 +9,8 @@ the session's stage records. Success is judged afterwards from the simulator's o
 
 Needs the simulator, `ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py` and the SmolVLA server
 (through the ssh tunnel), in a shell with ros_deploy/env/ros_env.sh sourced:
-  python3 ros_deploy/run_episode.py --out runs/ros_deploy/batch_x/seed_000/session --seed 0
-  python3 ros_deploy/run_episode.py --dry-run     # config only
+  python3 ros_deploy/scripts/run_episode.py --out runs/ros_deploy/batch_x/seed_000/session --seed 0
+  python3 ros_deploy/scripts/run_episode.py --dry-run     # config only
 """
 
 import argparse
@@ -20,8 +20,9 @@ import sys
 import time
 import traceback
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
+HERE = os.path.dirname(os.path.abspath(__file__))     # ros_deploy/scripts
+PKG = os.path.dirname(HERE)                           # ros_deploy: rosdeploy/, config/
+sys.path[:0] = [PKG, os.path.join(PKG, "..", "src")]
 
 from rosdeploy.session import DeploySession, _jsonable, load_config  # noqa: E402
 
@@ -117,7 +118,7 @@ def run(a) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=os.path.join(HERE, "config", "isaac_place_mug_cardbox.yaml"))
+    ap.add_argument("--config", default=os.path.join(PKG, "config", "isaac_place_mug_cardbox.yaml"))
     ap.add_argument("--out", default=None, help="session folder (default <out_root>/<timestamp>)")
     ap.add_argument("--seed", type=int, default=0, help="scene seed of the running simulator (recorded only)")
     ap.add_argument("--final-settle-s", type=float, default=2.0, help="hold before the final measurement (<= 10)")

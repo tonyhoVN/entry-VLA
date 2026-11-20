@@ -7,7 +7,7 @@ time under Isaac), so the video plays at simulation speed. Frames before the fir
 Message stamps go to <out>_stamps.txt.
 
   source ros_deploy/env/ros_env.sh
-  python3 ros_deploy/record_video.py --topic /egocentric/color/image_raw/compressed --out runs/x/egocentric
+  python3 ros_deploy/scripts/record_video.py --topic /egocentric/color/image_raw/compressed --out runs/x/egocentric
 """
 
 import argparse

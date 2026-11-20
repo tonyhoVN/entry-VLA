@@ -10,8 +10,8 @@ run_episode -> success check, strictly sequential), then read how well the arm f
 Rows go to <out>/tune.jsonl, a table to <out>/tune.md. The original yaml is restored at the end unless --keep-last.
 
   source ros_deploy/env/ros_env.sh
-  python3 ros_deploy/tune_cartesian_gains.py --trials ros_deploy/config/tune_gains_stage1.yaml --out runs/ros_deploy/tune_gains
-  python3 ros_deploy/tune_cartesian_gains.py --trials ... --dry-run     # parse and show the yaml edits only
+  python3 ros_deploy/scripts/tune_cartesian_gains.py --trials ros_deploy/config/tune_gains_stage1.yaml --out runs/ros_deploy/tune_gains
+  python3 ros_deploy/scripts/tune_cartesian_gains.py --trials ... --dry-run     # parse and show the yaml edits only
 """
 
 import argparse
@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]   # ros_deploy/scripts -> repo root
 CTRL_YAML = Path("~/Projects/dual_arm_ws/src/prismatic_fr3_duo_moveit_config/config/ros2_controllers.yaml").expanduser()
 BLOCKS = ("left_cartesian_controller", "right_cartesian_controller")
 
@@ -121,7 +121,7 @@ def main():
             ep_batch = out / t["name"]
             print(f"[tune {time.strftime('%H:%M:%S')}] {t['name']}: kp {t['kp']} kd {t['kd']}", flush=True)
             # 2. one full episode of the seed (run_batch starts and stops Isaac / MoveIt itself)
-            subprocess.run([sys.executable, str(REPO / "ros_deploy/run_batch.py"), "--config",
+            subprocess.run([sys.executable, str(REPO / "ros_deploy/scripts/run_batch.py"), "--config",
                             spec.get("batch_config", "ros_deploy/config/batch_isaac_mug.yaml"),
                             "--seeds", str(seed), "--out", str(ep_batch)], cwd=REPO)
             # 3. tracking + outcome

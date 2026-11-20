@@ -1,4 +1,4 @@
-# Sequential batch of place_mug_cardbox episodes in Isaac Sim (ros_deploy/run_batch.py). One scene seed per episode;
+# Sequential batch of place_mug_cardbox episodes in Isaac Sim (ros_deploy/scripts/run_batch.py). One scene seed per episode;
 # for each: Isaac (headless) -> MoveIt / ros2_control -> egocentric recorder -> run_episode.py -> everything stopped
 # before the next seed starts (never two simulators at once).
 deploy_config: ros_deploy/config/isaac_place_mug_cardbox.yaml

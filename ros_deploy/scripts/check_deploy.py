@@ -15,7 +15,7 @@
 
 Run from the entryVLA root in a shell with ROS 2 (and the dual_arm_ws overlay) sourced, with the simulator (or
 robot) and `ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py` running:
-  python3 ros_deploy/check_deploy.py --config ros_deploy/config/isaac_place_mug_cardbox.yaml --ros --motion
+  python3 ros_deploy/scripts/check_deploy.py --config ros_deploy/config/isaac_place_mug_cardbox.yaml --ros --motion
 """
 
 import argparse
@@ -23,8 +23,9 @@ import json
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
+HERE = os.path.dirname(os.path.abspath(__file__))     # ros_deploy/scripts
+PKG = os.path.dirname(HERE)                           # ros_deploy: rosdeploy/, config/
+sys.path[:0] = [PKG, os.path.join(PKG, "..", "src")]
 
 import numpy as np  # noqa: E402
 
@@ -113,7 +114,7 @@ def motion_check(s: DeploySession, arm: str, step_m: float, offset_m: float, hol
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=os.path.join(HERE, "config", "isaac_place_mug_cardbox.yaml"))
+    ap.add_argument("--config", default=os.path.join(PKG, "config", "isaac_place_mug_cardbox.yaml"))
     ap.add_argument("--out", default=None, help="session folder (default <out_root>/<timestamp>)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ros", action="store_true")

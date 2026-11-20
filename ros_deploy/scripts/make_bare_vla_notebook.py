@@ -3,7 +3,7 @@
 skills, no entry model, no MoveIt entry motion), open loop. Uses ros_deploy/rosdeploy unchanged (DeploySession); only
 the skill list is replaced in memory by one entry holding the instruction (typed in the notebook, or a task YAML).
 
-  python3 ros_deploy/notebooks/make_bare_vla_notebook.py
+  python3 ros_deploy/scripts/make_bare_vla_notebook.py
 """
 
 import json
@@ -41,7 +41,7 @@ policy starts from a pose it may not have seen in training. That is the point of
 | A | robot or Isaac Sim | Isaac: `source ~/isaac_ros.sh; cd ~/Projects/cup_cardbox_isaac_sim; ~/isaacsim/python.sh scripts/run_simulation.py --task mug --seed 0` |
 | B | ros2_control + MoveIt | Isaac: `ros2 launch prismatic_fr3_duo_moveit_config simulation.launch.py`; real robot: `moveit_workstation.launch.py` |
 | C | SmolVLA server + tunnel | on the server: `scripts/smolvla/smolvla_policy_server.py --checkpoint ...`; here: `ssh -N -L 6030:localhost:6030 hierlab@<server>` |
-| D | (optional) video | `python3 ros_deploy/record_video.py --topic <head color topic> --out runs/ros_deploy/bare_vla/egocentric` |
+| D | (optional) video | `python3 ros_deploy/scripts/record_video.py --topic <head color topic> --out runs/ros_deploy/bare_vla/egocentric` |
 
 The kernel needs the shell of `ros_deploy/env/ros_env.sh` (ROS 2 Humble, `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION`).
 """)
@@ -93,8 +93,8 @@ def load_task():
     if t["arm"] not in ("left", "right"):
         raise ValueError(f"arm must be left or right, got {t['arm']!r}")
     t["vla_calls"] = int(t["vla_calls"])
-    if not 1 <= t["vla_calls"] <= 200:
-        raise ValueError("vla_calls in [1, 200]")
+    if not 1 <= t["vla_calls"]:
+        raise ValueError("vla_calls must be at least 1")
     if t["start"] not in ("current", "ready"):
         raise ValueError("start must be current or ready")
     return t
@@ -219,7 +219,7 @@ s.close()
 nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "ROS 2 Humble (ros_deploy)", "language": "python",
                                                   "name": "ros2-humble-deploy"}},
       "nbformat": 4, "nbformat_minor": 5}
-out = os.path.join(HERE, "deploy_bare_vla.ipynb")
+out = os.path.join(HERE, "..", "notebooks", "deploy_bare_vla.ipynb")      # generator in scripts/, notebook in notebooks/
 with open(out, "w") as f:
     json.dump(nb, f, indent=1, ensure_ascii=False)
     f.write("\n")

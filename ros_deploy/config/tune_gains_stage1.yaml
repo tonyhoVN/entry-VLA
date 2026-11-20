@@ -1,4 +1,4 @@
-# Stage 1 of the Cartesian gain tuning on scene seed 0 (ros_deploy/tune_cartesian_gains.py). kp / kd per axis:
+# Stage 1 of the Cartesian gain tuning on scene seed 0 (ros_deploy/scripts/tune_cartesian_gains.py). kp / kd per axis:
 # [x, y, z, rx, ry, rz] (task space, rail_link). Baseline = the file's 250 / 40. Stiffness sweep with kd ~ 2 sqrt(kp)
 # (critical damping for a unit task-space inertia), plus a baseline repeat to see run-to-run spread.
 seed: 0
