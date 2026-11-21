@@ -7,11 +7,15 @@
 # command), NOT the SmolVLA binary-state / direction-action conversion.
 #
 # Server, entry-VLA root, inside tmux:   bash scripts/pi05/run_bare_pi05.sh
+#   N=15 STEPS=20000 LORA=1 bash scripts/pi05/run_bare_pi05.sh     (LoRA, 15 demos, 20k steps)
 #   STAGES="train eval" (default)  DRY=1 only validates the config (no weights, no training)
 # Everything goes into runs/pi05/bare_vla/: checkpoints/<CFG>/<EXP>/<step>/, assets (norm stats), logs/, eval_*.
 set -uo pipefail
 STAGES=${STAGES:-train eval}; DRY=${DRY:-0}
-N=45; STEPS=60000; EXP=mug51_n${N}_s${STEPS}; CFG=pi05_bare_mug51
+# N demos (15 | 30 | 45, the nested train exports), STEPS, LORA=1: LoRA on both Gemmas (SigLIP + projections still train)
+N=${N:-45}; STEPS=${STEPS:-60000}; LORA=${LORA:-0}
+EXP=mug51_n${N}_s${STEPS}$([ "$LORA" = 1 ] && echo _lora); CFG=pi05_bare_mug51
+LORA_ARG=(); [ "$LORA" = 1 ] && LORA_ARG=(--lora)
 OUT=runs/pi05/bare_vla; LOG=$OUT/logs/$EXP
 OPENPI_PY=~/ws_tony/openpi/.venv/bin/python
 export HF_LEROBOT_HOME=data/smolvla HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=${GPU:-0}
@@ -21,7 +25,7 @@ fail() { echo "FAILED: $* $(date)" | tee -a "$LOG/failed"; exit 1; }
 
 # common training/eval arguments (bs 32, horizon 16 = ~1 s at 0.06 s/step, as the SmolVLA runs)
 ARGS=(--config-name $CFG --exp-name $EXP --repo-id local/bare_vla_mug51_train_n$N --cameras wrist,head
-      --action-horizon 16 --batch-size 32 --steps $STEPS --save-interval 10000 --out $OUT)
+      --action-horizon 16 --batch-size 32 --steps $STEPS --save-interval 10000 --out $OUT "${LORA_ARG[@]}")
 
 for st in $STAGES; do
   case $st in
@@ -36,7 +40,7 @@ for st in $STAGES; do
       for sp in val test; do
         $OPENPI_PY scripts/pi05/eval_pi05_skill_offline.py --ckpt-root $OUT/checkpoints/$CFG/$EXP \
           --steps $((STEPS - 1)) --config-name $CFG --repo-id local/bare_vla_mug51_train_n$N \
-          --val-repo-id local/bare_vla_mug51_$sp --cameras wrist,head --stride 1 --action-horizon 16 \
+          --val-repo-id local/bare_vla_mug51_$sp --cameras wrist,head --stride 1 --action-horizon 16 "${LORA_ARG[@]}" \
           --out $OUT/eval_${EXP}_$sp.json >"$LOG/eval_$sp.log" 2>&1 || fail "eval $sp"
       done ;;
     *) fail "unknown stage $st" ;;
