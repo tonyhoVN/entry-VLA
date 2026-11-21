@@ -1,0 +1,745 @@
+{
+  "provenance": "Synthetic tests/test_event_segment.py pick_place; mocked Stage 1; actual Stage 2",
+  "frame_period_s": 0.1,
+  "stage1_claims": {
+    "right": {
+      "skills": {
+        "S1": {
+          "performed": true,
+          "start_frame": 0,
+          "end_frame": 45,
+          "start_time": 0.0,
+          "end_time": 4.5,
+          "evidence": "Synthetic coarse claim"
+        },
+        "S2": {
+          "performed": true,
+          "start_frame": 46,
+          "end_frame": 119,
+          "start_time": 4.6,
+          "end_time": 11.9,
+          "evidence": "Synthetic coarse claim"
+        }
+      }
+    },
+    "left": {
+      "skills": {
+        "S1": {
+          "performed": false
+        },
+        "S2": {
+          "performed": false
+        }
+      }
+    }
+  },
+  "stage1_merged": [
+    {
+      "skill": "pick_up",
+      "arm": "any",
+      "object": "mug",
+      "target": null,
+      "vla_instruction": "pick up the mug",
+      "id": "S1",
+      "order": 1,
+      "kind": "grasp",
+      "stage1_arm": "right",
+      "stage1_arm_source": "only_claimant",
+      "claims": {
+        "right": {
+          "start_frame": 0,
+          "end_frame": 45,
+          "start_time": 0.0,
+          "end_time": 4.5,
+          "evidence": "Synthetic coarse claim"
+        }
+      },
+      "stage1_start_frame": 0,
+      "stage1_end_frame": 46
+    },
+    {
+      "skill": "place",
+      "arm": "any",
+      "object": "mug",
+      "target": "table",
+      "vla_instruction": "place the mug",
+      "id": "S2",
+      "order": 2,
+      "kind": "place",
+      "stage1_arm": "right",
+      "stage1_arm_source": "only_claimant",
+      "claims": {
+        "right": {
+          "start_frame": 46,
+          "end_frame": 119,
+          "start_time": 4.6,
+          "end_time": 11.9,
+          "evidence": "Synthetic coarse claim"
+        }
+      },
+      "stage1_start_frame": 46,
+      "stage1_end_frame": 119
+    }
+  ],
+  "stage2": {
+    "skills": [
+      {
+        "skill": "pick_up",
+        "arm": "left",
+        "object": "mug",
+        "target": null,
+        "vla_instruction": "pick up the mug",
+        "id": "S1",
+        "order": 1,
+        "kind": "grasp",
+        "stage1_arm": "right",
+        "stage1_arm_source": "only_claimant",
+        "claims": {
+          "right": {
+            "start_frame": 0,
+            "end_frame": 45,
+            "start_time": 0.0,
+            "end_time": 4.5,
+            "evidence": "Synthetic coarse claim"
+          }
+        },
+        "stage1_start_frame": 0,
+        "stage1_end_frame": 46,
+        "status": "arm_corrected",
+        "event": {
+          "kind": "grasp",
+          "arm": "left",
+          "object": "mug",
+          "s": 30,
+          "e": 41,
+          "confidence": 1.0,
+          "primitives": [
+            "grasp",
+            "lift"
+          ],
+          "iid": "left:0",
+          "vla_end": 43
+        },
+        "object_actor": "mug",
+        "confidence": 1.0,
+        "start_frame": 0,
+        "end_frame": 43,
+        "start_time_s": 0.0,
+        "end_time_s": 4.3,
+        "phases": [
+          {
+            "phase": "wait",
+            "executor": "none",
+            "start_frame": 0,
+            "end_frame": 9,
+            "holding_start": false,
+            "holding_end": false,
+            "start_time_s": 0.0,
+            "start_tcp": {
+              "pos": [
+                -0.3,
+                0.0,
+                0.25
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 0.9,
+            "end_tcp": {
+              "pos": [
+                -0.3,
+                0.0,
+                0.25
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          },
+          {
+            "phase": "travel",
+            "executor": "motion_planner",
+            "start_frame": 10,
+            "end_frame": 21,
+            "holding_start": false,
+            "holding_end": false,
+            "start_time_s": 1.0,
+            "start_tcp": {
+              "pos": [
+                -0.3,
+                0.0,
+                0.25
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 2.1,
+            "end_tcp": {
+              "pos": [
+                -0.135,
+                0.0,
+                0.1235
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          },
+          {
+            "phase": "grasp",
+            "executor": "vla",
+            "start_frame": 22,
+            "end_frame": 43,
+            "holding_start": false,
+            "holding_end": true,
+            "start_time_s": 2.2,
+            "start_tcp": {
+              "pos": [
+                -0.12,
+                0.0,
+                0.112
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 4.3,
+            "end_tcp": {
+              "pos": [
+                0.0,
+                0.0,
+                0.06
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          }
+        ],
+        "entry_rule": "fixed_lead",
+        "entry": {
+          "frame": 22,
+          "time_s": 2.2,
+          "tcp": {
+            "pos": [
+              -0.12,
+              0.0,
+              0.112
+            ],
+            "quat_wxyz": [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "coordination": "single"
+      },
+      {
+        "skill": "place",
+        "arm": "left",
+        "object": "mug",
+        "target": "table",
+        "vla_instruction": "place the mug",
+        "id": "S2",
+        "order": 2,
+        "kind": "place",
+        "stage1_arm": "right",
+        "stage1_arm_source": "only_claimant",
+        "claims": {
+          "right": {
+            "start_frame": 46,
+            "end_frame": 119,
+            "start_time": 4.6,
+            "end_time": 11.9,
+            "evidence": "Synthetic coarse claim"
+          }
+        },
+        "stage1_start_frame": 46,
+        "stage1_end_frame": 119,
+        "status": "arm_corrected",
+        "event": {
+          "kind": "place",
+          "arm": "left",
+          "object": "mug",
+          "s": 86,
+          "e": 99,
+          "carry_start": 42,
+          "confidence": 1.0,
+          "primitives": [
+            "transport",
+            "place",
+            "release"
+          ],
+          "iid": "left:0",
+          "ends_on": "support",
+          "vla_end": 99
+        },
+        "object_actor": "mug",
+        "confidence": 1.0,
+        "start_frame": 44,
+        "end_frame": 119,
+        "start_time_s": 4.4,
+        "end_time_s": 11.9,
+        "phases": [
+          {
+            "phase": "carry",
+            "executor": "motion_planner",
+            "start_frame": 44,
+            "end_frame": 77,
+            "holding_start": true,
+            "holding_end": true,
+            "start_time_s": 4.4,
+            "start_tcp": {
+              "pos": [
+                0.0,
+                0.0,
+                0.07
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 7.7,
+            "end_tcp": {
+              "pos": [
+                0.28,
+                0.0,
+                0.12
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          },
+          {
+            "phase": "place",
+            "executor": "vla",
+            "start_frame": 78,
+            "end_frame": 99,
+            "holding_start": true,
+            "holding_end": false,
+            "start_time_s": 7.8,
+            "start_tcp": {
+              "pos": [
+                0.29,
+                0.0,
+                0.12
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 9.9,
+            "end_tcp": {
+              "pos": [
+                0.3,
+                0.0,
+                0.02
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          },
+          {
+            "phase": "retreat",
+            "executor": "motion_planner",
+            "start_frame": 100,
+            "end_frame": 119,
+            "holding_start": false,
+            "holding_end": false,
+            "start_time_s": 10.0,
+            "start_tcp": {
+              "pos": [
+                0.3,
+                0.0,
+                0.03
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "end_time_s": 11.9,
+            "end_tcp": {
+              "pos": [
+                0.3,
+                0.0,
+                0.22
+              ],
+              "quat_wxyz": [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "coordination": "single",
+            "dual_fraction": 0.0
+          }
+        ],
+        "entry_rule": "fixed_lead",
+        "entry": {
+          "frame": 78,
+          "time_s": 7.8,
+          "tcp": {
+            "pos": [
+              0.29,
+              0.0,
+              0.12
+            ],
+            "quat_wxyz": [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "coordination": "single"
+      }
+    ],
+    "unexplained_events": [],
+    "events": [
+      {
+        "kind": "contact",
+        "arm": "left",
+        "object": "mug",
+        "s": 30,
+        "e": 99,
+        "confidence": 1.0,
+        "primitives": [
+          "grasp",
+          "lift",
+          "transport",
+          "place",
+          "release"
+        ],
+        "iid": "left:0"
+      },
+      {
+        "kind": "grasp",
+        "arm": "left",
+        "object": "mug",
+        "s": 30,
+        "e": 41,
+        "confidence": 1.0,
+        "primitives": [
+          "grasp",
+          "lift"
+        ],
+        "iid": "left:0"
+      },
+      {
+        "kind": "held",
+        "arm": "left",
+        "object": "mug",
+        "s": 42,
+        "e": 85,
+        "confidence": 1.0,
+        "primitives": [
+          "transport"
+        ],
+        "iid": "left:0",
+        "target_contact": false,
+        "extended": false,
+        "rotated": false
+      },
+      {
+        "kind": "place",
+        "arm": "left",
+        "object": "mug",
+        "s": 86,
+        "e": 99,
+        "carry_start": 42,
+        "confidence": 1.0,
+        "primitives": [
+          "transport",
+          "place",
+          "release"
+        ],
+        "iid": "left:0",
+        "ends_on": "support"
+      }
+    ],
+    "arm_timelines": {
+      "left": [
+        {
+          "skill": "S1",
+          "phase": "wait",
+          "executor": "none",
+          "start_frame": 0,
+          "end_frame": 9,
+          "coordination": "single"
+        },
+        {
+          "skill": "S1",
+          "phase": "travel",
+          "executor": "motion_planner",
+          "start_frame": 10,
+          "end_frame": 21,
+          "coordination": "single"
+        },
+        {
+          "skill": "S1",
+          "phase": "grasp",
+          "executor": "vla",
+          "start_frame": 22,
+          "end_frame": 43,
+          "coordination": "single"
+        },
+        {
+          "skill": "S2",
+          "phase": "carry",
+          "executor": "motion_planner",
+          "start_frame": 44,
+          "end_frame": 77,
+          "coordination": "single"
+        },
+        {
+          "skill": "S2",
+          "phase": "place",
+          "executor": "vla",
+          "start_frame": 78,
+          "end_frame": 99,
+          "coordination": "single"
+        },
+        {
+          "skill": "S2",
+          "phase": "retreat",
+          "executor": "motion_planner",
+          "start_frame": 100,
+          "end_frame": 119,
+          "coordination": "single"
+        }
+      ],
+      "right": [
+        {
+          "skill": null,
+          "phase": "idle",
+          "executor": "none",
+          "start_frame": 0,
+          "end_frame": 119,
+          "coordination": "none"
+        }
+      ]
+    },
+    "bimanual_skills": [],
+    "coordination_segments": [
+      {
+        "mode": "single_left",
+        "start_frame": 30,
+        "end_frame": 99
+      }
+    ]
+  },
+  "primitives": {
+    "left": [
+      {
+        "label": "idle",
+        "candidate": "idle",
+        "phase": "transit",
+        "object": null,
+        "start_frame": 0,
+        "end_frame": 8,
+        "start_time_s": 0.0,
+        "end_time_s": 0.8,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": null
+        }
+      },
+      {
+        "label": "approach",
+        "candidate": "approach",
+        "phase": "transit",
+        "object": "mug",
+        "start_frame": 9,
+        "end_frame": 29,
+        "start_time_s": 0.9,
+        "end_time_s": 2.9,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose"
+        }
+      },
+      {
+        "label": "grasp",
+        "candidate": "grasp",
+        "phase": "manipulation",
+        "object": "mug",
+        "start_frame": 30,
+        "end_frame": 39,
+        "start_time_s": 3.0,
+        "end_time_s": 3.9,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose",
+          "rotating_fraction": 0.0
+        }
+      },
+      {
+        "label": "lift",
+        "candidate": "lift",
+        "phase": "manipulation",
+        "object": "mug",
+        "start_frame": 40,
+        "end_frame": 41,
+        "start_time_s": 4.0,
+        "end_time_s": 4.1,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose",
+          "rigid_fraction": 1.0,
+          "rotating_fraction": 0.0
+        }
+      },
+      {
+        "label": "transport",
+        "candidate": "transport",
+        "phase": "manipulation",
+        "object": "mug",
+        "start_frame": 42,
+        "end_frame": 85,
+        "start_time_s": 4.2,
+        "end_time_s": 8.5,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose",
+          "rigid_fraction": 1.0,
+          "rotating_fraction": 0.0
+        }
+      },
+      {
+        "label": "place",
+        "candidate": "place",
+        "phase": "manipulation",
+        "object": "mug",
+        "start_frame": 86,
+        "end_frame": 94,
+        "start_time_s": 8.6,
+        "end_time_s": 9.4,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose",
+          "rigid_fraction": 1.0,
+          "rotating_fraction": 0.0
+        }
+      },
+      {
+        "label": "release",
+        "candidate": "release",
+        "phase": "manipulation",
+        "object": "mug",
+        "start_frame": 95,
+        "end_frame": 99,
+        "start_time_s": 9.5,
+        "end_time_s": 9.9,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose"
+        }
+      },
+      {
+        "label": "retreat",
+        "candidate": "retreat",
+        "phase": "transit",
+        "object": "mug",
+        "start_frame": 100,
+        "end_frame": 119,
+        "start_time_s": 10.0,
+        "end_time_s": 11.9,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": "object_pose"
+        }
+      }
+    ],
+    "right": [
+      {
+        "label": "idle",
+        "candidate": "idle",
+        "phase": "transit",
+        "object": null,
+        "start_frame": 0,
+        "end_frame": 119,
+        "start_time_s": 0.0,
+        "end_time_s": 11.9,
+        "confidence": 1.0,
+        "evidence": {
+          "contact_source": "sim_contact",
+          "gripper_source": "measured_gripper",
+          "object_source": null
+        }
+      }
+    ]
+  },
+  "holding_runs_left": [
+    [
+      34,
+      96
+    ]
+  ]
+}

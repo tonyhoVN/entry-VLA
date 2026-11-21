@@ -1639,3 +1639,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     0, 1, 6, 9, so the merged clouds were wrong (|p_C| up to 2.5 m). Aborted run kept as `..._badcloud_aborted`.
     The user will recollect with EGO depth: `topics.ego_depth` added to `configs/real_dual_arm.yaml`; frames/layout
     pick it up as head depth when present (untested on a bag with EGO depth).
+
+### Stage 1–2 explanatory timeline (2026-11-20)
+- Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
+- Demonstrates right→left arm correction, boundary 4.6→4.4 s despite continuous contact, and MP/VLA phases with entries at 2.2/7.8 s. Core pipeline code unchanged.
+- Checked: generator completed with assertions for arm, boundary, entries and complete nonoverlapping phase coverage; rendered figure visually inspected. No model, simulator, training or full evaluation run. No pending commands or blockers.
