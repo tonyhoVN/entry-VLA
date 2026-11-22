@@ -1582,6 +1582,25 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   ends with the mug lifted in 5/9 ID trials (never placed) and is momentarily successful once in OOD tilt (not at the
   end). Rounds 9/11 used another instruction (d1104 episode 4's), so 14-demo vs 15-demo rows differ in prompt too.
 
+## Bare pi0.5 LoRA, 15 demos, 20k steps (2026-11-21, user-requested): offline only
+- **What:** pi0.5 (`pi05_base`) LoRA on both Gemmas (SigLIP + projections also train), the same export as the SmolVLA
+  15-demo run (`data/smolvla/local/bare_vla_mug51_train_n15`: world-frame absolute TCP, arm prompt, wrist + head),
+  bs 32, horizon 16. Gripper as exported (continuous closedness state, binary command action), not SmolVLA's
+  binary state / direction action. `N=15 STEPS=20000 LORA=1 bash scripts/pi05/run_bare_pi05.sh`; 18 h at 3.2-4.6 s/step.
+  Server: `runs/pi05/bare_vla/` (checkpoints 10000, 19999; `eval_mug51_n15_s20000_lora_{val,test}.json`).
+- **Offline H=16 chunk error, step 19999** (same 446 / 463 samples as SmolVLA n15 20k, position L2, geodesic rotation):
+
+  | | val pos / rot | test pos / rot |
+  |---|---|---|
+  | hold current pose | 5.00 cm / 3.6° | 5.34 cm / 4.4° |
+  | SmolVLA n15 20k | 4.65 cm / 8.1° | 4.58 cm / 13.0° |
+  | pi0.5 LoRA n15 20k | 3.15 cm / 3.2° | 3.58 cm / 3.2° |
+
+  Caveats: pi0.5 counts chunk steps past the episode end (targets padded), SmolVLA masks them (~5% of steps);
+  gripper accuracy is not comparable (different targets). Imitation error, not task success; not deployed (needs a
+  pi0.5 server speaking run_robotwin_bare.py's protocol). A 45-demo 60k full fine-tune was started and stopped by the
+  user at step ~2.3k (no checkpoint).
+
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
 - **Code:** `src/entry_vla/data/rosbag_real.py` (bag reader, resampling, tactile debounce, duo-URDF FK),
