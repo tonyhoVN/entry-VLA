@@ -16,7 +16,8 @@ Per trial:
 The simulator predicate never feeds the policy and never stops a trial early.
 
 Needs, on the server: a SmolVLA server (scripts/smolvla/smolvla_policy_server.py) serving the bare checkpoint on
-robotwin.policy.port. Run in the robotwin env from the entry-VLA root:
+robotwin.policy.port, or a pi0.5 server (scripts/pi05/pi05_policy_server.py --cameras wrist,head, world frame, i.e.
+without --entry-relative) with robotwin.policy.kind=pi05 (scripts/pi05/deploy_bare_pi05.sh). Run in the robotwin env from the entry-VLA root:
   CUDA_VISIBLE_DEVICES=0 ~/miniconda3/envs/robotwin/bin/python scripts/deploy/run_robotwin_bare.py \\
       --config configs/deploy_place_mug_cardbox.yaml --out runs/deploy/mug_cardbox/bare/id --episodes 11,13,17 \\
       --trials 3 robotwin.policy.checkpoint=<ckpt> robotwin.policy.frame=world robotwin.policy.gripper_state=binary
@@ -47,9 +48,15 @@ from run_robotwin_deploy import VideoSink, make_policy, read_seed_file, rel, sce
 # decomposed runs use one fixed instruction per skill for every scene
 DEFAULT_INSTRUCTION = "Put the mug in the rectangular box."
 MUG_ACTOR = "cup"              # place_mug_cardbox subclasses place_cup_cardbox: the mug actor is env.cup
-LABELS = ["RoboTwin 2.0 sim, fr3-duo-soft, RGB only", "bare VLA: one SmolVLA on whole demos, world frame",
+LABELS = ["RoboTwin 2.0 sim, fr3-duo-soft, RGB only", "bare VLA: one {kind} policy on whole demos, world frame",
           "no entry pose, no planner, no monitor", "arm: LABELLED ORACLE side of the simulator mug pose (x > 0 -> right)",
           "task success: simulator predicate at the end of the step budget, labelling only"]
+
+
+def labels(rt):
+    """Run labels with the policy family (SmolVLA | pi0.5) filled in."""
+    kind = {"smolvla": "SmolVLA", "pi05": "pi0.5"}[rt["policy"]["kind"]]
+    return [x.format(kind=kind) for x in LABELS]
 
 
 def wilson(k, n, z=1.96):
@@ -133,7 +140,7 @@ def bare(env, args, a, cfg, scenes):
                         "seed_source": sc["seed_source"], "task": rt["task"], "instruction": a.instruction,
                         "max_steps": a.max_steps, "n_action_steps": a.n_action_steps,
                         "ready_at_start": dict(backend.ready_info), "policy": policy.describe(),
-                        "policy_queries": list(policy.log), "labels": LABELS, "wall_time_s": round(time.time() - t0, 1)})
+                        "policy_queries": list(policy.log), "labels": labels(rt), "wall_time_s": round(time.time() - t0, 1)})
             with open(os.path.join(a.out, f"{key}.json"), "w") as fh:
                 json.dump(out, fh, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
             row = {k: out.get(k) for k in ("scene", "trial", "seed", "arm", "success_any_step", "first_success_step",
@@ -148,7 +155,7 @@ def bare(env, args, a, cfg, scenes):
     k = sum(r["task_success"] for r in rows)
     summary = {"task": rt["task"], "trials": len(rows), "successes": k, "rate": k / max(1, len(rows)),
                "wilson95": wilson(k, len(rows)), "success_any_step": sum(bool(r["success_any_step"]) for r in rows),
-               "episodes": rows, "labels": LABELS, "config": cfg, "max_steps": a.max_steps, "instruction": a.instruction}
+               "episodes": rows, "labels": labels(rt), "config": cfg, "max_steps": a.max_steps, "instruction": a.instruction}
     with open(os.path.join(a.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=1)
     print(f"{rt['task']}: bare VLA {k}/{len(rows)} {summary['wilson95']}", flush=True)
@@ -179,12 +186,12 @@ def main():
     # bounded options (CLAUDE.md): short trials, small trial counts
     if not (1 <= a.trials <= 10 and 1 <= a.max_steps <= 1500 and 1 <= a.n_action_steps <= 64):
         raise SystemExit("--trials in [1, 10], --max-steps in [1, 1500], --n-action-steps in [1, 64]")
-    if rt["policy"].get("kind") != "smolvla" or rt["policy"].get("frame") != "world":
-        raise SystemExit("set robotwin.policy.kind=smolvla and robotwin.policy.frame=world (bare checkpoint)")
+    if rt["policy"].get("kind") not in ("smolvla", "pi05") or rt["policy"].get("frame") != "world":
+        raise SystemExit("set robotwin.policy.kind=smolvla|pi05 and robotwin.policy.frame=world (bare checkpoint)")
     scenes, eps, seeds = scene_list(cfg, a)
     print(json.dumps({"task": rt["task"], "scenes": [s["scene"] for s in scenes], "trials": a.trials,
                       "max_steps": a.max_steps, "n_action_steps": a.n_action_steps, "instruction": a.instruction,
-                      "checkpoint": rt["policy"]["checkpoint"], "port": rt["policy"]["port"], "labels": LABELS}))
+                      "checkpoint": rt["policy"]["checkpoint"], "port": rt["policy"]["port"], "labels": labels(rt)}))
     if a.dry_run:
         print("dry run: config and scenes valid; no simulator, no server")
         return

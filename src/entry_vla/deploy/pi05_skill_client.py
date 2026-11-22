@@ -48,8 +48,14 @@ class Pi05SkillArmPolicy(ArmPolicy):
 
     def __init__(self, port: int, authkey: str, checkpoint_id: str, head_camera: str = "head_camera",
                  wrist_cameras: Optional[Dict[str, str]] = None, finger_max_opening: float = 0.04,
-                 gripper_threshold: float = 0.5, timeout_s: float = 120.0):
+                 gripper_threshold: float = 0.5, timeout_s: float = 120.0, frame: Optional[str] = None):
         self.conn = Client(("localhost", int(port)), authkey=authkey.encode())
+        # the checkpoint's state/action frame as declared in the config: the client always sends world-frame poses and
+        # gets world-frame targets back; an entry-frame checkpoint needs the server's --entry-relative (it converts)
+        if frame not in (None, "entry", "world"):
+            raise ValueError(f"frame must be entry or world, got {frame!r}")
+        self.frame = frame or "entry"
+        self.trial_seed: Optional[int] = None      # recorded only: the pi0.5 server has no per-trial noise reseed
         self.checkpoint_id, self.head = checkpoint_id, head_camera
         self.wrist = wrist_cameras or {"left": "left_camera", "right": "right_camera"}
         self.max_width, self.thr, self.timeout = 2.0 * finger_max_opening, float(gripper_threshold), float(timeout_s)
@@ -83,7 +89,8 @@ class Pi05SkillArmPolicy(ArmPolicy):
 
     def describe(self) -> Dict[str, Any]:
         return {"name": self.name, "checkpoint_id": self.checkpoint_id, "is_vla": True, "head": self.head,
-                "wrist": self.wrist, "gripper_threshold": self.thr,
+                "wrist": self.wrist, "gripper_threshold": self.thr, "frame": self.frame,
+                "trial_seed": self.trial_seed, "queries": len(self.latency),
                 "mean_latency_s": float(np.mean(self.latency)) if self.latency else None}
 
     def close(self) -> None:

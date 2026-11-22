@@ -384,7 +384,7 @@ def make_policy(cfg, mon):
     from entry_vla.deploy.pi05_skill_client import Pi05SkillArmPolicy
     return Pi05SkillArmPolicy(pol["port"], pol["authkey"], pol["checkpoint"], head_camera=mon["views"]["ego"][0],
                               wrist_cameras=mon["views"]["wrist"], gripper_threshold=pol["gripper_threshold"],
-                              timeout_s=pol["timeout_s"])
+                              timeout_s=pol["timeout_s"], frame=pol.get("frame"))
 
 
 def smoke(env, args, a, cfg, scenes):
