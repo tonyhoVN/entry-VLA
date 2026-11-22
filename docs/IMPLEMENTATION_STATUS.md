@@ -1597,9 +1597,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   | pi0.5 LoRA n15 20k | 3.15 cm / 3.2° | 3.58 cm / 3.2° |
 
   Caveats: pi0.5 counts chunk steps past the episode end (targets padded), SmolVLA masks them (~5% of steps);
-  gripper accuracy is not comparable (different targets). Imitation error, not task success; not deployed (needs a
-  pi0.5 server speaking run_robotwin_bare.py's protocol). A 45-demo 60k full fine-tune was started and stopped by the
-  user at step ~2.3k (no checkpoint).
+  gripper accuracy is not comparable (different targets). Imitation error, not task success. A 45-demo 60k full
+  fine-tune was started and stopped by the user at step ~2.3k (no checkpoint).
+- **Deploy (2026-11-22), round 12 sets and protocol** (`N=15 STEPS=20000 LORA=1 bash scripts/pi05/deploy_bare_pi05.sh`;
+  `run_robotwin_bare.py robotwin.policy.kind=pi05`, world-frame server, same instruction, oracle arm, 600 steps, 8/16
+  executed): **0/29** [0, 0.12] (ID 0/9, OOD upright 0/10, OOD tilt 0/10), the same as SmolVLA n15 20k (0/29).
+  Unlike SmolVLA n15, it grasps and lifts the mug in some trials: ID episode 17 (left arm) 3/3 and OOD tilt seed 100
+  2/2 end with the mug held above the table (z 0.78-0.85 m), never released into the box; the right-arm ID episodes
+  11/13 never close on the mug; in 7 trials the gripper closes fully on nothing; one trial knocks the mug off the table.
+  The pi0.5 server does not reseed its noise per trial (SmolVLA does). Trials:
+  `runs/deploy/mug_cardbox/round12_bare_scaling/pi05_mug51_n15_s20000_lora/`.
 
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
