@@ -5,7 +5,7 @@ Panels
   (a) head RGB (F2G only, no entry poses): Qwen3-VL detection box (2D), F2G 3D bounding box (centred on t_CO, axes R_CO, extents = predicted size,
       the convention of F2G's demo.py), object axes (x red, y green = object up, z blue), F2G completed shape (dots)
   (b, c) the merged three-camera object cloud in the object frame (p_O = R_WOᵀ (p_W - t_WO)) from two viewpoints, with
-      the F2G box, the object axes and the demo entry TCP pose of this sample (RoboTwin hand x axis = approach)
+      the F2G box, the object axes and the demo entry TCP pose of this sample (--approach-axis: RoboTwin hand x, real Franka TCP z)
 Predictions (--ckpt, repeatable): each checkpoint's K DDIM samples for this sample, from the inputs stored in its own
 training cache (no re-detection), mapped to the world with that cache's frame (centroid or F2G object frame) and drawn
 with the demo entry: medoid (the deployed choice) as a TCP pose, the other samples as dots, errors to the demo in the
@@ -105,6 +105,9 @@ def main():
     ap.add_argument("--samples", type=int, default=16, help="K samples per checkpoint (1-64)")
     ap.add_argument("--device", default="cuda:1")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--approach-axis", choices=("x", "y", "z"), default="x",
+                    help="TCP axis that points along the approach (label only): x = RoboTwin hand, z = Franka fr3_hand_tcp "
+                         "(real dual-arm data)")
     a = ap.parse_args()
     if len(a.ckpt) > len(PRED_COLORS) or not 1 <= a.samples <= 64:
         raise SystemExit(f"at most {len(PRED_COLORS)} --ckpt and 1 <= --samples <= 64")
@@ -211,7 +214,8 @@ def main():
             ax.set_yticklabels([]), ax.set_ylabel("")
         ax.set_title(f"({'bc'[j]}) merged cloud in the {'corrected ' if refined else ''}F2G object frame, "
                      f"{'side view' if j == 0 else 'top view'}\n"
-                     f"TCP axes x (approach) / y / z = R / G / B; demo dash-dot, predictions dashed", fontsize=9)
+                     f"TCP axes x / y / z = R / G / B, {a.approach_axis} = approach; demo dash-dot, predictions dashed",
+                     fontsize=9)
         if j == 0:
             ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(-0.05, 1.02))
     fig.suptitle(f"{e['task']} {e['episode']} {e['skill_id']} {e['skill']} ({e['arm']} arm), object {e['object']!r}; "
