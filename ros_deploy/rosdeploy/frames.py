@@ -45,6 +45,29 @@ def inv_T(T: np.ndarray) -> np.ndarray:
 
 
 T_HANDTCP_RTTCP = make_T(R_HANDTCP_RTTCP, [0.0, 0.0, -RT_TCP_OFFSET_M])
+MODEL_TCPS = ("robotwin", "urdf_hand_tcp")
+
+
+def model_tcp_transform(frames_cfg: Dict) -> np.ndarray:
+    """ROS hand_tcp -> the TCP the models were trained in (``frames.model_tcp``).
+
+    * ``robotwin`` (default): RoboTwin's TCP, ``T_HANDTCP_RTTCP`` (x = approach; sim-trained models).
+    * ``urdf_hand_tcp``: a URDF ``<arm>_fr3_hand_tcp`` with the same axes as the ROS one but at
+      ``model_hand_tcp_m`` below the hand (real-teleop models: FK of configs/robots/prismatic_fr3_duo_soft.urdf,
+      0.195 m). The ROS hand_tcp sits ``ros_hand_tcp_m`` (default ROS_HAND_TCP_M) below the hand, so the model TCP is
+      the ROS one shifted along its own z by the difference; no rotation.
+    """
+    kind = frames_cfg.get("model_tcp", "robotwin")
+    if kind == "robotwin":
+        return T_HANDTCP_RTTCP
+    if kind == "urdf_hand_tcp":
+        if "model_hand_tcp_m" not in frames_cfg:
+            raise ValueError("frames.model_tcp urdf_hand_tcp needs frames.model_hand_tcp_m (hand -> model TCP, m)")
+        dz = float(frames_cfg["model_hand_tcp_m"]) - float(frames_cfg.get("ros_hand_tcp_m", ROS_HAND_TCP_M))
+        if abs(dz) > 0.1:                       # both are pad-tip TCPs of the same hand: a large gap is a typo
+            raise ValueError(f"model and ROS hand_tcp differ by {dz:.3f} m (> 0.1 m)")
+        return make_T(np.eye(3), [0.0, 0.0, dz])
+    raise ValueError(f"frames.model_tcp must be one of {MODEL_TCPS}, got {kind!r}")
 
 
 def T_from_xyz_yaw(xyz: Sequence[float], yaw_deg: float) -> np.ndarray:
@@ -74,7 +97,7 @@ class FrameMap:
     @classmethod
     def from_config(cls, cfg: Dict) -> "FrameMap":
         f = cfg["frames"]
-        return cls(T_from_xyz_yaw(f["robotwin_rail_xyz"], f["robotwin_rail_yaw_deg"]))
+        return cls(T_from_xyz_yaw(f["robotwin_rail_xyz"], f["robotwin_rail_yaw_deg"]), model_tcp_transform(f))
 
     # measured hand_tcp in rail -> RoboTwin TCP in W (VLA state, entry frame)
     def rt_tcp_W(self, T_rail_handtcp: np.ndarray) -> np.ndarray:

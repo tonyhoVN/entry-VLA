@@ -1679,6 +1679,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     0.23 rad (2.7 / 0.24), place 5.2 / 1.54 (5.1 / 1.38); test grasp 4.0 / 1.08 (1.8 / 0.29), place 4.7 / 1.12 (1.0 / 0.27).
     On test a sample within 0.3 rad exists but the medoid picks another rotation mode (possibly the F2G yaw of the
     symmetric box / mug; not checked). Same n = 2 caveat; neither method is better on both val and test.
+  - Real deployment config (2026-11-23): `ros_deploy/config/real_data_training_place_mug_cardbox.yaml` (clone of the
+    Isaac one, changes marked "real-trained"): model W = rail_link (identity), model TCP = the 0.195 m URDF hand_tcp =
+    ROS hand_tcp (0.1716 m) + 0.0234 m along z (new `frames.model_tcp: urdf_hand_tcp`, `rosdeploy.frames.model_tcp_transform`;
+    default `robotwin` unchanged); continuous gripper (close_at 1.0, max / open width 0.0774 m); step_dt 0.0667 s;
+    left arm; library instructions; real entry Method 1 checkpoint (Method 2 in a comment); moveit_controllers_real.
+    Checked: unit test, check_deploy --dry-run, entry predictor --dry-run of both real checkpoints. Not run on the robot.
+    Pre-existing: 3 `test_vla_client_task_follows_server_arm_prompt` failures from the uncommitted Isaac-config edit.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.

@@ -149,6 +149,29 @@ def test_config_validates():
         validate(bad)
 
 
+def test_real_trained_config_maps_rail_hand_tcp_to_the_0195_urdf_tcp():
+    """Real-teleop models: W = rail_link, TCP = the 0.195 m URDF hand_tcp (same axes as the 0.1716 m ROS one)."""
+    from rosdeploy.frames import model_tcp_transform
+    from scipy.spatial.transform import Rotation
+    from rosdeploy.session import load_config, validate
+    cfg = load_config(os.path.join(ROOT, "ros_deploy/config/real_data_training_place_mug_cardbox.yaml"))
+    validate(cfg)
+    fm = FrameMap.from_config(cfg)
+    T_rail_ht = make_T(Rotation.from_euler("xyz", [170, 10, 40], degrees=True).as_matrix(), [0.5, 0.2, 0.15])
+    T_model = fm.rt_tcp_W(T_rail_ht)
+    assert np.allclose(T_model[:3, :3], T_rail_ht[:3, :3])                         # no axis change
+    assert np.allclose(T_model[:3, 3], T_rail_ht[:3, 3] + 0.0234 * T_rail_ht[:3, 2])  # 0.195 - 0.1716 along z
+    assert np.allclose(fm.hand_tcp_rail(T_model), T_rail_ht)                       # round trip
+    # the gripper and the policy agree on the soft-pad opening; the sim config keeps RoboTwin's TCP
+    assert cfg["vla"]["max_opening_m"] == cfg["gripper"]["open_width_m"] == 0.0774
+    isaac = load_config(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"))
+    assert np.allclose(model_tcp_transform(isaac["frames"]), T_HANDTCP_RTTCP)
+    with pytest.raises(ValueError):
+        model_tcp_transform({"model_tcp": "urdf_hand_tcp"})                       # offset missing
+    with pytest.raises(ValueError):
+        model_tcp_transform({"model_tcp": "tcp"})
+
+
 def test_smolvla_reply_from_numpy2_server_unpickles():
     """A numpy>=2 server pickles arrays under numpy._core; the numpy 1.x client must still read them."""
     import pickle
