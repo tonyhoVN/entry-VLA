@@ -1686,6 +1686,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     left arm; library instructions; real entry Method 1 checkpoint (Method 2 in a comment); moveit_controllers_real.
     Checked: unit test, check_deploy --dry-run, entry predictor --dry-run of both real checkpoints. Not run on the robot.
     Pre-existing: 3 `test_vla_client_task_follows_server_arm_prompt` failures from the uncommitted Isaac-config edit.
+  - Robot run `runs/ros_deploy/20261123_174752` (user): S2 never released. The policy kept closedness 0.95-1.0 in all
+    10 place chunks; the TCP stalled 8.1 cm from entry while every training demo releases 9.6-10.0 cm from entry (the
+    fixed 10 cm contact-radius entry makes travelled distance a release cue). The run's config set
+    `ros_hand_tcp_m: 0.195` (no TCP shift); the local dual_arm_ws URDF says 0.1716: open, check on the robot.
+  - Entry-radius augmentation (2026-11-23, user): `scripts/phase_split/real_entry_radius_aug.py` reruns Stage 2 with
+    5 radii per demo from U[6, 15] cm (seeded) -> libraries `qwen38_cr_aug0..4` (layout + manifest
+    `qwen38_cr_augmanifest.json`; entry->contact 6.0-14.9 cm, median 10.9). Exporter `--tag` takes a comma list (segment
+    records `library_tag`). Export: train 80 segments / 7621 frames (aug only), val 10 / 912, test 10 / 844.
+    SmolVLA `configs/train/smolvla_place_mug_cardbox_real_q38craug_s10000.yaml` (10k steps, GPU 0, user), launcher
+    stage `export_aug`, log `logs/real_q38craug_smolvla/`: training started 18:20, ~0.36 s/step; eval on the 10 cm
+    val/test and on the augmented val/test follows in the same chain. Not finished at handoff.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.

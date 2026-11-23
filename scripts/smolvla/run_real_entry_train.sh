@@ -3,6 +3,7 @@
 # Input: data/entry_process/real_dual_arm/robotwin_layout (built locally: rosbag_real_frames.py + real_to_robotwin_layout.py,
 # then rsync'd). Stages (STAGES, default all, in order):
 #   export   LeRobot train / val / test splits (openpi venv), continuous gripper command
+#   export_aug  the same from the entry-radius variants (AUG_TAGS, default qwen38_cr_aug0..4; repo prefix AUG_NAME)
 #   dry      SmolVLA trainer --dry-run
 #   train    SmolVLA, steps from the config (20k)
 #   eval     offline eval of the last SmolVLA checkpoint on val / test
@@ -21,6 +22,8 @@ SCFG=${SCFG:-configs/train/smolvla_place_mug_cardbox_real_q38r10_s20000.yaml}
 ECFG=${ECFG:-configs/entry_model/real_place_mug_cardbox_q38r10.yaml}
 M2CFG=${M2CFG:-configs/entry_model/real_place_mug_cardbox_q38r10_objf.yaml}
 NAME=${NAME:-place_mug_cardbox_real_q38r10_wristhead}
+AUG_TAGS=${AUG_TAGS:-qwen38_cr_aug0,qwen38_cr_aug1,qwen38_cr_aug2,qwen38_cr_aug3,qwen38_cr_aug4}
+AUG_NAME=${AUG_NAME:-place_mug_cardbox_real_q38craug_wristhead}
 STAGES=${STAGES:-export dry cache embed etrain train eval}
 LAYOUT=data/entry_process/real_dual_arm/robotwin_layout
 LOG=${LOG:-logs/real_q38r10}
@@ -42,6 +45,15 @@ for st in $STAGES; do
           --cameras wrist,head --frame entry --finger-max-opening 0.0387 --gripper-cmd continuous --step-s 0.0667 \
           --fps 15 --split $s --repo-id "local/${NAME}_$s" > "$LOG/export_$s.log" 2>&1
         echo "$(date +%T) export $s: $(tail -1 "$LOG/export_$s.log")" | tee -a "$LOG/stages.log"
+      done ;;
+    export_aug)
+      for s in train val test; do
+        HF_LEROBOT_HOME=data/smolvla $OPENPI scripts/pi05/export_pi05_skill_lerobot.py --libraries $LAYOUT/libraries \
+          --tag "$AUG_TAGS" --states $LAYOUT/states --tasks place_mug_cardbox_real \
+          --labels grounded,accepted,needs_review --val-eps 8 --test-eps 9 --skill-alias insert=place \
+          --cameras wrist,head --frame entry --finger-max-opening 0.0387 --gripper-cmd continuous --step-s 0.0667 \
+          --fps 15 --split $s --repo-id "local/${AUG_NAME}_$s" > "$LOG/export_aug_$s.log" 2>&1
+        echo "$(date +%T) export_aug $s: $(tail -1 "$LOG/export_aug_$s.log")" | tee -a "$LOG/stages.log"
       done ;;
     dry)    $SPY scripts/smolvla/train_smolvla_skill.py --config "$SCFG" "${DEV[@]}" --dry-run > "$LOG/smolvla_dryrun.log" 2>&1
             echo "$(date +%T) smolvla dry-run ok" | tee -a "$LOG/stages.log" ;;

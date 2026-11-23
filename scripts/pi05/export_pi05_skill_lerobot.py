@@ -176,8 +176,11 @@ def collect(a):
     labels = set(a.labels.split(","))
     coords = set(a.coordination.split(","))
     segs, skipped, kept_train = [], collections.Counter(), set()
-    pattern = os.path.join(a.libraries, "*", "episode_*", a.tag, "skill_library.json")
-    for path in sorted(glob.glob(pattern)):
+    # --tag may list several libraries (comma-separated, e.g. entry-radius variants of the same demos): each library
+    # adds its own segments; the split is still by episode, so a demo's variants all land in the same split
+    paths = [p for tag in a.tag.split(",") for p in
+             sorted(glob.glob(os.path.join(a.libraries, "*", "episode_*", tag, "skill_library.json")))]
+    for path in paths:
         task, ep = path.split(os.sep)[-4:-2]
         if a.tasks and task not in a.tasks.split(","):
             continue
@@ -220,7 +223,7 @@ def collect(a):
                              "coordination": sk.get("coordination"), "prompt": sk.get("vla_instruction") or sk["skill"],
                              "start_frame": int(s0), "end_frame": int(e), "entry_frame": int(s),
                              "pre_entry_frames": int(s - s0), "pre_entry_lower_bound": int(lo),
-                             "pre_entry_phase": prev})
+                             "pre_entry_phase": prev, "library_tag": path.split(os.sep)[-2]})
     return segs, skipped
 
 
@@ -233,7 +236,7 @@ def hdf5_path(st, task, ep, raw):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--libraries", default="data/entry_process/skill_library")
-    ap.add_argument("--tag", default="qwen38_skill_v1")
+    ap.add_argument("--tag", default="qwen38_skill_v1", help="library tag; comma-separated = several libraries combined")
     ap.add_argument("--states", default="data/entry_process/robotwin_states")
     ap.add_argument("--raw", default="data/raw/robotwin/demo_robodojo_fr3duo")
     ap.add_argument("--tasks", default="", help="comma-separated RoboTwin tasks (default: all with a library)")
