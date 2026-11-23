@@ -9,12 +9,17 @@
 #   cache    entry cache: Qwen3-VL-4B boxes + SAM 2.1 masks (detector from the config), wrist clouds
 #   embed    frozen Qwen3-VL-4B crop / text features
 #   etrain   entry diffusion Method 1, steps from the config (10k)
+#   geo      Method 2: F2G-Pose head-view object pose + feature on a copy of the Method 1 cache (needs cache)
+#   objframe Method 2: object-frame copy of the F2G cache
+#   etrain2  entry diffusion Method 2 (object frame, text + PointNet++), steps from M2CFG (10k)
 #   bash scripts/smolvla/run_real_entry_train.sh                 # everything
 #   STAGES="cache embed etrain" bash scripts/smolvla/run_real_entry_train.sh
-# Env: SCFG / ECFG (configs), NAME (LeRobot repo prefix), GPU (overrides the configs' cuda:N), LOG.
+#   STAGES="geo objframe etrain2" bash scripts/smolvla/run_real_entry_train.sh     # Method 2 after the Method 1 cache
+# Env: SCFG / ECFG / M2CFG (configs), NAME (LeRobot repo prefix), GPU (overrides the configs' cuda:N), LOG.
 set -eo pipefail
 SCFG=${SCFG:-configs/train/smolvla_place_mug_cardbox_real_q38r10_s20000.yaml}
 ECFG=${ECFG:-configs/entry_model/real_place_mug_cardbox_q38r10.yaml}
+M2CFG=${M2CFG:-configs/entry_model/real_place_mug_cardbox_q38r10_objf.yaml}
 NAME=${NAME:-place_mug_cardbox_real_q38r10_wristhead}
 STAGES=${STAGES:-export dry cache embed etrain train eval}
 LAYOUT=data/entry_process/real_dual_arm/robotwin_layout
@@ -52,6 +57,12 @@ for st in $STAGES; do
             echo "$(date +%T) entry embed: $(tail -1 "$LOG/entry_embed.log")" | tee -a "$LOG/stages.log" ;;
     etrain) $EPY scripts/entry_model/train_entry_diffusion.py --config "$ECFG" "${DEV[@]}" > "$LOG/entry_train.log" 2>&1
             echo "$(date +%T) entry train: $(tail -1 "$LOG/entry_train.log")" | tee -a "$LOG/stages.log" ;;
+    geo)    $EPY scripts/entry_model/embed_f2g_features.py --config "$M2CFG" "${DEV[@]}" > "$LOG/entry_f2g.log" 2>&1
+            echo "$(date +%T) entry f2g: $(tail -1 "$LOG/entry_f2g.log")" | tee -a "$LOG/stages.log" ;;
+    objframe) $EPY scripts/entry_model/build_object_frame_cache.py --config "$M2CFG" > "$LOG/entry_objframe.log" 2>&1
+            echo "$(date +%T) entry objframe: $(tail -1 "$LOG/entry_objframe.log")" | tee -a "$LOG/stages.log" ;;
+    etrain2) $EPY scripts/entry_model/train_entry_diffusion.py --config "$M2CFG" "${DEV[@]}" > "$LOG/entry_train_m2.log" 2>&1
+            echo "$(date +%T) entry train m2: $(tail -1 "$LOG/entry_train_m2.log")" | tee -a "$LOG/stages.log" ;;
     *) echo "unknown stage $st"; exit 1 ;;
   esac
 done

@@ -1672,6 +1672,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     log `logs/real_q38r10_entry_egodepth/`. Pose error (1 query per skill, K = 16): val medoid 2.5 cm / 0.10 rad
     (nearest demo 6.2 cm / 0.51 rad); test medoid 6.3 cm / 1.13 rad (nearest demo 5.1 cm / 0.55 rad); test rotation
     fails for both skills (grasp 1.16, place 1.09 rad). n = 2 per split: pose agreement only, no success claim.
+  - Entry Method 2 (2026-11-23, user-requested): `configs/entry_model/real_place_mug_cardbox_q38r10_objf.yaml`, launcher
+    stages `geo objframe etrain2` (log `logs/real_q38r10_entry_m2/`). F2G-Pose on the EGO view: 20/20 embedded, mug size
+    ~10 x 6.5 x 13 cm in all demos, |t_WO - centroid| 1.4-3.2 cm, object up = world z. 10k steps in 193 s, best step 2000
+    -> `runs/entry_diffusion/real_place_mug_cardbox_q38r10_objf_s10000`. Medoid (min-over-K of 16): val grasp 3.3 cm /
+    0.23 rad (2.7 / 0.24), place 5.2 / 1.54 (5.1 / 1.38); test grasp 4.0 / 1.08 (1.8 / 0.29), place 4.7 / 1.12 (1.0 / 0.27).
+    On test a sample within 0.3 rad exists but the medoid picks another rotation mode (possibly the F2G yaw of the
+    symmetric box / mug; not checked). Same n = 2 caveat; neither method is better on both val and test.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.

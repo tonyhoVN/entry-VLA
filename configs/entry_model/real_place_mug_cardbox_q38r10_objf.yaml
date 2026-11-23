@@ -1,0 +1,50 @@
+# Entry-pose diffusion, Method 2 (F2G object frame: entry position + rotation relative to the F2G-Pose estimate of the
+# object pose from the head (EGO) RGB-D view; inputs: instruction text + PointNet++ on the object-frame cloud; no crops,
+# no centroid), on the REAL dual-Franka teleop demos "Put mug inside cardbox" (10 rosbags, 2026-11-19).
+# Same settings as robotwin_place_mug_cardbox_d1104_objf.yaml (sim Method 2) except data, paths and steps.
+# Pipeline: the Method 1 cache (real_place_mug_cardbox_q38r10.yaml: EGO + wrist RGB-D, head-anchored, Qwen3-VL-4B +
+# SAM 2.1 boxes/masks) -> F2G camera-frame pose + feature (geo) -> object-frame copy (objframe) -> train.
+# F2G-Pose sees only the head view (real EGO RealSense, aligned depth, uint16 mm -> m); it was not trained on this
+# camera, so check the f2g_* diagnostics before reading the pose errors.
+# Split as Method 1 (val episode 8 = 06_30_09, test 9 = 06_32_33). GPU 1 (user).
+# Launcher: STAGES="geo objframe etrain2" bash scripts/smolvla/run_real_entry_train.sh
+
+geo:             # scripts/entry_model/embed_f2g_features.py (entrytrain env + timm, einops)
+  source: data/entry_train/real_place_mug_cardbox_q38r10
+  out: data/entry_train/real_place_mug_cardbox_q38r10_f2g
+  camera: head
+  repo: ext/F2G-Pose
+  checkpoint: ext/F2G-Pose/weights/f2g-pose.pt
+  radio_repository: ext/RADIO
+  radio_checkpoint: ext/F2G-Pose/weights/radio-v2.5-l_half.pth.tar
+  device: cuda:1
+
+objframe:        # scripts/entry_model/build_object_frame_cache.py (needs the F2G cache: embed_f2g_features.py)
+  source: data/entry_train/real_place_mug_cardbox_q38r10_f2g
+  out: data/entry_train/real_place_mug_cardbox_q38r10_objf
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/real_place_mug_cardbox_q38r10_objf
+  out: runs/entry_diffusion/real_place_mug_cardbox_q38r10_objf_s10000
+  point_encoder: pointnet
+  no_vision: true
+  no_centroid: true
+  device: cuda:1
+  precision: bf16
+  steps: 10000                                  # same budget as the real Method 1 run (fixed, no early stop)
+  batch_size: 32
+  eval_every: 250
+  patience: 0
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (runs F2G-Pose for T_WO; cache index pose_frame)
+  ckpt: runs/entry_diffusion/real_place_mug_cardbox_q38r10_objf_s10000/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0
