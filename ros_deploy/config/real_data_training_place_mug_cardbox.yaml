@@ -128,7 +128,7 @@ entry:
     config: configs/entry_model/real_place_mug_cardbox_q38r10.yaml
     ckpt: runs/entry_diffusion/real_place_mug_cardbox_q38r10_s10000/best.pt
     device: cuda:0                   # inside the child, after CUDA_VISIBLE_DEVICES
-    cuda_visible_devices: "1"        # server default GPU
+    cuda_visible_devices: "0"        # user (2026-11-23): GPU 0 for now (server default: "1")
     refine_pose: auto                # auto (as the cache was built: raw F2G for the real models) | always | never.
                                      # always (user, 2026-11-10): F2G's box pose is re-fitted to the box cloud (long
                                      # side along the cloud's long side, centre and size from the cloud); F2G turned
