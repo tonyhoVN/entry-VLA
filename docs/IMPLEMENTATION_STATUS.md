@@ -1659,12 +1659,19 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     (`smolvla_io.GRIPPER_ACTIONS`). Soft gripper opens to 2 x 0.0387 m: `gripper_max_opening_m 0.0774` (not 0.08).
   - SmolVLA: `configs/train/smolvla_place_mug_cardbox_real_q38r10_s20000.yaml` (continuous state + continuous action,
     wrist + ego, entry frame, 20k steps), launcher `scripts/smolvla/run_real_entry_train.sh`, log
-    `logs/real_q38r10_smolvla/`. Export 16 / 2 / 2 segments (1488 / 170 / 167 frames). Training started, not finished.
-  - Entry Method 1 (`configs/entry_model/real_place_mug_cardbox_q38r10.yaml`): STOPPED (user). At frame 0 the EGO camera
-    has no depth in these bags, the right wrist never sees the table and the left wrist misses the objects in demos
-    0, 1, 6, 9, so the merged clouds were wrong (|p_C| up to 2.5 m). Aborted run kept as `..._badcloud_aborted`.
-    The user will recollect with EGO depth: `topics.ego_depth` added to `configs/real_dual_arm.yaml`; frames/layout
-    pick it up as head depth when present (untested on a bag with EGO depth).
+    `logs/real_q38r10_smolvla/`. Export 16 / 2 / 2 segments (1488 / 170 / 167 frames). Done (20k steps, 111 min).
+    Offline (checkpoint_020000, 2 segments each, not a robot rollout): val pos 2.0 cm / rot 3.8 deg / gripper 0.91
+    (hold-pose baseline 1.3 cm / 1.2 deg / 0.72); test 1.4 cm / 1.7 deg / 0.93 (baseline 1.3 cm / 0.9 deg / 0.77).
+  - Entry Method 1, first try (2026-11-20): wrist-only clouds, wrong (|p_C| up to 2.5 m); kept as `..._badcloud_aborted`
+    (cache `data/entry_train/real_place_mug_cardbox_q38r10_wristonly_badcloud`). Cause: EGO depth was not extracted.
+  - Entry Method 1, rerun (2026-11-23): the 2026-11-19 bags DO have `/ego/aligned_depth_to_color/image_raw` (uint16 mm,
+    628 msgs). frames.npz + layout rebuilt locally with `depth0/ego`; check: at contact the left TCP is 1.3-3.6 cm (grasp)
+    / 1.9-5.4 cm (place) from the nearest EGO point in all 10 demos. Config: `cloud_cams [head, left_wrist, right_wrist]`,
+    `anchor_cam head`. Cache: 20 samples, |p_C| 0.10-0.16 m; right wrist rejected in all, left wrist rejected in demos
+    0, 1, 9 and demo 6 S1. 10k steps in 202 s, best step 2250 -> `runs/entry_diffusion/real_place_mug_cardbox_q38r10_s10000`,
+    log `logs/real_q38r10_entry_egodepth/`. Pose error (1 query per skill, K = 16): val medoid 2.5 cm / 0.10 rad
+    (nearest demo 6.2 cm / 0.51 rad); test medoid 6.3 cm / 1.13 rad (nearest demo 5.1 cm / 0.55 rad); test rotation
+    fails for both skills (grasp 1.16, place 1.09 rad). n = 2 per split: pose agreement only, no success claim.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
