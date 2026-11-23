@@ -56,6 +56,12 @@ def validate(cfg: Dict) -> None:
     for k in [cfg["vla"]["head_camera"], *cfg["vla"]["wrist_cameras"].values()]:
         if k not in cfg["cameras"]:
             raise ValueError(f"VLA camera {k} not in cameras")
+    v = cfg["vla"]
+    mode = v.get("gripper_command", "binary")
+    if mode not in ("binary", "continuous", "hysteresis"):
+        raise ValueError("vla.gripper_command must be binary, continuous or hysteresis")
+    if mode == "hysteresis" and not float(v["gripper_open_below"]) <= float(v["gripper_close_above"]):
+        raise ValueError("vla.gripper_open_below must be <= vla.gripper_close_above")
     e = cfg["execution"]
     if not (1 <= int(e["vla_calls"]) <= 200 and 1 <= int(e["n_action_steps"]) <= 50 and 0.01 <= float(e["step_dt_s"]) <= 1.0):
         raise ValueError("execution: vla_calls in [1, 200], n_action_steps in [1, 50], step_dt_s in [0.01, 1]")
@@ -542,6 +548,15 @@ class DeploySession:
             w_max = float(self.cfg["vla"]["max_opening_m"])
             close_at = float(self.cfg["vla"].get("gripper_close_at", 1.0))
             grip = [None if p < 0 else float(w_max * (1.0 - min(float(p) / close_at, 1.0)))
+                    for p in ch["gripper_pred"][first:first + n]]
+        elif self.cfg["vla"].get("gripper_command", "binary") == "hysteresis":
+            # two thresholds on the predicted gripper slot p (the policy's convention: 1 = closed, 0 = open):
+            #   p >= gripper_close_above -> "close" (fully closed: MoveIt 'close' / Move to gripper.close_width_m)
+            #   p <= gripper_open_below  -> "open"  (fully open:   MoveIt 'open'  / Move to gripper.open_width_m)
+            #   in between               -> None    (keep the previous command: no flicker near one threshold)
+            hi = float(self.cfg["vla"]["gripper_close_above"])
+            lo = float(self.cfg["vla"]["gripper_open_below"])
+            grip = ["close" if p >= hi else "open" if p <= lo else None
                     for p in ch["gripper_pred"][first:first + n]]
         else:
             grip = ["open" if g > 0.5 else "close" for g in ch["gripper_open"][first:first + n]]
