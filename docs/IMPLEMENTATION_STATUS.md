@@ -1748,3 +1748,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `test_real_trained_config_maps_rail_hand_tcp_to_the_0195_urdf_tcp` fails on the user's uncommitted edit of the real
   config (`ros_hand_tcp_m` commented out), unrelated.
 - Pending (user): start the pi0.5 server (command in the config), tunnel 6031, notebook CONFIG = the new file.
+
+## RoboTwin scene matched to the real hardware: `fr3-duo-soft-realcam` (2026-11-24, user-requested)
+- Measured on the real robot (frame 0 of run 20261123_222110, /ego depth RANSAC plane + the user's calibration
+  `configs/robots/real_camera_calibration_20261023.yaml`, base = right_fr3_link0): table surface 0.057 m below
+  right_fr3_link0 (table normal within 1 deg of the URDF's 45 deg arm roll); /ego 0.81 m above the table, 39.7 deg down.
+  Stock fr3-duo-soft: link0 0.128 m above the table, head camera 0.86 m above it, 64 deg down.
+- `scripts/robotwin/make_realcam_embodiment.py` writes the separately named embodiment `fr3-duo-soft-realcam`
+  (stock one unchanged): robot root lowered 7.83 cm (rail_link z 0.755 -> 0.676667) so the table (still 0.74, as
+  RoboTwin's cuRobo collision table assumes) is 5.0 cm below right_fr3_link0; head camera = T_W_link0 @ T_base_ego;
+  camera type `D435_ego_real` (fx 606.2 at 640x480, fovy 43.2 deg, centred). Registers it and writes task config
+  `demo_robodojo_fr3duo_soft_realcam.yml`. Built on the server (registry backups `*.bak_20261124`).
+- Models trained on this variant need ros_deploy `frames.robotwin_rail_xyz: [0.0, -0.475, 0.676667]`.
+- Checked: one reset of place_mug_cardbox seed 0 rendered (head, overview, new `front` view in render_scene_hd.py):
+  server `runs/robotwin_diag/realcam/place_mug_cardbox_s0/`. Head view matches the real /ego perspective; scene
+  appearance (white table, no background) still differs. No demos collected, no planning or rollout run.

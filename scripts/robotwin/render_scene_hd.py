@@ -6,6 +6,7 @@ placed in turn at each view:
   head      the pose of RoboTwin's head camera (the policy's view), same vertical field of view
   overview  across the table from the robot (world +y side), looking back at the table centre
   closeup   front-right of the entry object (the mug), looking at it
+  front     far across the table, near table height, wide: the arms' bases against the table surface
 Run in the robotwin env from the entry-VLA root (server, tmux train_VLA_tony):
   CUDA_VISIBLE_DEVICES=0 ~/miniconda3/envs/robotwin/bin/python scripts/robotwin/render_scene_hd.py \
       --task place_mug_cardbox_tilt45 --seed 105
@@ -21,7 +22,7 @@ import sys
 
 import numpy as np
 
-VIEWS = ("head", "overview", "closeup")
+VIEWS = ("head", "overview", "closeup", "front")
 
 
 def look_at(eye, target, up=(0.0, 0.0, 1.0)):
@@ -57,6 +58,8 @@ def run(env, args, a):
         "head": (T_head, fovy_head),
         "overview": (look_at(table_c + [0.0, 0.60, 0.45], table_c), np.deg2rad(55)),
         "closeup": (look_at(mug + [side * 0.18, -0.30, 0.16], mug + [0.0, 0.0, 0.01]), np.deg2rad(35)),
+        # 1.6 m in front of the table centre (world +y), 0.25 m above the table, looking at the robot's base
+        "front": (look_at(table_c + [0.0, 1.6, 0.25], [table_c[0], -0.45, table_c[2] + 0.15]), np.deg2rad(50)),
     }
     cam = env.scene.add_camera(name="hd_render", width=a.width, height=a.height, fovy=fovy_head, near=0.01, far=100)
     meta = {"task": a.task, "seed": a.seed, "width": a.width, "height": a.height, "views": {}}
