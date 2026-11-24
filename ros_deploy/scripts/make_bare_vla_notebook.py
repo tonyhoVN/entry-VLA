@@ -62,7 +62,7 @@ START = "current"              # current | ready (MoveIt to the SRDF ready pose 
 OPEN_GRIPPER_FIRST = True      # open the hand before the first query
 
 # ---- deployment config: robot, cameras, controllers, policy server, safety (its `skills:` are not used) ----
-CONFIG = "ros_deploy/config/isaac_place_mug_cardbox.yaml"
+CONFIG = "ros_deploy/config/bare_vla_place_mug_cardbox.yaml"
 """)
 
 md("""
