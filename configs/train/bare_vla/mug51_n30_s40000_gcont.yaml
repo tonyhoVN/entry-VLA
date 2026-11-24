@@ -1,0 +1,43 @@
+# Bare SmolVLA, continuous gripper action (2026-11-23, user-requested): 30 demos, 40000 steps. Identical to
+# mug51_n30_s40000.yaml (same 30 train demos, val 14,16,18 / test 11,13,17, world frame, arm prompt, binary gripper
+# state) except the gripper slot of the actions: the demo's recorded gripper command as closedness 1 - command in
+# [0, 1] (export --gripper-cmd continuous; ~8% of the sim commands are intermediate values of the open/close ramps),
+# instead of the binary finger-motion direction. Exports data/smolvla/local/bare_vla_mug51c_*.
+# Weights + logs: runs/smolvla/bare_vla/mug51_n30_s40000_gcont/. Pipeline: scripts/smolvla/run_bare_gcont.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/bare_vla_mug51c_train_n30
+  val_root: data/smolvla/local/bare_vla_mug51c_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: binary
+  closed_margin_m: 0.0005
+  gripper_action: continuous      # the demo command as closedness in [0, 1] (> 0.5 = close at deploy)
+  gripper_motion_eps_m: 0.0001
+  gripper_max_opening_m: 0.08
+  steps: 40000
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # action expert + projections trained, VLM frozen (lerobot defaults)
+  train_expert_only: 1
+  device: cuda:0
+  seed: 0
+  num_workers: 4
+  log_every: 10
+  save_every: 10000
+  run_dir: runs/smolvla/bare_vla/mug51_n30_s40000_gcont
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
+  splits:
+    - val=data/smolvla/local/bare_vla_mug51c_val
+    - test=data/smolvla/local/bare_vla_mug51c_test
+  device: cuda:0
+  batch_size: 16
+  stride: 1
+  seed: 0
