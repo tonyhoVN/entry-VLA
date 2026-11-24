@@ -1701,6 +1701,12 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     (20k fixed-10 cm model: 0.7 / 1.2 cm, 0.95 / 0.98); pick_up 1.9 / 1.3 cm (20k: 2.9 / 1.6). Lower place gripper
     accuracy is expected if the 20k model used the travelled distance as the release cue; only a robot run shows
     whether it now releases.
+  - Entry model Method 1 on the entry-radius variants (user, 2026-11-23): config
+    `configs/entry_model/real_place_mug_cardbox_q38craug.yaml` (tags qwen38_cr_aug0..4, one sample per variant:
+    80 train / 10 val / 10 test; same frame-0 inputs, different entry targets), cache
+    `data/entry_train/real_place_mug_cardbox_q38craug`, run `runs/entry_diffusion/real_place_mug_cardbox_q38craug_s10000`,
+    GPU 0, log `logs/real_q38craug_entry/`. `list_skill_entries` / the cache builder take a comma list of tags.
+    Started 21:48, not finished at handoff.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.

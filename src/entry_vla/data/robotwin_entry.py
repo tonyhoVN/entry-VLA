@@ -137,13 +137,19 @@ def list_skill_entries(libraries: str, states: str, frame0: str, task: str, tag:
                        frame_rule: str = "library_entry",
                        labels: Sequence[str] = ("grounded", "accepted", "needs_review"),
                        kinds: Optional[Sequence[str]] = None) -> tuple:
-    """(rows, skipped): one row per single-arm library skill with an entry frame, in episode order."""
+    """(rows, skipped): one row per single-arm library skill with an entry frame, in episode order.
+
+    ``tag`` may be a comma list of library tags (e.g. the entry-radius variants qwen38_cr_aug0,...): every tag's
+    library of an episode gives its own rows (same frame-0 inputs, a different entry label); each row records its
+    ``library_tag``."""
     from ..deploy.dataset_entry import library_entries
     if frame_rule not in FRAME_RULES:
         raise ValueError(f"frame_rule {frame_rule!r} not in {FRAME_RULES}")
     rows, skipped = [], []
-    for path in sorted(glob.glob(os.path.join(libraries, task, "episode_*", tag, "skill_library.json"))):
-        ep = path.split(os.sep)[-3]
+    paths = [p for t in tag.split(",") for p in sorted(glob.glob(os.path.join(libraries, task, "episode_*", t.strip(),
+                                                                              "skill_library.json")))]
+    for path in paths:
+        ep, lib_tag = path.split(os.sep)[-3], path.split(os.sep)[-2]
         st = os.path.join(states, task, ep, "states.npz")
         if not os.path.exists(st):
             skipped.append({"episode": ep, "reason": f"no states.npz ({st})"})
@@ -179,9 +185,10 @@ def list_skill_entries(libraries: str, states: str, frame0: str, task: str, tag:
                              "vla_instruction": e["vla_instruction"] or f"{e['skill']} the {s.get('object')}",
                              "entry_frame": int(e["frame"]), "frame_rule": e["frame_rule"],
                              "T_WE": e["T_WE"], "grip_open": float(g >= 0.5) if np.isfinite(g) else np.nan,
-                             "library": path, "states": st,
+                             "library": path, "library_tag": lib_tag, "states": st,
                              "frame0": os.path.join(frame0, task, ep, "frame0_rgbd.npz")})
-    rows.sort(key=lambda r: (r["episode_index"], r["entry_frame"]))
+    # episode order; within an episode, library tag (variant) then entry frame
+    rows.sort(key=lambda r: (r["episode_index"], r["library_tag"], r["entry_frame"]))
     return rows, skipped
 
 

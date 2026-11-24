@@ -1,0 +1,64 @@
+# Entry-pose diffusion, Method 1 (centroid frame), retrained on the ENTRY-RADIUS VARIANTS of the real
+# "Put mug inside cardbox" demos (user, 2026-11-23), so the entry model proposes entries from the same 6-15 cm
+# distribution the augmented SmolVLA (configs/train/smolvla_place_mug_cardbox_real_q38craug_s10000.yaml) was trained on.
+# Labels: skill_library/qwen38_cr_aug0..4 (scripts/phase_split/real_entry_radius_aug.py: Stage 2 rerun with a radius
+# r ~ U[6, 15] cm per (demo, variant); manifest robotwin_layout/qwen38_cr_augmanifest.json; label "grounded", no Stage 3).
+# Every variant is its own sample: same frame-0 inputs, different entry target (5 per demo and skill). Splits by demo as
+# before (val ep8, test ep9, each with its 5 variants). Everything else as real_place_mug_cardbox_q38r10.yaml.
+# GPU (user, 2026-11-23): GPU 0 only.
+
+cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain env)
+  task: place_mug_cardbox_real
+  libraries: data/entry_process/real_dual_arm/robotwin_layout/libraries
+  tag: "qwen38_cr_aug0,qwen38_cr_aug1,qwen38_cr_aug2,qwen38_cr_aug3,qwen38_cr_aug4"
+  states: data/entry_process/real_dual_arm/robotwin_layout/states
+  frame0: data/entry_process/real_dual_arm/robotwin_layout/frame0
+  cache: data/entry_train/real_place_mug_cardbox_q38craug
+  frame_rule: library_entry                     # Stage 2 skills[i].entry (the contact-radius entry frame)
+  labels: [grounded, accepted, needs_review]   # variants are "grounded" (Stage 2 only)
+  # episode-level split, the same as the SmolVLA export: val = 06_30_09, test = 06_32_33 (last two bags); never tune on test
+  val_episodes: [8]
+  test_episodes: [9]
+  cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered (cross-view rejection only)
+  crop_cams: [head, skill_wrist]
+  anchor_cam: head                              # EGO cloud = the reference view
+  max_anchor_dist_m: 0.05
+  text_template: "{arm} arm: {instruction}"
+  grounding_template: "move the gripper to the {object}"
+  n_points: 2048
+  crop_size: 224
+  voxel_m: 0.005
+  detector: qwen_sam                            # local Qwen3-VL-4B boxes + SAM 2.1 (as the d1104 Method 1 config)
+  vlm: Qwen/Qwen3-VL-4B-Instruct
+  segmenter: sam2.1
+  device: cuda:0
+  seed: 0
+
+embed:           # scripts/entry_model/embed_vlm_features.py
+  cache: data/entry_train/real_place_mug_cardbox_q38craug
+  model_id: Qwen/Qwen3-VL-4B-Instruct
+  device: cuda:0
+  batch: 8
+
+train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
+  cache: data/entry_train/real_place_mug_cardbox_q38craug
+  out: runs/entry_diffusion/real_place_mug_cardbox_q38craug_s10000
+  device: cuda:0
+  precision: bf16
+  steps: 10000                                  # user request (2026-11-20): fixed 10k steps
+  batch_size: 32
+  eval_every: 250
+  patience: 0                                   # no early stop (fixed steps); best.pt still = best val
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:
+  ckpt: runs/entry_diffusion/real_place_mug_cardbox_q38craug_s10000/best.pt
+  samples: 32
+  top: 8
+  device: cuda:0
+  seed: 0

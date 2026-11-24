@@ -31,7 +31,7 @@ def build_parser():
     ap.add_argument("--config", default=None, help="YAML; its cache: section sets defaults")
     ap.add_argument("--task", default="place_mug_cardbox")
     ap.add_argument("--libraries", default="data/entry_process/fr3duo_soft/skill_library_s2gt")
-    ap.add_argument("--tag", default="qwen38_skill_v1")
+    ap.add_argument("--tag", default="qwen38_skill_v1", help="library tag, or a comma list (one sample per tag)")
     ap.add_argument("--states", default="data/entry_process/fr3duo_soft/robotwin_states")
     ap.add_argument("--frame0", default="data/entry_process/fr3duo_soft/robotwin_frame0_rgbd")
     ap.add_argument("--cache", default="data/entry_train/robotwin_place_mug_cardbox_s2gt")
@@ -138,7 +138,10 @@ def build(a, grounder=None, segmenter=None):
              "params": {"n_points": a.n_points, "crop_size": a.crop_size}, "episodes": [], "skipped": list(skipped)}
     t0, cached_views = time.time(), {}
     for i, r in enumerate(rows):
-        rel = os.path.join(a.task, f"{r['episode']}_{r['skill_id']}_{r['arm']}.npz")
+        # several library tags (entry-radius variants): one file per (episode, skill, tag); a single tag keeps the
+        # old file names so existing caches stay valid
+        sfx = f"_{r['library_tag']}" if "," in a.tag else ""
+        rel = os.path.join(a.task, f"{r['episode']}_{r['skill_id']}_{r['arm']}{sfx}.npz")
         path = os.path.join(a.cache, rel)
         if a.force or not os.path.exists(path):
             if not os.path.exists(r["frame0"]):
@@ -169,7 +172,7 @@ def build(a, grounder=None, segmenter=None):
                  "rejected": rejected, "anchor_missing": dz.get("anchor_missing")})
         index["episodes"].append({k: r[k] for k in ("task", "episode", "episode_index", "skill_id", "skill", "kind",
                                                     "arm", "object", "object_role", "entry_frame", "frame_rule",
-                                                    "label", "split", "group")}
+                                                    "label", "split", "group", "library_tag")}
                                  | {"file": rel, "crop_cams": z["crop_cams"].tolist(),
                                     "locate_s": dz.get("locate_s")})
         print(f"[{i + 1}/{len(rows)}] {r['split']:5s} {rel} crops {z['crop_cams'].tolist()} "
