@@ -4,6 +4,8 @@
 # finger-motion direction). Server, entry-VLA root, inside tmux:
 #
 #   bash scripts/smolvla/run_bare_gcont.sh          # STAGES="export train" (default); DRY=1: dry-run only
+#   NAME=mug51_n30_s40000_gscont STAGES=train bash scripts/smolvla/run_bare_gcont.sh   # continuous state too
+#     (same export; the config name picks the run: configs/train/bare_vla/$NAME.yaml -> runs/smolvla/bare_vla/$NAME)
 #
 #   export  data/smolvla/local/bare_vla_mug51c_{val,test,train_n30}: the round 12 export command + --gripper-cmd continuous
 #   train   dry-run -> train -> offline val/test eval; everything in runs/smolvla/bare_vla/mug51_n30_s40000_gcont/
@@ -12,7 +14,9 @@ set -uo pipefail
 STAGES=${STAGES:-export train}; DRY=${DRY:-0}
 NS=fr3duo_soft_n51; ROOT=data/entry_process/$NS; TASK=place_mug_cardbox
 OPENPI=~/ws_tony/openpi/.venv/bin/python; PY=~/miniconda3/envs/smolvla/bin/python
-CFG=configs/train/bare_vla/mug51_n30_s40000_gcont.yaml; R=runs/smolvla/bare_vla/mug51_n30_s40000_gcont; LOG=$R/logs
+NAME=${NAME:-mug51_n30_s40000_gcont}   # config basename = run folder name
+CFG=configs/train/bare_vla/$NAME.yaml; R=runs/smolvla/bare_vla/$NAME; LOG=$R/logs
+[ -f "$CFG" ] || { echo "no config $CFG"; exit 1; }
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 mkdir -p "$LOG"; rm -f "$LOG/done" "$LOG/failed"
 fail() { echo "FAILED: $* $(date)" | tee -a "$LOG/failed"; exit 1; }
