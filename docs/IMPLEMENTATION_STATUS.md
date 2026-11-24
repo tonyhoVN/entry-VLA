@@ -1706,7 +1706,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     80 train / 10 val / 10 test; same frame-0 inputs, different entry targets), cache
     `data/entry_train/real_place_mug_cardbox_q38craug`, run `runs/entry_diffusion/real_place_mug_cardbox_q38craug_s10000`,
     GPU 0, log `logs/real_q38craug_entry/`. `list_skill_entries` / the cache builder take a comma list of tags.
-    Started 21:48, not finished at handoff.
+    Done 21:56 (224 s, best step 2250). Medoid vs each variant's entry, val / test: grasp 1.1 cm 0.10 rad / 7.5 cm
+    1.24 rad; place 3.2 cm 0.15 rad / 5.6 cm 1.11 rad; sample spread 2.4-3.1 cm (10 cm model 0.5-2.1 cm). Test
+    rotation still ~1.1 rad and worse than the train-mean baseline (one test demo). Not comparable 1:1 with the
+    10 cm model (different targets).
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
