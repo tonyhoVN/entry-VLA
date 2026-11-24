@@ -111,6 +111,8 @@ def main():
     ap.add_argument("--table-below-link0", type=float, default=0.05, help="m, table surface below right_fr3_link0")
     ap.add_argument("--box-y-shift", type=float, default=0.05,
                     help="m, cardbox tasks: shift of the box sampling range toward world +y (away from the robots)")
+    ap.add_argument("--no-obj-in-head-view", action="store_true",
+                    help="cardbox tasks: do not force the object fully inside the head image (default: forced)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if not 0.0 <= a.table_below_link0 <= 0.3:
@@ -138,7 +140,7 @@ def main():
     print(f"deploy config for models trained on this variant: frames.robotwin_rail_xyz {info['rail_xyz_new']}")
     if a.dry_run:
         print(f"dry run: would write {dst}, register {a.name} / {a.camera_type}, write demo_robodojo_{a.tag}.yml "
-              f"(box_y_shift {a.box_y_shift})")
+              f"(box_y_shift {a.box_y_shift}, obj_in_head_view {not a.no_obj_in_head_view})")
         return
 
     # 1) embodiment copy with the new root pose and head camera
@@ -173,7 +175,9 @@ def main():
     tc["embodiment"] = [a.name]
     tc["camera"]["head_camera_type"] = a.camera_type
     # box farther from the robots, as on the real table (read by place_cup_cardbox.setup_demo; other tasks ignore it)
-    tc["box_y_shift"] = float(a.box_y_shift)
+    tc["box_y_shift"] = float(a.box_y_shift)          # also shifts the object (mug) range by the same amount
+    # object position redrawn until the whole object projects inside the head image (place_cup_cardbox.load_actors)
+    tc["obj_in_head_view"] = not a.no_obj_in_head_view
     out = os.path.join(cfg_dir, f"demo_robodojo_{a.tag}.yml")
     with open(out, "w") as f:
         yaml.safe_dump(tc, f, sort_keys=False, default_flow_style=None)

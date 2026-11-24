@@ -29,6 +29,7 @@ class place_mug_cardbox_tilt45(place_mug_cardbox):
     PLATE_T = 0.006              # m, plate half-thickness
     SETTLE_STEPS = 500           # physics steps (4 ms each) after placement
     LEAN_YAW_DEG = 0.0           # lean direction turned from "away from the box" (see the module docstring)
+    OBJ_VIEW_HALF = 0.13         # m, head-view check: the 45 deg lean moves the rim ~0.085 m out (0.18 left no room)
 
     def play_once(self):
         raise NotImplementedError("place_mug_cardbox_tilt45 is a deployment test scene; it has no scripted expert")

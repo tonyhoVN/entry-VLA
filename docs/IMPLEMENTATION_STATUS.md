@@ -1763,6 +1763,12 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Box moved 5 cm away from the robots in this variant only: task-config key `box_y_shift: 0.05` (generator
   `--box-y-shift`), read by `place_cup_cardbox.setup_demo` (default 0, stock configs unchanged). Rendered seed 0:
   server `runs/robotwin_diag/realcam_box5/`. Expert planning with the shifted box not yet run.
+- Mug follows: `box_y_shift` also shifts the object range OBJ_YLIM; task-config key `obj_in_head_view: true`
+  (realcam config) redraws the object position until a conservative object box (half 0.09 m, 0.13 m tall; tilt45
+  half 0.13) projects 8 px inside the head image (`head_view_ok`, SAPIEN K/extrinsic). Offline Monte Carlo (2000
+  box layouts): always found, <= 24 draws; mug y effectively [0.02, 0.10] (closer is cropped by the image bottom).
+  Stock draws unchanged when the keys are absent. Seed 0 rendered: `runs/robotwin_diag/realcam_view/`. The box is
+  not view-checked (its near edge can touch the image bottom).
 - Checked: one reset of place_mug_cardbox seed 0 rendered (head, overview, new `front` view in render_scene_hd.py):
   server `runs/robotwin_diag/realcam/place_mug_cardbox_s0/`. Head view matches the real /ego perspective; scene
   appearance (white table, no background) still differs. No demos collected, no planning or rollout run.

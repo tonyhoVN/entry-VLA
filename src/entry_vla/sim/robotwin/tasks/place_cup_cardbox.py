@@ -37,14 +37,24 @@ class place_cup_cardbox(Base_Task):
     OBJ_CLEARANCE = 0.1                     # m, box body edge -> object centre, when OBJ_XLIM is None
     OBJ_XMAX = 0.32                         # m, |x| limit of the object centre, when OBJ_XLIM is None
     OBJ_MIN_RANGE = 0.02                    # m, a side needs at least this x range for the object, when OBJ_XLIM is None
+    OBJ_YLIM = [-0.2, 0.05]                 # m, y range of the object centre (shifted by box_y_shift)
+    # Head-view check (task-config key obj_in_head_view): the object is treated as an upright box of half-size
+    # OBJ_VIEW_HALF (horizontal, incl. a handle in any yaw) and height OBJ_VIEW_HEIGHT standing at its centre; all 8
+    # corners must project VIEW_MARGIN_PX inside the head-camera image.
+    OBJ_VIEW_HALF = 0.09                    # m (mug: footprint up to ~0.18 incl. handle)
+    OBJ_VIEW_HEIGHT = 0.13                  # m (mug: 0.11-0.13 tall)
+    VIEW_MARGIN_PX = 8
+    VIEW_TRIES = 500                        # position draws before giving up on a seed
     BOTTOM_FP = 0
     LIFT = 0.12                             # m, world z, before moving over the box
 
     def setup_demo(self, **kwags):
-        # Optional task-config key box_y_shift (m, world +y = away from the robots): shifts the box sampling range
-        # BOX_YLIM. Default 0 keeps the stock scenes unchanged; the realcam task config sets it so the box sits
-        # mid-table as on the real hardware.
+        # Optional task-config keys (defaults keep the stock scenes and their random draws unchanged):
+        #   box_y_shift (m, world +y = away from the robots): shifts the box range BOX_YLIM and the object range
+        #     OBJ_YLIM by the same amount (the realcam config sets it so the layout sits mid-table as on the real table)
+        #   obj_in_head_view (bool): draw the object position until the whole object is inside the head-camera image
         self.box_y_shift = float(kwags.pop("box_y_shift", 0.0) or 0.0)
+        self.obj_in_head_view = bool(kwags.pop("obj_in_head_view", False))
         super()._init_task_env_(**kwags)
 
     def start_at_ready(self):
@@ -83,7 +93,7 @@ class place_cup_cardbox(Base_Task):
         obj = rand_create_actor(
             self,
             xlim=xlim,
-            ylim=[-0.2, 0.05],
+            ylim=self.obj_ylim,                 # set by load_actors (OBJ_YLIM + box_y_shift, or the drawn y)
             modelname="021_cup",
             rotate_rand=False,
             qpos=[0.5, 0.5, 0.5, 0.5],
@@ -99,23 +109,58 @@ class place_cup_cardbox(Base_Task):
         self.start_at_ready()
         # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
         self.box_scale = (float(np.random.uniform(*self.BOX_SCALE_RANGE)) if self.BOX_SCALE_RANGE else self.BOX_SCALE)
-        # Box y range shifted by the task config's box_y_shift (0 unless set; see setup_demo)
-        ylim = [y + getattr(self, "box_y_shift", 0.0) for y in self.BOX_YLIM]
+        # Box and object y ranges, both shifted by the task config's box_y_shift (0 unless set; see setup_demo)
+        shift = getattr(self, "box_y_shift", 0.0)
+        ylim = [y + shift for y in self.BOX_YLIM]
+        obj_ylim = [y + shift for y in self.OBJ_YLIM]
         self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=ylim)
         if self.OBJ_XLIM is None:
             # Object on a random side of the box that leaves room for it (a box near one end has room on one side only)
             lo, hi = self.box_body_world()
             sides = [[hi[0] + self.OBJ_CLEARANCE, self.OBJ_XMAX], [-self.OBJ_XMAX, lo[0] - self.OBJ_CLEARANCE]]
             sides = [x for x in sides if x[1] - x[0] >= self.OBJ_MIN_RANGE]
-            xlim = sides[np.random.randint(0, len(sides))]
         else:
-            xlim = self.OBJ_XLIM[np.random.randint(0, 2)]
+            sides = self.OBJ_XLIM
+        if getattr(self, "obj_in_head_view", False):
+            # Draw (side, x, y) here and pass the point to load_object, so the object is always fully visible
+            x, y = self.draw_obj_in_head_view(sides, obj_ylim)
+            xlim, self.obj_ylim = [x, x], [y, y]
+        else:
+            # Stock draw (same random calls as before this option existed): side here, x and y in load_object
+            xlim = sides[np.random.randint(0, len(sides))]
+            self.obj_ylim = obj_ylim
         self.cup, self.obj_name = self.load_object(xlim)
 
         self.add_prohibit_area(self.cup, padding=0.05)
         lo, hi = self.box_body_world()
         self.prohibited_area.append([lo[0] - 0.05, lo[1] - 0.05, hi[0] + 0.05, hi[1] + 0.05])
         self.delay(2)
+
+    def head_view_ok(self, x, y):
+        """True if the object box at centre (x, y) on the table projects fully inside the head image (with margin)."""
+        cam = self.cameras.static_camera_list[self.cameras.head_camera_id]
+        K = np.asarray(cam.get_intrinsic_matrix(), np.float64)       # OpenCV intrinsics (3x3)
+        E = np.asarray(cam.get_extrinsic_matrix(), np.float64)       # world -> OpenCV camera (3x4)
+        w, h, m, r = cam.width, cam.height, self.VIEW_MARGIN_PX, self.OBJ_VIEW_HALF
+        # 8 corners of the conservative object box: table surface (0.741) up to OBJ_VIEW_HEIGHT
+        P = np.array([[x + dx, y + dy, z, 1.0] for dx in (-r, r) for dy in (-r, r)
+                      for z in (0.741, 0.741 + self.OBJ_VIEW_HEIGHT)])
+        c = P @ E.T                                                   # camera coordinates, z forward
+        if np.any(c[:, 2] <= 0.05):                                   # behind / at the camera: not visible
+            return False
+        uv = (c @ K.T)[:, :2] / c[:, 2:3]                             # pinhole projection to pixels
+        return bool(np.all(uv[:, 0] >= m) and np.all(uv[:, 0] <= w - m)
+                    and np.all(uv[:, 1] >= m) and np.all(uv[:, 1] <= h - m))
+
+    def draw_obj_in_head_view(self, sides, ylim):
+        """Rejection sampling: uniform side, x in that side's range, y in ylim, until head_view_ok."""
+        for _ in range(self.VIEW_TRIES):
+            xlim = sides[np.random.randint(0, len(sides))]
+            x, y = np.random.uniform(*xlim), np.random.uniform(*ylim)
+            if self.head_view_ok(x, y):
+                return float(x), float(y)
+        raise RuntimeError(f"no object position inside the head view after {self.VIEW_TRIES} draws "
+                           f"(sides {sides}, y {ylim})")
 
     def box_body_world(self):
         """World AABB corners (min, max) of the box body (root is fixed and z-up, so translation only)."""

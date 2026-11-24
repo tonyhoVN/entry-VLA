@@ -25,7 +25,7 @@ class place_mug_cardbox(place_cup_cardbox):
         obj = rand_create_actor(
             self,
             xlim=xlim,
-            ylim=[-0.2, 0.05],
+            ylim=self.obj_ylim,                 # OBJ_YLIM [-0.2, 0.05] + box_y_shift, or the drawn y (load_actors)
             modelname="039_mug",
             rotate_rand=True,
             rotate_lim=[0, 1.57, 0],
