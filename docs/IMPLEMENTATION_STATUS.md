@@ -1710,6 +1710,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     1.24 rad; place 3.2 cm 0.15 rad / 5.6 cm 1.11 rad; sample spread 2.4-3.1 cm (10 cm model 0.5-2.1 cm). Test
     rotation still ~1.1 rad and worse than the train-mean baseline (one test demo). Not comparable 1:1 with the
     10 cm model (different targets).
+  - Entry model Method 2 on the same variants: `configs/entry_model/real_place_mug_cardbox_q38craug_objf.yaml`
+    (F2G 100/100, 0 failures), run `runs/entry_diffusion/real_place_mug_cardbox_q38craug_objf_s10000` (best step
+    1750, GPU 0, log `logs/real_q38craug_entry_m2/`). Medoid val / test: grasp 3.1 cm 0.51 rad / 7.8 cm 1.23 rad;
+    place 2.8 cm 0.32 rad / 5.5 cm 0.36 rad; sample spread 3-6 cm. Test place rotation 0.36 rad is the only test
+    rotation below the train-mean baseline among the real entry models; test grasp is still off by ~1.2 rad.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
