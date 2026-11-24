@@ -1608,6 +1608,22 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   The pi0.5 server does not reseed its noise per trial (SmolVLA does). Trials:
   `runs/deploy/mug_cardbox/round12_bare_scaling/pi05_mug51_n15_s20000_lora/`.
 
+## Bare SmolVLA with a continuous gripper action, 30 demos, 40k steps (2026-11-24, user-requested): offline only
+- **What:** the round 12 n30 40k run with one change: the action gripper slot is the demo's command as closedness
+  (1 − command, in [0, 1]; the sim command ramps, 16% of the acting arm's values are intermediate) instead of the binary
+  finger-motion direction. State stays binary. Export `bare_vla_mug51c_{train_n30,val,test}` (`--gripper-cmd continuous`),
+  config `configs/train/bare_vla/mug51_n30_s40000_gcont.yaml`, `bash scripts/smolvla/run_bare_gcont.sh`, GPU 0,
+  232 min. Server: `runs/smolvla/bare_vla/mug51_n30_s40000_gcont/` (checkpoints 10k-40k, `offline_eval.json`).
+- **Offline H=16 chunk error, step 40000** (same 446 / 463 samples, padded steps masked):
+
+  | | val pos / rot | test pos / rot |
+  |---|---|---|
+  | SmolVLA n30 40k, direction gripper | 4.00 cm / 4.3° | 3.57 cm / 10.2° |
+  | SmolVLA n30 40k, continuous gripper | 4.03 cm / 3.8° | 3.56 cm / 9.6° |
+
+  Pose error is unchanged within noise. Gripper accuracy (0.95 vs 0.90 val) is not comparable: different targets.
+  Not deployed; whether the sim deploy client handles `gripper_action: continuous` is not yet checked.
+
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
 - **Code:** `src/entry_vla/data/rosbag_real.py` (bag reader, resampling, tactile debounce, duo-URDF FK),
