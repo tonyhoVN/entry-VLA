@@ -1624,6 +1624,19 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Pose error is unchanged within noise. Gripper accuracy (0.95 vs 0.90 val) is not comparable: different targets.
   Not deployed; whether the sim deploy client handles `gripper_action: continuous` is not yet checked.
 
+## Real demos, 14 new bags + bare SmolVLA on all 24 (2026-11-24, user-requested)
+- **Processing:** 14 bags `rosbag2_2026_11_23-*` (same 60 topics, EGO depth present; `23_11_2026.zip` = the same
+  bags). Local: `real_rosbag_batch.sh` (convert + manual plan + Stage 2), `rosbag_real_frames.py`, then Qwen3.8 Stages
+  0-3 via the new `scripts/phase_split/real_vlm_batch.sh` (vLLM on server GPU 0, ssh tunnel), layout rebuilt with
+  24 demos (episode_0-9 unchanged, 10-23 = the new bags). All 14: plan pick_up mug -> insert mug, both skills on the
+  left arm; Stage 3 S1 verified 6/14, S2 verified 5/14 (rest rejected / inconclusive, label needs_review). Chain
+  log `logs/real_new14/`. The entry-radius variants (`qwen38_cr_aug*`) exist for the first 10 bags only.
+- **Bare SmolVLA:** `configs/train/bare_vla/real24_s10000_gscont.yaml`, `scripts/smolvla/run_bare_real.sh`: whole demos,
+  world frame (rail_link), continuous gripper state + action (max opening 0.0774 m), wrist + ego, 10k steps, GPU 0,
+  all 24 demos in train (no held-out split; eval = train-fit check only). Export needs `--max-frames 0` (real demos
+  are 300-610 frames). Export 24 segments / 10862 frames. Training started 17:31 (~0.33 s/step); not finished at
+  handoff. Server: `runs/smolvla/bare_vla/real24_s10000_gscont/`.
+
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
 - **Code:** `src/entry_vla/data/rosbag_real.py` (bag reader, resampling, tactile debounce, duo-URDF FK),

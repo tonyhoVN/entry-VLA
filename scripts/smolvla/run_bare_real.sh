@@ -25,10 +25,11 @@ echo "$(date) STAGES=$STAGES NAME=$NAME GPU=${GPU:-config}"
 for st in $STAGES; do
   case $st in
     export)
-      # the library only names the acting arm and the task instruction here (--full-episode ignores its phases)
+      # the library only names the acting arm and the task instruction here (--full-episode ignores its phases);
+      # --max-frames 0: no length cap (default 300 drops every real demo: 20-41 s = 300-610 frames at 15 Hz)
       HF_LEROBOT_HOME=data/smolvla $OPENPI scripts/pi05/export_pi05_skill_lerobot.py --libraries $LAYOUT/libraries \
         --tag $TAG --states $LAYOUT/states --tasks $TASK --val-eps 999 --cameras wrist,head --frame world \
-        --full-episode --finger-max-opening 0.0387 --gripper-cmd continuous --step-s 0.0667 --fps 15 \
+        --full-episode --max-frames 0 --finger-max-opening 0.0387 --gripper-cmd continuous --step-s 0.0667 --fps 15 \
         --split train --repo-id "local/${REPO}_train" > "$LOG/export_train.log" 2>&1 || fail export
       echo "$(date +%T) export: $(tail -1 "$LOG/export_train.log" | cut -c1-200)" ;;
     train)
