@@ -1696,7 +1696,11 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
     records `library_tag`). Export: train 80 segments / 7621 frames (aug only), val 10 / 912, test 10 / 844.
     SmolVLA `configs/train/smolvla_place_mug_cardbox_real_q38craug_s10000.yaml` (10k steps, GPU 0, user), launcher
     stage `export_aug`, log `logs/real_q38craug_smolvla/`: training started 18:20, ~0.36 s/step; eval on the 10 cm
-    val/test and on the augmented val/test follows in the same chain. Not finished at handoff.
+    val/test and on the augmented val/test follows in the same chain. Done 19:22 (60.7 min, 2.8 GB, final loss 0.0068).
+    Offline eval (not a rollout), ckpt 10000, place skill, 10 cm val / test: 0.9 / 0.9 cm, gripper acc 0.85 / 0.86
+    (20k fixed-10 cm model: 0.7 / 1.2 cm, 0.95 / 0.98); pick_up 1.9 / 1.3 cm (20k: 2.9 / 1.6). Lower place gripper
+    accuracy is expected if the 20k model used the travelled distance as the release cue; only a robot run shows
+    whether it now releases.
 
 ### Stage 1–2 explanatory timeline (2026-11-20)
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
