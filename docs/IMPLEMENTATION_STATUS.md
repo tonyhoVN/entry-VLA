@@ -1760,6 +1760,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   camera type `D435_ego_real` (fx 606.2 at 640x480, fovy 43.2 deg, centred). Registers it and writes task config
   `demo_robodojo_fr3duo_soft_realcam.yml`. Built on the server (registry backups `*.bak_20261124`).
 - Models trained on this variant need ros_deploy `frames.robotwin_rail_xyz: [0.0, -0.475, 0.676667]`.
+- Box moved 5 cm away from the robots in this variant only: task-config key `box_y_shift: 0.05` (generator
+  `--box-y-shift`), read by `place_cup_cardbox.setup_demo` (default 0, stock configs unchanged). Rendered seed 0:
+  server `runs/robotwin_diag/realcam_box5/`. Expert planning with the shifted box not yet run.
 - Checked: one reset of place_mug_cardbox seed 0 rendered (head, overview, new `front` view in render_scene_hd.py):
   server `runs/robotwin_diag/realcam/place_mug_cardbox_s0/`. Head view matches the real /ego perspective; scene
   appearance (white table, no background) still differs. No demos collected, no planning or rollout run.

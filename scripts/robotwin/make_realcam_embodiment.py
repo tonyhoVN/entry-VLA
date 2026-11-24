@@ -109,10 +109,14 @@ def main():
     ap.add_argument("--src-task-config", default="demo_robodojo_fr3duo_soft")
     ap.add_argument("--camera-type", default="D435_ego_real")
     ap.add_argument("--table-below-link0", type=float, default=0.05, help="m, table surface below right_fr3_link0")
+    ap.add_argument("--box-y-shift", type=float, default=0.05,
+                    help="m, cardbox tasks: shift of the box sampling range toward world +y (away from the robots)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if not 0.0 <= a.table_below_link0 <= 0.3:
         raise SystemExit("--table-below-link0 in [0, 0.3] m")
+    if not -0.1 <= a.box_y_shift <= 0.15:
+        raise SystemExit("--box-y-shift in [-0.1, 0.15] m")
     root = os.path.abspath(os.path.expanduser(a.robotwin_root))
     emb_dir = os.path.join(root, "assets", "embodiments")
     cfg_dir = os.path.join(root, "env_cfg", "task_config")
@@ -133,7 +137,8 @@ def main():
     print(f"camera type {a.camera_type}: {cam_type}")
     print(f"deploy config for models trained on this variant: frames.robotwin_rail_xyz {info['rail_xyz_new']}")
     if a.dry_run:
-        print(f"dry run: would write {dst}, register {a.name} / {a.camera_type}, write demo_robodojo_{a.tag}.yml")
+        print(f"dry run: would write {dst}, register {a.name} / {a.camera_type}, write demo_robodojo_{a.tag}.yml "
+              f"(box_y_shift {a.box_y_shift})")
         return
 
     # 1) embodiment copy with the new root pose and head camera
@@ -167,6 +172,8 @@ def main():
     tc = yaml.safe_load(open(os.path.join(cfg_dir, a.src_task_config + ".yml")))
     tc["embodiment"] = [a.name]
     tc["camera"]["head_camera_type"] = a.camera_type
+    # box farther from the robots, as on the real table (read by place_cup_cardbox.setup_demo; other tasks ignore it)
+    tc["box_y_shift"] = float(a.box_y_shift)
     out = os.path.join(cfg_dir, f"demo_robodojo_{a.tag}.yml")
     with open(out, "w") as f:
         yaml.safe_dump(tc, f, sort_keys=False, default_flow_style=None)

@@ -58,8 +58,11 @@ def run(env, args, a):
         "head": (T_head, fovy_head),
         "overview": (look_at(table_c + [0.0, 0.60, 0.45], table_c), np.deg2rad(55)),
         "closeup": (look_at(mug + [side * 0.18, -0.30, 0.16], mug + [0.0, 0.0, 0.01]), np.deg2rad(35)),
-        # 1.6 m in front of the table centre (world +y), 0.25 m above the table, looking at the robot's base
-        "front": (look_at(table_c + [0.0, 1.6, 0.25], [table_c[0], -0.45, table_c[2] + 0.15]), np.deg2rad(50)),
+        # fixed world y 1.5 (in front of the table, just inside RoboTwin's background wall at y ~1.6; a position
+        # relative to the objects ends up behind the wall when they move away from the robots), 0.25 m above the
+        # table, looking at the robot's base
+        "front": (look_at([table_c[0], 1.5, table_c[2] + 0.25], [table_c[0], -0.45, table_c[2] + 0.15]),
+                  np.deg2rad(50)),
     }
     cam = env.scene.add_camera(name="hd_render", width=a.width, height=a.height, fovy=fovy_head, near=0.01, far=100)
     meta = {"task": a.task, "seed": a.seed, "width": a.width, "height": a.height, "views": {}}

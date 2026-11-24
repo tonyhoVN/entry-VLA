@@ -41,6 +41,10 @@ class place_cup_cardbox(Base_Task):
     LIFT = 0.12                             # m, world z, before moving over the box
 
     def setup_demo(self, **kwags):
+        # Optional task-config key box_y_shift (m, world +y = away from the robots): shifts the box sampling range
+        # BOX_YLIM. Default 0 keeps the stock scenes unchanged; the realcam task config sets it so the box sits
+        # mid-table as on the real hardware.
+        self.box_y_shift = float(kwags.pop("box_y_shift", 0.0) or 0.0)
         super()._init_task_env_(**kwags)
 
     def start_at_ready(self):
@@ -95,7 +99,9 @@ class place_cup_cardbox(Base_Task):
         self.start_at_ready()
         # Body along x: half-width 0.089 (+ ~0.01 hanging flap); cup radius ~0.044 -> |x| >= 0.2 keeps >= 5 cm apart.
         self.box_scale = (float(np.random.uniform(*self.BOX_SCALE_RANGE)) if self.BOX_SCALE_RANGE else self.BOX_SCALE)
-        self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=self.BOX_YLIM)
+        # Box y range shifted by the task config's box_y_shift (0 unless set; see setup_demo)
+        ylim = [y + getattr(self, "box_y_shift", 0.0) for y in self.BOX_YLIM]
+        self.cardbox = self.load_cardbox(xlim=self.BOX_XLIM, ylim=ylim)
         if self.OBJ_XLIM is None:
             # Object on a random side of the box that leaves room for it (a box near one end has room on one side only)
             lo, hi = self.box_body_world()
