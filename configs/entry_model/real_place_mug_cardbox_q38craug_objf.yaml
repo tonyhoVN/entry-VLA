@@ -1,0 +1,45 @@
+# Entry-pose diffusion, Method 2 (F2G-Pose object frame, text + PointNet++, no crops, no centroid), retrained on the
+# ENTRY-RADIUS VARIANTS of the real "Put mug inside cardbox" demos (user, 2026-11-23). Source cache: the Method 1
+# variant cache (configs/entry_model/real_place_mug_cardbox_q38craug.yaml: tags qwen38_cr_aug0..4, 80 / 10 / 10
+# samples, entries 6-15 cm from contact). Everything else as real_place_mug_cardbox_q38r10_objf.yaml.
+# GPU (user, 2026-11-23): GPU 0 only.
+
+geo:             # scripts/entry_model/embed_f2g_features.py (entrytrain env + timm, einops)
+  source: data/entry_train/real_place_mug_cardbox_q38craug
+  out: data/entry_train/real_place_mug_cardbox_q38craug_f2g
+  camera: head
+  repo: ext/F2G-Pose
+  checkpoint: ext/F2G-Pose/weights/f2g-pose.pt
+  radio_repository: ext/RADIO
+  radio_checkpoint: ext/F2G-Pose/weights/radio-v2.5-l_half.pth.tar
+  device: cuda:0
+
+objframe:        # scripts/entry_model/build_object_frame_cache.py (needs the F2G cache: embed_f2g_features.py)
+  source: data/entry_train/real_place_mug_cardbox_q38craug_f2g
+  out: data/entry_train/real_place_mug_cardbox_q38craug_objf
+
+train:           # scripts/entry_model/train_entry_diffusion.py
+  cache: data/entry_train/real_place_mug_cardbox_q38craug_objf
+  out: runs/entry_diffusion/real_place_mug_cardbox_q38craug_objf_s10000
+  point_encoder: pointnet
+  no_vision: true
+  no_centroid: true
+  device: cuda:0
+  precision: bf16
+  steps: 10000                                  # same budget as the real Method 1 run (fixed, no early stop)
+  batch_size: 32
+  eval_every: 250
+  patience: 0
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:         # scripts/entry_model/predict_robotwin_entry.py (runs F2G-Pose for T_WO; cache index pose_frame)
+  ckpt: runs/entry_diffusion/real_place_mug_cardbox_q38craug_objf_s10000/best.pt
+  samples: 32
+  top: 8
+  device: cuda:0
+  seed: 0
