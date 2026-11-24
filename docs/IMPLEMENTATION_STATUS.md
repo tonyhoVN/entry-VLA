@@ -1634,8 +1634,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Bare SmolVLA:** `configs/train/bare_vla/real24_s10000_gscont.yaml`, `scripts/smolvla/run_bare_real.sh`: whole demos,
   world frame (rail_link), continuous gripper state + action (max opening 0.0774 m), wrist + ego, 10k steps, GPU 0,
   all 24 demos in train (no held-out split; eval = train-fit check only). Export needs `--max-frames 0` (real demos
-  are 300-610 frames). Export 24 segments / 10862 frames. Training started 17:31 (~0.33 s/step); not finished at
-  handoff. Server: `runs/smolvla/bare_vla/real24_s10000_gscont/`.
+  are 300-610 frames). Export 24 segments / 10862 frames. Done 18:26 (54.4 min). Server:
+  `runs/smolvla/bare_vla/real24_s10000_gscont/` (checkpoints 2500-10000). Train-set fit (NOT held-out), ckpt 10000,
+  stride 4: H=16 chunk pos 0.90 cm / rot 1.1 deg / gripper 0.995 (hold-pose baseline 3.27 cm / 3.8 deg / 0.91).
+  Not deployed; the ROS deploy notebook for bare VLA (`bare_vla_task_mug_cardbox.yaml`) is not yet pointed at it.
 
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
