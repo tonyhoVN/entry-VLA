@@ -519,8 +519,9 @@ def test_vla_client_task_follows_server_arm_prompt(monkeypatch, arm_prompt, expe
     from rosdeploy.session import load_config
     cfg = load_config(os.path.join(ROOT, "ros_deploy/config/isaac_place_mug_cardbox.yaml"))
     sent = {}
-    info = {"checkpoint": "/x/" + cfg["vla"]["checkpoint_name"], "frame": "entry", "gripper_state": "binary",
-            "closed_margin_m": 0.0005}
+    # the fake server serves whatever the config declares (the config file changes with each checkpoint)
+    info = {"checkpoint": "/x/" + cfg["vla"]["checkpoint_name"], "frame": cfg["vla"]["frame"],
+            "gripper_state": cfg["vla"]["gripper_state"], "closed_margin_m": 0.0005}
     if arm_prompt is not None:
         info["arm_prompt"] = arm_prompt
 
@@ -535,8 +536,68 @@ def test_vla_client_task_follows_server_arm_prompt(monkeypatch, arm_prompt, expe
     img = np.zeros((4, 4, 3), np.uint8)
     out = c.act("right", "pick up the mug", img, img, np.eye(4), np.eye(4), 0.08, FrameMap(np.eye(4)))
     assert sent["task"] == expected
-    assert sent["state"][9] == 0.0                            # binary state: fully open -> 0
+    assert sent["state"][9] == 0.0                            # fully open -> 0 (binary and continuous)
     assert out["T_rail_handtcp"].shape == (16, 4, 4)
+
+
+def _pi05_cfg(**over):
+    from rosdeploy.session import load_config
+    cfg = load_config(os.path.join(ROOT, "ros_deploy/config/bare_vla_pi05_place_mug_cardbox.yaml"))
+    cfg["vla"].update(over)
+    return cfg
+
+
+def _fake_pi05(monkeypatch, sent, actions):
+    """Fake pi0.5 server: answers act requests only (no "cmd"), records the request."""
+    import rosdeploy.vla as vla
+
+    def call(req, timeout):
+        assert "cmd" not in req                               # the pi0.5 server has no info / reset commands
+        sent.update(req)
+        return {"actions": actions, "latency_s": 0.01}
+    monkeypatch.setattr(vla, "connect", lambda *a, **k: call)
+    return vla
+
+
+def test_pi05_client_world_request_and_reply(monkeypatch):
+    """World-frame bare pi0.5: proprio = world TCP + continuous closedness, arm-prefixed prompt, no entry_pose; the
+    reply's world targets come back unchanged; the factory picks Pi05Client from vla.kind."""
+    sent = {}
+    T_now = np.eye(4); T_now[:3, 3] = [0.1, 0.2, 0.9]
+    A = np.tile([0.3, 0.1, 0.8, 1, 0, 0, 1, 0, 0, 0.9], (16, 1))
+    vla = _fake_pi05(monkeypatch, sent, A)
+    c = vla.make_vla_client(_pi05_cfg())
+    assert isinstance(c, vla.Pi05Client) and c.info["verified"] is False
+    img = np.zeros((4, 4, 3), np.uint8)
+    out = c.act("right", "put the mug in the box", img, img, T_now, np.eye(4), 0.04, FrameMap(np.eye(4)))
+    assert sent["instruction"] == "right arm: put the mug in the box"
+    assert set(sent["images"]) == {"wrist", "head"} and "entry_pose" not in sent
+    assert np.allclose(sent["proprio"][:3], [0.1, 0.2, 0.9]) and np.isclose(sent["proprio"][9], 0.5)  # half open
+    assert np.allclose(out["T_W_rttcp"][0][:3, 3], [0.3, 0.1, 0.8])
+    assert out["gripper_open"][0] == 0.0 and np.isclose(out["gripper_pred"][0], 0.9)   # 0.9 > 0.5 -> close
+    c.reset("right", 0)                                       # no-op, sends nothing
+    assert sent["instruction"] == "right arm: put the mug in the box"
+
+
+def test_pi05_client_entry_frame_sends_entry_pose(monkeypatch):
+    """Entry-frame pi0.5 (server --entry-relative): the handoff pose goes along; proprio and the reply stay world."""
+    sent = {}
+    T_entry = np.eye(4); T_entry[:3, 3] = [0.5, 0.0, 1.0]
+    vla = _fake_pi05(monkeypatch, sent, np.tile([0.5, 0, 1.0, 1, 0, 0, 1, 0, 0, 0.0], (16, 1)))
+    c = vla.make_vla_client(_pi05_cfg(frame="entry"))
+    img = np.zeros((4, 4, 3), np.uint8)
+    out = c.act("left", "x", img, img, np.eye(4), T_entry, 0.08, FrameMap(np.eye(4)))
+    assert np.allclose(sent["entry_pose"][:3], [0.5, 0.0, 1.0]) and np.allclose(sent["proprio"][:3], 0.0)
+    assert np.allclose(out["T_W_rttcp"][0][:3, 3], [0.5, 0, 1.0])  # not re-mapped by the entry pose
+
+
+def test_pi05_client_needs_declared_contract(monkeypatch):
+    """No server metadata: a missing vla.arm_prompt / frame / gripper_state is an error, not a silent default."""
+    vla = _fake_pi05(monkeypatch, {}, np.zeros((16, 10)))
+    with pytest.raises(ValueError, match="arm_prompt"):
+        vla.Pi05Client(_pi05_cfg(arm_prompt=None))
+    with pytest.raises(ValueError, match="kind"):
+        vla.make_vla_client(_pi05_cfg(kind="xvla"))
 
 
 # ------------------------------------------------------------------ ground-truth success (rosdeploy.success)

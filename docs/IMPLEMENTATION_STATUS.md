@@ -1736,3 +1736,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Added `docs/figures/stage1_stage2_example/`: reproducible PNG/SVG timeline, generator, exact JSON output and interpretation/caption. Synthetic test fixture + mocked Stage 1; actual Stage 2 with default rules-based entry selection. No experimental claim.
 - Demonstrates right→left arm correction, boundary 4.6→4.4 s despite continuous contact, and MP/VLA phases with entries at 2.2/7.8 s. Core pipeline code unchanged.
 - Checked: generator completed with assertions for arm, boundary, entries and complete nonoverlapping phase coverage; rendered figure visually inspected. No model, simulator, training or full evaluation run. No pending commands or blockers.
+
+## Bare pi0.5 on the ROS deploy (2026-11-24, user-requested): code + config only, not run on the robot
+- `ros_deploy/rosdeploy/vla.py`: `Pi05Client` (same interface as `SmolVLAClient`) and `make_vla_client` picked by
+  `vla.kind: smolvla | pi05`; `session.connect` uses the factory. The pi0.5 server has no info/reset, so frame,
+  gripper_state and arm_prompt are declared in the config (validated as required) and not checked against the server.
+- Config `ros_deploy/config/bare_vla_pi05_place_mug_cardbox.yaml` (copy of the bare SmolVLA config): port 6031,
+  checkpoint `pi05_bare_mug51/mug51_n15_s20000_lora/19999` (the only trained bare pi0.5; 0/29 in RoboTwin sim), world
+  frame, continuous closedness state (pi0.5 trains on the raw export; only the SmolVLA trainer binarizes), arm prompt.
+- Tests: 3 new mocked-server tests in `tests/test_ros_deploy.py` pass (run without pytest; local pytest is broken).
+  `test_real_trained_config_maps_rail_hand_tcp_to_the_0195_urdf_tcp` fails on the user's uncommitted edit of the real
+  config (`ros_hand_tcp_m` commented out), unrelated.
+- Pending (user): start the pi0.5 server (command in the config), tunnel 6031, notebook CONFIG = the new file.

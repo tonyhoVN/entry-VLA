@@ -57,6 +57,10 @@ def validate(cfg: Dict) -> None:
         if k not in cfg["cameras"]:
             raise ValueError(f"VLA camera {k} not in cameras")
     v = cfg["vla"]
+    if v.get("kind", "smolvla") not in ("smolvla", "pi05"):
+        raise ValueError("vla.kind must be smolvla or pi05")
+    if v.get("kind") == "pi05" and any(v.get(k) is None for k in ("frame", "gripper_state", "arm_prompt")):
+        raise ValueError("vla.kind pi05 needs vla.frame, vla.gripper_state and vla.arm_prompt (no server metadata)")
     mode = v.get("gripper_command", "binary")
     if mode not in ("binary", "continuous", "hysteresis"):
         raise ValueError("vla.gripper_command must be binary, continuous or hysteresis")
@@ -153,9 +157,9 @@ class DeploySession:
         # the policy client is set up now, so the VLA phase starts without connecting or loading anything
         vinfo = None
         if vla:
-            from .vla import SmolVLAClient
-            self.vla = SmolVLAClient(self.cfg)
-            vinfo = {k: self.vla.info.get(k) for k in ("checkpoint", "frame", "gripper_state")}
+            from .vla import make_vla_client
+            self.vla = make_vla_client(self.cfg)          # vla.kind: smolvla (default) | pi05
+            vinfo = {k: self.vla.info.get(k) for k in ("kind", "checkpoint", "frame", "gripper_state", "verified")}
         return self.record("connect", {"controllers": self.switch.states(), "operational": ops, "vla_server": vinfo,
                                        "urdf_source": self.io.urdf_source,
                                        "srdf_states": sorted(f"{g}/{s}" for g, s in self.moveit.named),
