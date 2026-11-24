@@ -1,0 +1,45 @@
+# Bare SmolVLA on ALL real teleop demos of "Put mug inside cardbox" (user, 2026-11-24): 24 rosbags (10 from
+# 2026-11-19 + 14 from 2026-11-23), all in train (no val / test held out, as realcam50_s10000_gscont.yaml), 10000 steps,
+# GPU 0. Whole demos (no skill split, no entry), world frame W = rail_link, TCP = the 0.195 m URDF hand_tcp, prompt
+# "left arm: Put mug inside cardbox" (arm prompt + the library's task instruction), wrist + ego cameras, 15 Hz.
+# Gripper: continuous state (measured closedness 1 - opening / 0.0774 m, soft gripper max 2 x 0.0387 m) and continuous
+# action (teleop command as closedness 1 - command, export --gripper-cmd continuous).
+# Data: data/entry_process/real_dual_arm/robotwin_layout (episode_0..23 = bags sorted by name; index.json).
+# Export data/smolvla/local/bare_vla_real24_train; weights + logs runs/smolvla/bare_vla/real24_s10000_gscont/.
+# Pipeline: bash scripts/smolvla/run_bare_real.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/bare_vla_real24_train
+  val_root: null                  # all demos train (user request); offline eval below is a train-set fit check only
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous       # measured closedness 1 - opening / max_opening, as exported
+  closed_margin_m: 0.0005         # (binary state only; kept for the contract)
+  gripper_action: continuous      # teleop command as closedness in [0, 1]
+  gripper_motion_eps_m: 0.0001    # (direction action only)
+  gripper_max_opening_m: 0.0774   # = 2 x export --finger-max-opening 0.0387
+  steps: 10000
+  batch_size: 8
+  grad_accum: 4                   # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1        # action expert + projections trained, VLM frozen (lerobot defaults)
+  train_expert_only: 1
+  device: cuda:0                  # user (2026-11-24): GPU 0
+  seed: 0
+  num_workers: 4
+  log_every: 50
+  save_every: 2500
+  run_dir: runs/smolvla/bare_vla/real24_s10000_gscont
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py (train split: fit check, NOT held-out performance)
+  splits:
+    - train=data/smolvla/local/bare_vla_real24_train
+  device: cuda:0
+  batch_size: 16
+  stride: 4
+  seed: 0
