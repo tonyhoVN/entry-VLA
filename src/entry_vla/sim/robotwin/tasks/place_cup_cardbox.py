@@ -28,6 +28,17 @@ FLAPS_OPEN = [1.4, 1.4]                             # hanging down the outer wal
 READY_JOINTS = [0.0, -0.785398, 0.0, -2.35619, 0.0, 1.5708, 0.785398]   # fr3 "ready", rad, both arms
 
 
+def filter_sides(sides, side):
+    """x ranges [[lo, hi], ...] of the object kept for side (None = all). World x > 0 is the right arm's side, the
+    same rule play_once uses to pick the arm; a range counts as left when its centre is at x < 0."""
+    if side is None:
+        return [list(x) for x in sides]
+    keep = [list(x) for x in sides if ((x[0] + x[1]) / 2 > 0) == (side == "right")]
+    if not keep:
+        raise RuntimeError(f"no object x range on the {side} side (ranges {sides})")
+    return keep
+
+
 class place_cup_cardbox(Base_Task):
     BOX_SCALE = 0.18
     BOX_SCALE_RANGE = None                  # (lo, hi): box scale drawn uniformly per seed instead of BOX_SCALE
@@ -53,8 +64,13 @@ class place_cup_cardbox(Base_Task):
         #   box_y_shift (m, world +y = away from the robots): shifts the box range BOX_YLIM and the object range
         #     OBJ_YLIM by the same amount (the realcam config sets it so the layout sits mid-table as on the real table)
         #   obj_in_head_view (bool): draw the object position until the whole object is inside the head-camera image
+        #   obj_side ("left" | "right" | null): keep only that side of the box for the object, so the expert (object
+        #     side -> arm, see play_once) always uses that arm (left-arm-only data and tests, 2026-11-25)
         self.box_y_shift = float(kwags.pop("box_y_shift", 0.0) or 0.0)
         self.obj_in_head_view = bool(kwags.pop("obj_in_head_view", False))
+        self.obj_side = kwags.pop("obj_side", None) or None
+        if self.obj_side not in (None, "left", "right"):
+            raise ValueError(f"obj_side must be left, right or null, got {self.obj_side!r}")
         super()._init_task_env_(**kwags)
 
     def start_at_ready(self):
@@ -121,6 +137,8 @@ class place_cup_cardbox(Base_Task):
             sides = [x for x in sides if x[1] - x[0] >= self.OBJ_MIN_RANGE]
         else:
             sides = self.OBJ_XLIM
+        # Optional one-sided scenes (task-config obj_side): drop the other side's x range
+        sides = filter_sides(sides, getattr(self, "obj_side", None))
         if getattr(self, "obj_in_head_view", False):
             # Draw (side, x, y) here and pass the point to load_object, so the object is always fully visible
             x, y = self.draw_obj_in_head_view(sides, obj_ylim)

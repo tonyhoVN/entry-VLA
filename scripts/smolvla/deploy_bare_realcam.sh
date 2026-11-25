@@ -8,22 +8,31 @@
 #
 #   bash scripts/smolvla/deploy_bare_realcam.sh                 # CK=..., SEEDS=100-104, TRIALS=2, OUT=... to change
 #   DRY=1 bash scripts/smolvla/deploy_bare_realcam.sh           # deploy config + scene list only (no server, no sim)
+#   SIDE=left CK=... bash scripts/smolvla/deploy_bare_realcam.sh
+#       # left-only scenes (2026-11-25): the task config of the 30 left demos (obj_side left, so every fresh seed puts
+#       # the mug left of the box and the oracle arm is always left); set name bare_ood_upright_left; fresh seeds must
+#       # avoid both the 50 mixed demos' and the 30 left demos' collection seeds
 #
 # Outputs: $OUT/<scene>_t<k>.json + .mp4, summary.json; server log $OUT/server.log. Writes $OUT/done or $OUT/failed.
 set -uo pipefail
 GPU=${GPU:-0}; PORT=${PORT:-6160}; SEEDS=${SEEDS:-100-104}; TRIALS=${TRIALS:-2}; DRY=${DRY:-0}
 CK=${CK:-runs/smolvla/bare_vla/realcam50_s10000_gscont/checkpoint_010000}
 # Stage 5 round 13 (continues the round numbering of runs/deploy/mug_cardbox/): one folder per model, as round 12
-OUT=${OUT:-runs/deploy/mug_cardbox/round13_bare_realcam/$(basename "$(dirname "$CK")")/bare_ood_upright}
+SIDE=${SIDE:-}; SFX=${SIDE:+_$SIDE}
+OUT=${OUT:-runs/deploy/mug_cardbox/round13_bare_realcam/$(basename "$(dirname "$CK")")/bare_ood_upright$SFX}
 PY=~/miniconda3/envs/smolvla/bin/python; RTPY=~/miniconda3/envs/robotwin/bin/python
-TASK_CFG=demo_robodojo_fr3duo_soft_realcam    # the scene the 50 demos were collected in (box_y_shift, obj_in_head_view)
-SEED_FILE=data/raw/robotwin/demo_custom_fr3duo_soft_realcam_n50/place_mug_cardbox/fr3_duo_soft_realcam/seed.txt
+RAWR=data/raw/robotwin; EMB=place_mug_cardbox/fr3_duo_soft_realcam
+# scene: the task config the demos were collected in (box_y_shift, obj_in_head_view; + obj_side for SIDE=left)
+if [ -z "$SIDE" ]; then TASK_CFG=demo_robodojo_fr3duo_soft_realcam; else TASK_CFG=demo_custom_fr3duo_soft_realcam${SFX}_n30; fi
+SEED_FILE=$RAWR/demo_custom_fr3duo_soft_realcam_n50/$EMB/seed.txt
+SEED_FILES="$SEED_FILE $RAWR/demo_custom_fr3duo_soft_realcam_left_n30/$EMB/seed.txt"   # every realcam collection
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 mkdir -p "$OUT"; rm -f "$OUT/done" "$OUT/failed"
 fail() { echo "FAILED: $* $(date)" | tee -a "$OUT/failed"; [ -n "${SPID:-}" ] && kill "$SPID" 2>/dev/null; exit 1; }
 
 # 1) refuse seeds the demos were collected with (the predicate and policy would see a training scene)
-for s in $(seq ${SEEDS%-*} ${SEEDS#*-}); do grep -qw "$s" "$SEED_FILE" && fail "seed $s is a collection seed"; done
+for s in $(seq ${SEEDS%-*} ${SEEDS#*-}); do for f in $SEED_FILES; do
+  [ -f "$f" ] && grep -qw "$s" "$f" && fail "seed $s is a collection seed ($f)"; done; done
 
 # 2) deploy overrides: realcam scene + its seed file, world-frame checkpoint with continuous gripper state
 POL=(robotwin.task=place_mug_cardbox robotwin.task_config=$TASK_CFG robotwin.seed_file=$SEED_FILE

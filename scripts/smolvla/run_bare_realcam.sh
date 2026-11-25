@@ -5,6 +5,9 @@
 #
 #   bash scripts/smolvla/run_bare_realcam.sh            # STAGES="collect states lib export train" (default)
 #   STAGES="export train" bash scripts/smolvla/run_bare_realcam.sh     # later stages only; DRY=1: train dry-run only
+#   SIDE=left N=30 NAME=realcam_left30_s40000_gscont bash scripts/smolvla/run_bare_realcam.sh
+#            # left-arm-only variant (2026-11-25): task-config obj_side left (mug always left of the box, so the expert
+#            # always uses the left arm); its own config / raw / process / export names carry "_left"
 #
 # Stages (each skips work whose output exists):
 #   collect  task config demo_custom_fr3duo_soft_realcam_n50 (= demo_robodojo_fr3duo_soft_realcam.yml with
@@ -18,9 +21,12 @@
 #   train    dry-run -> train -> offline eval on the TRAIN split (fit check only) -> runs/smolvla/bare_vla/$NAME/
 # No deploy. Writes $LOG/done or $LOG/failed.
 set -uo pipefail
-STAGES=${STAGES:-collect states lib export train}; DRY=${DRY:-0}; GPU=${GPU:-1}; N=${N:-50}
-TASK=place_mug_cardbox; SRC_CFG=demo_robodojo_fr3duo_soft_realcam; CFG_RT=demo_custom_fr3duo_soft_realcam_n$N
-NS=fr3duo_soft_realcam_n$N; ROOT=data/entry_process/$NS; TAG=full_episode_v1
+STAGES=${STAGES:-collect states lib export train}; DRY=${DRY:-0}; GPU=${GPU:-1}; N=${N:-50}; SIDE=${SIDE:-}
+case "$SIDE" in ""|left|right) ;; *) echo "SIDE must be empty, left or right"; exit 1 ;; esac
+SFX=${SIDE:+_$SIDE}                                # "" (both sides, the original 50-demo run) or _left / _right
+TASK=place_mug_cardbox; SRC_CFG=demo_robodojo_fr3duo_soft_realcam; CFG_RT=demo_custom_fr3duo_soft_realcam${SFX}_n$N
+NS=fr3duo_soft_realcam${SFX}_n$N; ROOT=data/entry_process/$NS; TAG=full_episode_v1
+REPO=local/bare_vla_realcam${SFX}${N}_train          # local/bare_vla_realcam50_train | local/bare_vla_realcam_left30_train
 RAW=data/raw/robotwin/$CFG_RT/$TASK/fr3_duo_soft_realcam
 NAME=${NAME:-realcam50_s10000_gscont}; CFG=configs/train/bare_vla/$NAME.yaml; R=runs/smolvla/bare_vla/$NAME; LOG=$R/logs
 OPENPI=~/ws_tony/openpi/.venv/bin/python; PY=~/miniconda3/envs/smolvla/bin/python; RTPY=~/miniconda3/envs/robotwin/bin/python
@@ -37,12 +43,14 @@ for st in $STAGES; do
     collect)
       # 1) the collection config: the realcam task config with episode_num N (RoboTwin names the output after it)
       [ -f "$RTC/$SRC_CFG.yml" ] || fail "no $RTC/$SRC_CFG.yml (run scripts/robotwin/make_realcam_embodiment.py)"
-      $RTPY - "$RTC/$SRC_CFG.yml" "$RTC/$CFG_RT.yml" "$N" <<'EOF' || fail "task config"
+      $RTPY - "$RTC/$SRC_CFG.yml" "$RTC/$CFG_RT.yml" "$N" "$SIDE" <<'EOF' || fail "task config"
 import sys, yaml
-src, dst, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+src, dst, n, side = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 c = yaml.safe_load(open(src))
 assert c.get("box_y_shift") == 0.05 and c.get("obj_in_head_view") is True, "realcam config lacks the layout keys"
 c["episode_num"] = n
+if side:                                   # one-sided scenes: place_cup_cardbox task-config key obj_side
+    c["obj_side"] = side
 yaml.safe_dump(c, open(dst, "w"), sort_keys=False, default_flow_style=None)
 EOF
       # 2) RoboTwin's collector (retries seeds until N demos succeed; resumes from seed.txt / existing HDF5)
@@ -70,7 +78,7 @@ EOF
       HF_LEROBOT_HOME=data/smolvla $OPENPI scripts/pi05/export_pi05_skill_lerobot.py --libraries $ROOT/skill_library_full \
         --tag $TAG --states $ROOT/robotwin_states --raw "data/raw/robotwin/$CFG_RT" --tasks $TASK --labels full_episode \
         --val-eps 999 --cameras wrist,head --frame world --full-episode --gripper-cmd continuous --split train \
-        --repo-id local/bare_vla_realcam50_train > "$LOG/export_train.log" 2>&1 || fail export
+        --repo-id $REPO > "$LOG/export_train.log" 2>&1 || fail export
       echo "$(date +%T) export: $(tail -1 "$LOG/export_train.log" | cut -c1-200)" ;;
     train)
       $PY scripts/smolvla/train_smolvla_skill.py --config $CFG --dry-run > "$LOG/train_dryrun.log" 2>&1 || fail dry-run

@@ -1,0 +1,44 @@
+# Left-arm-only bare SmolVLA on the realcam RoboTwin scene (2026-11-25, user-requested): 30 place_mug_cardbox demos
+# collected with task-config obj_side left (mug always left of the box -> the expert always uses the left arm; layout
+# otherwise as realcam50: box_y_shift 0.05, obj_in_head_view), all 30 in train, trained on left-arm data only.
+# 40000 steps: ~290 passes over the ~4.4k frames, close to the ~260 of realcam50_s60000_gscont (60k steps on 7.4k frames)
+# and the steps round 12 used for 30 demos. Everything else as realcam50_s60000_gscont.yaml (continuous gripper state
+# and action, whole demos, world frame, arm prompt + each demo's own instruction, wrist + head, horizon 16, bs 8 x 4).
+# Deploy frames as realcam50: ros_deploy frames.robotwin_rail_xyz [0.0, -0.475, 0.676667].
+# Pipeline: SIDE=left N=30 NAME=realcam_left30_s40000_gscont bash scripts/smolvla/run_bare_realcam.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/bare_vla_realcam_left30_train
+  val_root: null                  # all 30 left demos train; offline eval below is a train-set fit check only
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous       # measured closedness 1 - opening / max_opening, as exported
+  closed_margin_m: 0.0005
+  gripper_action: continuous      # the demo command as closedness in [0, 1] (> 0.5 = close at deploy)
+  gripper_motion_eps_m: 0.0001
+  gripper_max_opening_m: 0.08
+  steps: 40000
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # action expert + projections trained, VLM frozen (lerobot defaults)
+  train_expert_only: 1
+  device: cuda:1
+  seed: 0
+  num_workers: 4
+  log_every: 10
+  save_every: 10000
+  run_dir: runs/smolvla/bare_vla/realcam_left30_s40000_gscont
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py (train split: fit check, NOT held-out performance)
+  splits:
+    - train=data/smolvla/local/bare_vla_realcam_left30_train
+  device: cuda:1
+  batch_size: 16
+  stride: 4
+  seed: 0
