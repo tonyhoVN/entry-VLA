@@ -119,6 +119,7 @@ class DeploySession:
         self.plan = None
         self.prep: Optional[Dict] = None           # the last interpolated plan (for plots)
         self.entry_path: Optional[np.ndarray] = None   # prepared entry targets, queued by run_skill / execute_entry
+        self.tcp_viz = None                        # RViz markers of each chunk's hand_tcp targets (viz.tcp_markers)
 
     # ------------------------------------------------------------ bookkeeping
     def record(self, stage: str, data: Dict) -> Dict:
@@ -154,6 +155,10 @@ class DeploySession:
         self._grip_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gripper")
         self.worker = self.cart.make_worker(self.queue, self.control_dt, self._gripper)
         self.worker.start()
+        # RViz markers of every VLA chunk's hand_tcp targets (viz.tcp_markers, default on; markers only, no IK)
+        if (self.cfg.get("viz") or {}).get("tcp_markers", True):
+            from .tcp_markers import TcpMarkerPublisher
+            self.tcp_viz = TcpMarkerPublisher(self.io, self.cfg)
         # the policy client is set up now, so the VLA phase starts without connecting or loading anything
         vinfo = None
         if vla:
@@ -614,6 +619,8 @@ class DeploySession:
                 T0 = self.worker.last.get(arm, T_meas)
                 poses, grip = self._chunk_fine(arm, ch, k, T0, self.worker.velocity(arm),
                                                max((k + 1) * self.step_dt - el, 0.5 * self.step_dt))
+                # RViz: this chunk's waypoints (k .. k + n_action_steps - 1 executed) and the targets being queued
+                self._viz_chunk(ch, k, poses, T_meas, f"query {len(self.vla_steps)}")
                 m = self.queue.popped[arm] - c1                   # points popped while interpolating: skip them
                 dropped = self.queue.pending(arm)                 # entry / previous-chunk points superseded
                 self.queue.replace(arm, poses[m:], gripper=grip[m:], source="vla")
@@ -687,7 +694,46 @@ class DeploySession:
         wrist, head, T_W_now, w = self.observe_vla()
         self.chunk = self.vla.act(self.arm, self.skill["instruction"], wrist, head, T_W_now, self.T_W_entry, w, self.fm)
         self.chunk["obs"] = {"wrist": wrist, "head": head, "T_W_now": T_W_now, "opening_m": w}
+        # RViz: all H predicted waypoints as soon as the reply arrives (the loop / vla_execute republish it with the
+        # executed range and the interpolated controller targets once they are known)
+        self._viz_chunk(self.chunk, 0, None, self.fm.hand_tcp_rail(T_W_now), f"query {len(self.vla_steps)} (received)")
         return self.chunk
+
+    def _viz_chunk(self, ch: Dict, first: int, poses: Optional[np.ndarray], T_now: Optional[np.ndarray],
+                   label: str) -> None:
+        """Publish the chunk's TCP markers (rosdeploy.tcp_markers). Visualization never stops the motion: errors are
+        recorded on the session, not raised."""
+        if self.tcp_viz is None:
+            return
+        try:
+            n = int(self.cfg["execution"]["n_action_steps"])
+            self.tcp_viz.publish(ch, first, n, poses, T_now, f"{self.arm} {label}")
+        except Exception as ex:                         # noqa: BLE001  (RViz output only)
+            self.viz_error = repr(ex)
+
+    def preview_vla(self, chunk: Optional[Dict] = None) -> Dict:
+        """Debug: publish a chunk's hand_tcp targets to RViz WITHOUT moving (viz.tcp_marker_topic). The targets are
+        the ones vla_execute would queue: the first n_action_steps waypoints, interpolated every control_dt_s from the
+        target being held, at rest, with the same per-step safety check. Returns a summary; a chunk that fails the
+        safety check is still drawn (waypoints only) and the failure reported."""
+        ch = chunk or self.chunk
+        n = min(int(self.cfg["execution"]["n_action_steps"]), len(ch["T_rail_handtcp"]))
+        T0 = self.worker.last.get(self.arm, self.io.tcp(self.arm)) if self.worker else self.io.tcp(self.arm)
+        T_now = self.io.tcp(self.arm)
+        try:
+            poses, _ = self._chunk_fine(self.arm, ch, 0, T0, np.zeros(3), self.step_dt)
+            safety = None
+        except SafetyError as ex:                       # would be stopped by vla_execute: show the waypoints anyway
+            poses, safety = None, str(ex)
+        self._viz_chunk(ch, 0, poses, T_now, f"preview (query {len(self.vla_steps)})")
+        W = ch["T_rail_handtcp"][:n]
+        steps = np.linalg.norm(np.diff(np.r_[T0[None, :3, 3], W[:, :3, 3]], axis=0), axis=1)
+        return {"topic": getattr(self.tcp_viz, "topic", None), "frame": self.cfg["robot"]["base_frame"],
+                "n_executed": n, "n_predicted": len(ch["T_rail_handtcp"]), "n_fine_targets": 0 if poses is None else len(poses),
+                "start_xyz": T0[:3, 3].round(4).tolist(), "end_xyz": W[-1, :3, 3].round(4).tolist(),
+                "travel_m": float(steps.sum()), "max_step_m": float(steps.max()),
+                "gripper_pred": np.asarray(ch["gripper_pred"][:n]).round(3).tolist(), "safety": safety,
+                "viz_error": getattr(self, "viz_error", None)}
 
     def vla_execute(self, chunk: Optional[Dict] = None) -> Dict:
         """Debug: the first n_action_steps waypoints of a chunk, interpolated every control_dt_s (waypoints step_dt_s
@@ -702,6 +748,7 @@ class DeploySession:
             # from the target being held, at rest; waypoint 0 one step_dt_s from now; interpolated every control_dt_s
             T0 = self.worker.last.get(self.arm, self.io.tcp(self.arm))
             poses, grip = self._chunk_fine(self.arm, ch, 0, T0, np.zeros(3), self.step_dt)
+            self._viz_chunk(ch, 0, poses, self.io.tcp(self.arm), f"query {len(self.vla_steps)}")
             self.queue.push(self.arm, poses, gripper=grip, source="vla")
             self.wait_queue(self.arm)
             err = None

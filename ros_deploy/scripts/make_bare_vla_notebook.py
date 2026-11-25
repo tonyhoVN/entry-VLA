@@ -154,6 +154,42 @@ else:
 """)
 
 md("""
+## Stage 2b (optional): preview in RViz, step by step
+Every policy reply is drawn in RViz as soon as it arrives, here and in Stage 3: a `MarkerArray` on
+`/entry_vla/vla_tcp_targets` (frame `rail_link`; config `viz:`). RViz: **Add -> By topic -> MarkerArray**, Fixed Frame
+`rail_link`.
+- **all 16 predicted waypoints**: hand_tcp axes (x red, y green, z = approach blue);
+- **gripper** sphere per waypoint, green = open .. red = closed; the `n_action_steps` waypoints that will be executed are
+  the larger spheres;
+- **yellow line**: the interpolated targets that go to the Cartesian controller (only these are commanded);
+- **white sphere**: the measured TCP when the chunk was made; a label over the last executed waypoint.
+
+First cell: one policy query from the current pose, drawn, **nothing moves**. Second cell: execute that chunk (its first
+`n_action_steps` waypoints), then query and draw the next one; re-run it to step through the task. Stage 3 resets the
+start frame and the policy history again.
+""")
+code("""
+# one policy query from the current pose -> RViz markers; NOTHING MOVES
+arm = TASK["arm"]
+s.skill_idx, s.arm = 0, arm
+if TASK["open_gripper_first"]:
+    s.gripper(arm, "open", wait=True)
+s.settle(arm)
+s.T_W_entry = s.fm.rt_tcp_W(s.cart.hold(arm))   # start frame = measured pose (as in Stage 3)
+s.vla.reset(arm, int(s.cfg["seed"]))
+s.vla_steps = []
+ch = s.vla_query()                               # all 16 waypoints are published when the reply arrives
+print(json.dumps(s.preview_vla(ch), indent=1))   # + the targets vla_execute would send (yellow), and a summary
+""")
+code("""
+# execute the previewed chunk, then query + draw the next one (re-run this cell to step; s.stop() holds the arm)
+row = s.vla_execute(ch)
+print(json.dumps(row, indent=1, default=str))
+ch = s.vla_query()
+print(json.dumps(s.preview_vla(ch), indent=1))
+""")
+
+md("""
 ## Stage 3: run the whole task (bare VLA, open loop)
 1. (optional) open the hand;
 2. settle the arm and take its measured pose as the policy's start frame (`T_W_entry`), reset the policy history;

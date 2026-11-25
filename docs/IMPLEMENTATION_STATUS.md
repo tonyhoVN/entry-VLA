@@ -1787,3 +1787,24 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Checked: one reset of place_mug_cardbox seed 0 rendered (head, overview, new `front` view in render_scene_hd.py):
   server `runs/robotwin_diag/realcam/place_mug_cardbox_s0/`. Head view matches the real /ego perspective; scene
   appearance (white table, no background) still differs. No demos collected, no planning or rollout run.
+
+## Bare SmolVLA on the realcam scene, 50 demos, 10k steps, continuous gripper state + action (2026-11-24, user-requested)
+- **Data:** 50 place_mug_cardbox demos in `fr3-duo-soft-realcam` (box + mug 5 cm farther, mug kept in the head view;
+  expert planning failed 1 of 51 seeds), task config `demo_custom_fr3duo_soft_realcam_n50`, raw
+  `data/raw/robotwin/demo_custom_fr3duo_soft_realcam_n50/place_mug_cardbox/fr3_duo_soft_realcam/`. No Qwen
+  segmentation: `scripts/smolvla/make_full_episode_library.py` writes the acting arm (scene_info) + first seen
+  instruction per demo, all the whole-demo export reads. Export `data/smolvla/local/bare_vla_realcam50_train`
+  (50 episodes, 7379 frames, world frame, arm prompt, `--gripper-cmd continuous`). ALL 50 demos train (user request).
+- **Training:** `configs/train/bare_vla/realcam50_s10000_gscont.yaml` (continuous state + continuous action, cuda:1,
+  55.6 min), `bash scripts/smolvla/run_bare_realcam.sh`. Server `runs/smolvla/bare_vla/realcam50_s10000_gscont/`
+  (checkpoints 2.5k-10k). Offline eval on the TRAIN split only (fit, not generalization): 0.79 cm / 0.65 deg chunk
+  error, gripper 0.99. Not deployed. Deploy needs `frames.robotwin_rail_xyz: [0.0, -0.475, 0.676667]`.
+
+## RViz markers of the VLA TCP targets (2026-11-24, user-requested)
+- `ros_deploy/rosdeploy/tcp_markers.py`: MarkerArray on `viz.tcp_marker_topic` (default `/entry_vla/vla_tcp_targets`,
+  frame rail_link): axes of all H predicted waypoints, gripper spheres (executed range larger), the interpolated
+  controller targets (yellow), measured TCP, label. Published by `DeploySession.vla_query` on every reply and again
+  by the loop / `vla_execute` with the executed range; `DeploySession.preview_vla()` draws without moving.
+  Bare-VLA notebook: new Stage 2b (preview, then step). No IK, no robot animation.
+- Tested: marker layout unit tests (numpy) and a MarkerArray build with ROS Humble messages. Not run with RViz or a
+  robot.

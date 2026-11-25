@@ -646,3 +646,43 @@ def test_success_fails_outside_tipped_or_on_table():
     assert r["inside_xy"]
     r = evaluate(lay, [start, {"t": 9.0, "p": [1.0, 2.09, floor_z], "q_xyzw": q_up}], np.zeros(3), op, 0.064)
     assert not r["inside_xy"]                         # 0.09 along world y = box x, beyond 0.095 - 0.03
+
+
+# ------------------------------------------------------------------ RViz TCP markers (rosdeploy.tcp_markers, no ROS)
+def _chunk_T(H=6):
+    """H hand_tcp waypoints 1 cm apart along x, identity rotation."""
+    T = np.repeat(np.eye(4)[None], H, 0)
+    T[:, 0, 3] = 0.01 * np.arange(H)
+    return T
+
+
+def test_tcp_marker_specs_executed_range_and_path():
+    from rosdeploy.tcp_markers import gripper_closedness, marker_specs
+    T = _chunk_T(6)
+    fine = np.repeat(np.eye(4)[None], 25, 0)
+    fine[:, 0, 3] = np.linspace(0, 0.03, 25)
+    closed = gripper_closedness({"gripper_pred": np.array([-0.2, 0, 0.5, 1, 1.4, 1])})
+    assert closed.min() == 0.0 and closed.max() == 1.0                 # clipped to [0, 1]
+    S = {s["ns"]: s for s in marker_specs(T, first=1, n_exec=3, closed=closed, fine=fine, T_now=np.eye(4),
+                                          label="q0", axis_len=0.03, path_stride=10)}
+    assert set(S) == {"waypoints", "gripper", "path", "current", "label"}
+    wp = S["waypoints"]
+    assert len(wp["points"]) == 6 * 6                                  # all 6 waypoints: 3 axes x 2 ends each
+    assert (wp["colors"][:, 3] == 1.0).all()                           # all opaque
+    np.testing.assert_allclose(wp["points"][5] - wp["points"][4], [0, 0, 0.03])   # z axis of waypoint 0
+    g = {s["id"]: s for s in marker_specs(T, 1, 3, closed) if s["ns"] == "gripper"}
+    np.testing.assert_allclose(g[0]["points"][:, 0], [0.01, 0.02, 0.03])          # executed 1..3, large spheres
+    np.testing.assert_allclose(g[1]["points"][:, 0], [0.0, 0.04, 0.05])           # the rest, small
+    np.testing.assert_allclose(g[0]["colors"][2, :3], [0.9, 0.1, 0.1])            # waypoint 3 closed = red
+    assert [round(p[0], 4) for p in S["path"]["points"]] == [0.0, 0.0125, 0.025, 0.03]   # stride 10 + last
+    np.testing.assert_allclose(S["label"]["points"][0], T[3, :3, 3] + [0, 0, 0.05])     # over the last executed
+
+
+def test_tcp_marker_specs_binary_gripper_and_clamped_range():
+    from rosdeploy.tcp_markers import gripper_closedness, marker_specs
+    closed = gripper_closedness({"gripper_pred": None, "gripper_open": np.array([True, False, True])})
+    assert closed.tolist() == [0.0, 1.0, 0.0]
+    specs = marker_specs(_chunk_T(3), first=2, n_exec=16, closed=closed)
+    assert {s["ns"] for s in specs} == {"waypoints", "gripper"}        # no path / current / label given
+    g = {s["id"]: s for s in specs if s["ns"] == "gripper"}
+    assert len(g[0]["points"]) == 1 and len(g[1]["points"]) == 2       # executed range clamped to the chunk
