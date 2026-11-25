@@ -1830,3 +1830,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Left-only model, 50 demos x 60k (in progress):** `configs/train/bare_vla/realcam_left50_s60000_gscont.yaml`; same
   demo count and steps as the mixed 60k model. Chain in tmux window `left50`:
   `SIDE=left N=50 NAME=realcam_left50_s60000_gscont bash scripts/smolvla/run_bare_realcam.sh`, then the left-only test.
+- **Left-only, 50 demos x 60k, one fixed instruction (in progress):** same 50 left demos, every prompt
+  `left arm: Pick up the mug and place inside the cardbox` (`make_full_episode_library.py --instruction`, tag
+  `full_episode_fixed_v1`, export `bare_vla_realcam_left50_fixedinstr_train`, 1 task, 50 episodes, 7401 frames verified).
+  Config `realcam_left50_s60000_gscont_fixedinstr.yaml` on GPU 0 (GPU 1 trains the per-caption left50 run). Tmux window
+  `left50fix`, then the left-only test with that same sentence (`deploy_bare_realcam.sh INSTRUCTION=...`).

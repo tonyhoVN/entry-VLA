@@ -13,6 +13,8 @@ for the skill (segment) export: it has no phases.
   python scripts/smolvla/make_full_episode_library.py \\
       --raw data/raw/robotwin/demo_custom_fr3duo_soft_realcam_n50/place_mug_cardbox/fr3_duo_soft_realcam \\
       --task place_mug_cardbox --out data/entry_process/fr3duo_soft_realcam_n50/skill_library_full
+  ... --instruction "Pick up the mug and place inside the cardbox" --tag full_episode_fixed_v1
+                   # one fixed instruction for every episode instead of each demo's own caption (2026-11-25)
   ... --dry-run    # list what would be written
 """
 
@@ -27,19 +29,27 @@ ARMS = ("left", "right")
 FORMAT = "full_episode_stub_v1"
 
 
-def episode_library(raw, i):
-    """-> library dict of RoboTwin episode i of the demo folder raw (raises on missing / malformed inputs)."""
+def episode_library(raw, i, instruction=None):
+    """-> library dict of RoboTwin episode i of the demo folder raw (raises on missing / malformed inputs).
+    instruction: a fixed text used for every episode (provenance "fixed"); None = the demo's first seen caption."""
     instr_path = os.path.join(raw, "instruction", f"episode_{i:07d}.json")
-    seen = json.load(open(instr_path)).get("seen") or []
-    if not seen:
-        raise ValueError(f"{instr_path}: no 'seen' instruction")
+    if instruction is not None:
+        # fixed instruction: the demo caption is not read, the same text goes to every episode
+        if not instruction.strip():
+            raise ValueError("--instruction is empty")
+        text, src = instruction.strip(), "fixed (--instruction)"
+    else:
+        seen = json.load(open(instr_path)).get("seen") or []
+        if not seen:
+            raise ValueError(f"{instr_path}: no 'seen' instruction")
+        text, src = seen[0], f"{instr_path} seen[0]"
     info = json.load(open(os.path.join(raw, "scene_info.json"))).get(f"episode_{i}", {}).get("info", {})
     arm = info.get("{a}")
     if arm not in ARMS:
         raise ValueError(f"scene_info.json episode_{i}: acting arm {{a}} = {arm!r}, expected left / right")
-    return {"format": FORMAT, "instruction": seen[0],
+    return {"format": FORMAT, "instruction": text,
             "skills": [{"id": 0, "arm": arm, "skill": "full_episode", "label": "full_episode", "phases": []}],
-            "source": {"instruction": f"{instr_path} seen[0]", "arm": "scene_info.json info[{a}]",
+            "source": {"instruction": src, "arm": "scene_info.json info[{a}]",
                        "note": "no segmentation; for export --full-episode only"}}
 
 
@@ -49,6 +59,9 @@ def main():
     ap.add_argument("--task", required=True)
     ap.add_argument("--out", required=True, help="library root (export --libraries)")
     ap.add_argument("--tag", default="full_episode_v1", help="library tag (export --tag)")
+    ap.add_argument("--instruction", default=None,
+                    help="one fixed instruction for every episode (default: each demo's first seen caption); use a "
+                         "separate --tag so the per-demo-caption libraries are kept")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     # 1) episodes = the finished demos (one HDF5 each)
@@ -58,14 +71,15 @@ def main():
     # 2) one library per episode from its instruction JSON and scene_info entry
     arms = {"left": 0, "right": 0}
     for i in eps:
-        lib = episode_library(a.raw, i)
+        lib = episode_library(a.raw, i, a.instruction)
         arms[lib["skills"][0]["arm"]] += 1
         path = os.path.join(a.out, a.task, f"episode_{i:07d}", a.tag, "skill_library.json")
         if not a.dry_run:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             json.dump(lib, open(path, "w"), indent=1)
     print(f"{'would write' if a.dry_run else 'wrote'} {len(eps)} libraries ({a.tag}) to {a.out}/{a.task}: "
-          f"episodes {eps[0]}..{eps[-1]}, acting arm left {arms['left']} / right {arms['right']}")
+          f"episodes {eps[0]}..{eps[-1]}, acting arm left {arms['left']} / right {arms['right']}, instruction "
+          f"{repr(a.instruction) if a.instruction else 'per-demo caption'}")
 
 
 if __name__ == "__main__":

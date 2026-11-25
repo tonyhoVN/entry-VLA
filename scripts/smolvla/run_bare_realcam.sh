@@ -8,6 +8,10 @@
 #   SIDE=left N=30 NAME=realcam_left30_s40000_gscont bash scripts/smolvla/run_bare_realcam.sh
 #            # left-arm-only variant (2026-11-25): task-config obj_side left (mug always left of the box, so the expert
 #            # always uses the left arm); its own config / raw / process / export names carry "_left"
+#   INSTR="Pick up the mug and place inside the cardbox" STAGES="lib export train" SIDE=left N=50 \
+#     NAME=realcam_left50_s60000_gscont_fixedinstr bash scripts/smolvla/run_bare_realcam.sh
+#            # one fixed instruction for every demo instead of each demo's own caption (2026-11-25): library tag
+#            # full_episode_fixed_v1 and export name suffix _fixedinstr; same raw demos and replays
 #
 # Stages (each skips work whose output exists):
 #   collect  task config demo_custom_fr3duo_soft_realcam_n50 (= demo_robodojo_fr3duo_soft_realcam.yml with
@@ -25,8 +29,10 @@ STAGES=${STAGES:-collect states lib export train}; DRY=${DRY:-0}; GPU=${GPU:-1};
 case "$SIDE" in ""|left|right) ;; *) echo "SIDE must be empty, left or right"; exit 1 ;; esac
 SFX=${SIDE:+_$SIDE}                                # "" (both sides, the original 50-demo run) or _left / _right
 TASK=place_mug_cardbox; SRC_CFG=demo_robodojo_fr3duo_soft_realcam; CFG_RT=demo_custom_fr3duo_soft_realcam${SFX}_n$N
-NS=fr3duo_soft_realcam${SFX}_n$N; ROOT=data/entry_process/$NS; TAG=full_episode_v1
-REPO=local/bare_vla_realcam${SFX}${N}_train          # local/bare_vla_realcam50_train | local/bare_vla_realcam_left30_train
+NS=fr3duo_soft_realcam${SFX}_n$N; ROOT=data/entry_process/$NS; INSTR=${INSTR:-}
+# per-demo captions (default) | one fixed instruction (INSTR): separate library tag and export, nothing overwritten
+if [ -z "$INSTR" ]; then TAG=full_episode_v1; ISFX=""; else TAG=full_episode_fixed_v1; ISFX=_fixedinstr; fi
+REPO=local/bare_vla_realcam${SFX}${N}${ISFX}_train          # local/bare_vla_realcam50_train | local/bare_vla_realcam_left30_train
 RAW=data/raw/robotwin/$CFG_RT/$TASK/fr3_duo_soft_realcam
 NAME=${NAME:-realcam50_s10000_gscont}; CFG=configs/train/bare_vla/$NAME.yaml; R=runs/smolvla/bare_vla/$NAME; LOG=$R/logs
 OPENPI=~/ws_tony/openpi/.venv/bin/python; PY=~/miniconda3/envs/smolvla/bin/python; RTPY=~/miniconda3/envs/robotwin/bin/python
@@ -72,7 +78,7 @@ EOF
       echo "$(date +%T) states: $(ls $ROOT/robotwin_states/$TASK/*/states.npz | wc -l) replays" ;;
     lib)
       $RTPY scripts/smolvla/make_full_episode_library.py --raw "$RAW" --task $TASK --out $ROOT/skill_library_full \
-        --tag $TAG || fail lib ;;
+        --tag $TAG ${INSTR:+--instruction "$INSTR"} || fail lib ;;
     export)
       # 4) whole demos, world frame, continuous gripper command; --val-eps 999 = nothing held out
       HF_LEROBOT_HOME=data/smolvla $OPENPI scripts/pi05/export_pi05_skill_lerobot.py --libraries $ROOT/skill_library_full \

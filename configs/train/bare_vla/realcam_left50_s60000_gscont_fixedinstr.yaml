@@ -1,0 +1,43 @@
+# Left-arm-only bare SmolVLA, 50 demos x 60k steps, ONE FIXED INSTRUCTION (2026-11-25, user-requested): the same 50
+# left demos (demo_custom_fr3duo_soft_realcam_left_n50) and settings as realcam_left50_s60000_gscont.yaml, but every demo
+# is prompted "left arm: Pick up the mug and place inside the cardbox" (make_full_episode_library.py --instruction,
+# library tag full_episode_fixed_v1) instead of its own RoboTwin caption. Deploy with exactly that sentence.
+# Deploy frames as realcam50: ros_deploy frames.robotwin_rail_xyz [0.0, -0.475, 0.676667].
+# Pipeline: INSTR="Pick up the mug and place inside the cardbox" STAGES="lib export train" SIDE=left N=50 \
+#   NAME=realcam_left50_s60000_gscont_fixedinstr bash scripts/smolvla/run_bare_realcam.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/bare_vla_realcam_left50_fixedinstr_train
+  val_root: null                  # all 50 left demos train; offline eval below is a train-set fit check only
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous       # measured closedness 1 - opening / max_opening, as exported
+  closed_margin_m: 0.0005
+  gripper_action: continuous      # the demo command as closedness in [0, 1] (> 0.5 = close at deploy)
+  gripper_motion_eps_m: 0.0001
+  gripper_max_opening_m: 0.08
+  steps: 60000
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # action expert + projections trained, VLM frozen (lerobot defaults)
+  train_expert_only: 1
+  device: cuda:0                # GPU 1 trains realcam_left50_s60000_gscont at the same time
+  seed: 0
+  num_workers: 4
+  log_every: 10
+  save_every: 10000
+  run_dir: runs/smolvla/bare_vla/realcam_left50_s60000_gscont_fixedinstr
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py (train split: fit check, NOT held-out performance)
+  splits:
+    - train=data/smolvla/local/bare_vla_realcam_left50_fixedinstr_train
+  device: cuda:0
+  batch_size: 16
+  stride: 4
+  seed: 0

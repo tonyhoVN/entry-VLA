@@ -12,10 +12,13 @@
 #       # left-only scenes (2026-11-25): the task config of the 30 left demos (obj_side left, so every fresh seed puts
 #       # the mug left of the box and the oracle arm is always left); set name bare_ood_upright_left; fresh seeds must
 #       # avoid both the 50 mixed demos' and the 30 left demos' collection seeds
+#   INSTRUCTION="Pick up the mug and place inside the cardbox" ... bash scripts/smolvla/deploy_bare_realcam.sh
+#       # the text sent to the policy (default: run_robotwin_bare.py's "Put the mug in the rectangular box."); the
+#       # fixed-instruction models are tested with their one training instruction (2026-11-25)
 #
 # Outputs: $OUT/<scene>_t<k>.json + .mp4, summary.json; server log $OUT/server.log. Writes $OUT/done or $OUT/failed.
 set -uo pipefail
-GPU=${GPU:-0}; PORT=${PORT:-6160}; SEEDS=${SEEDS:-100-104}; TRIALS=${TRIALS:-2}; DRY=${DRY:-0}
+INSTRUCTION=${INSTRUCTION:-}; GPU=${GPU:-0}; PORT=${PORT:-6160}; SEEDS=${SEEDS:-100-104}; TRIALS=${TRIALS:-2}; DRY=${DRY:-0}
 CK=${CK:-runs/smolvla/bare_vla/realcam50_s10000_gscont/checkpoint_010000}
 # Stage 5 round 13 (continues the round numbering of runs/deploy/mug_cardbox/): one folder per model, as round 12
 SIDE=${SIDE:-}; SFX=${SIDE:+_$SIDE}
@@ -41,7 +44,7 @@ POL=(robotwin.task=place_mug_cardbox robotwin.task_config=$TASK_CFG robotwin.see
      robotwin.policy.kind=smolvla robotwin.policy.checkpoint=$CK robotwin.policy.frame=world
      robotwin.policy.gripper_state=continuous robotwin.policy.port=$PORT)
 run_sim() { env CUDA_VISIBLE_DEVICES=$GPU PATH=$(dirname $RTPY):$PATH $RTPY scripts/deploy/run_robotwin_bare.py \
-  --out "$OUT" --seeds "$SEEDS" --trials "$TRIALS" "$@" "${POL[@]}"; }
+  --out "$OUT" --seeds "$SEEDS" --trials "$TRIALS" ${INSTRUCTION:+--instruction "$INSTRUCTION"} "$@" "${POL[@]}"; }
 run_sim --dry-run > "$OUT/dryrun.log" 2>&1 || fail "dry-run (see $OUT/dryrun.log)"
 tail -2 "$OUT/dryrun.log"
 [ "$DRY" = 1 ] && exit 0

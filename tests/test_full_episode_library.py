@@ -47,3 +47,16 @@ def test_bad_arm_raises(tmp_path):
     except ValueError:
         return
     raise AssertionError("expected ValueError")
+
+
+def test_fixed_instruction_replaces_every_caption(tmp_path):
+    raw, out = str(tmp_path / "raw"), str(tmp_path / "lib")
+    _fake_raw(raw, ["left", "left"])
+    fixed = "Pick up the mug and place inside the cardbox"
+    lib = _load().episode_library(raw, 0, fixed)
+    assert lib["instruction"] == fixed and lib["source"]["instruction"].startswith("fixed")
+    subprocess.run([sys.executable, SCRIPT, "--raw", raw, "--task", "t", "--out", out, "--instruction", fixed,
+                    "--tag", "fixed_v1"], check=True)
+    for i in (0, 1):
+        p = os.path.join(out, "t", f"episode_{i:07d}", "fixed_v1", "skill_library.json")
+        assert json.load(open(p))["instruction"] == fixed
