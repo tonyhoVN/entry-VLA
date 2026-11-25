@@ -1820,3 +1820,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Same deploy on `checkpoint_060000`: 5/10 [0.24, 0.76] (10k: 3/10). Right arm 5/6 (seed 100 t1, 102 x2, 103 x2);
   left arm 0/4. Seed 104 (left): the predicate was true mid-trial in both trials (steps 167, 150), false at the end.
   Outputs: `runs/deploy/mug_cardbox/round13_bare_realcam/realcam50_s60000_gscont/bare_ood_upright/`.
+- **Left-only scenes (2026-11-25):** task-config `obj_side: left` (mug always left of the box). Same seeds 100-104 x 2,
+  but different layouts from the mixed set. 60k mixed model: 7/10 [0.40, 0.89] (fails: seed 100 x2, 101 t1). So the
+  earlier left 0/4 came from 2 specific scenes, not a general left-arm failure.
+  Outputs: `round13_bare_realcam/realcam50_s60000_gscont/bare_ood_upright_left/`.
+- **Left-only model (in progress):** 30 left demos (`demo_custom_fr3duo_soft_realcam_left_n30`, all 30 left-arm
+  verified from scene_info), `configs/train/bare_vla/realcam_left30_s40000_gscont.yaml`, then the same left-only test.
+  Chain in tmux window `left30`: `SIDE=left N=30 NAME=realcam_left30_s40000_gscont bash scripts/smolvla/run_bare_realcam.sh`.
