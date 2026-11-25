@@ -13,7 +13,8 @@
 set -uo pipefail
 GPU=${GPU:-0}; PORT=${PORT:-6160}; SEEDS=${SEEDS:-100-104}; TRIALS=${TRIALS:-2}; DRY=${DRY:-0}
 CK=${CK:-runs/smolvla/bare_vla/realcam50_s10000_gscont/checkpoint_010000}
-OUT=${OUT:-runs/deploy/mug_cardbox/bare_realcam50/$(basename "$(dirname "$CK")")_$(basename "$CK")/ood_upright}
+# Stage 5 round 13 (continues the round numbering of runs/deploy/mug_cardbox/): one folder per model, as round 12
+OUT=${OUT:-runs/deploy/mug_cardbox/round13_bare_realcam/$(basename "$(dirname "$CK")")/bare_ood_upright}
 PY=~/miniconda3/envs/smolvla/bin/python; RTPY=~/miniconda3/envs/robotwin/bin/python
 TASK_CFG=demo_robodojo_fr3duo_soft_realcam    # the scene the 50 demos were collected in (box_y_shift, obj_in_head_view)
 SEED_FILE=data/raw/robotwin/demo_custom_fr3duo_soft_realcam_n50/place_mug_cardbox/fr3_duo_soft_realcam/seed.txt
