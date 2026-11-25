@@ -77,7 +77,9 @@ EOF
       tail -3 "$LOG/train_dryrun.log"
       [ "$DRY" = 1 ] && exit 0
       $PY scripts/smolvla/train_smolvla_skill.py --config $CFG > "$LOG/train.log" 2>&1 || fail train
-      $PY scripts/smolvla/eval_smolvla_skill_offline.py --config $CFG --checkpoint "$R/checkpoint_010000" \
+      # offline fit check on the final checkpoint (train.steps of the config: 10000, or 60000 for NAME=realcam50_s60000_gscont)
+      STEPS=$(awk '/^  steps:/ {print $2; exit}' "$CFG")
+      $PY scripts/smolvla/eval_smolvla_skill_offline.py --config $CFG --checkpoint "$R/checkpoint_$(printf %06d "$STEPS")" \
         > "$LOG/eval.log" 2>&1 || fail eval ;;
     *) fail "unknown stage $st" ;;
   esac
