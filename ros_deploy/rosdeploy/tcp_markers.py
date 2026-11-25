@@ -10,7 +10,9 @@ controllers.cartesian_target_topic. One visualization_msgs/MarkerArray per chunk
              that will be executed (n_action_steps from the first queued one) are larger
   path       the interpolated targets that go to the controller (every control_dt_s; drawn every `path_stride`-th),
              yellow line strip; only these poses are commanded
-  current    the arm's measured hand_tcp when the chunk was made (white sphere)
+  current    the arm's measured hand_tcp when the chunk was made (white sphere, 3 cm)
+  jump       magenta line from that measured hand_tcp to the first executed waypoint (a long line = the chunk starts
+             far from the arm, e.g. a frames config that does not match the checkpoint)
   label      text over the last executed waypoint: "<arm> query <q>: waypoints <a>..<b> of <H>"
 RViz: Add -> MarkerArray, topic /entry_vla/vla_tcp_targets, Fixed Frame rail_link.
 """
@@ -70,10 +72,14 @@ def marker_specs(T_wp: np.ndarray, first: int, n_exec: int, closed: Sequence[flo
         idx = sorted(set(range(0, len(P), max(int(path_stride), 1))) | {len(P) - 1})
         specs.append({"ns": "path", "id": 0, "type": "line_strip", "points": P[idx], "color": PATH_RGBA,
                       "scale": (0.004, 0.0, 0.0)})
-    # 4) where the arm was when the chunk was made
+    # 4) where the arm was when the chunk was made, and the jump from there to the first executed waypoint
     if T_now is not None:
-        specs.append({"ns": "current", "id": 0, "type": "sphere", "points": np.asarray(T_now, float)[None, :3, 3],
-                      "color": (1.0, 1.0, 1.0, 0.9), "scale": (0.02, 0.02, 0.02)})
+        p_now = np.asarray(T_now, float)[:3, 3]
+        specs.append({"ns": "current", "id": 0, "type": "sphere", "points": p_now[None],
+                      "color": (1.0, 1.0, 1.0, 0.9), "scale": (0.03, 0.03, 0.03)})
+        if hi > lo:
+            specs.append({"ns": "jump", "id": 0, "type": "line_strip", "points": np.stack([p_now, T_wp[lo, :3, 3]]),
+                          "color": (1.0, 0.0, 1.0, 1.0), "scale": (0.004, 0.0, 0.0)})
     # 5) label over the last executed waypoint
     if label and hi > lo:
         specs.append({"ns": "label", "id": 0, "type": "text", "points": (T_wp[hi - 1, :3, 3] + [0, 0, 0.05])[None],

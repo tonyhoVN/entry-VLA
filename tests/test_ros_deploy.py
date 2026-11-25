@@ -665,7 +665,8 @@ def test_tcp_marker_specs_executed_range_and_path():
     assert closed.min() == 0.0 and closed.max() == 1.0                 # clipped to [0, 1]
     S = {s["ns"]: s for s in marker_specs(T, first=1, n_exec=3, closed=closed, fine=fine, T_now=np.eye(4),
                                           label="q0", axis_len=0.03, path_stride=10)}
-    assert set(S) == {"waypoints", "gripper", "path", "current", "label"}
+    assert set(S) == {"waypoints", "gripper", "path", "current", "jump", "label"}
+    np.testing.assert_allclose(S["jump"]["points"], [[0, 0, 0], [0.01, 0, 0]])     # measured TCP -> waypoint 1
     wp = S["waypoints"]
     assert len(wp["points"]) == 6 * 6                                  # all 6 waypoints: 3 axes x 2 ends each
     assert (wp["colors"][:, 3] == 1.0).all()                           # all opaque
