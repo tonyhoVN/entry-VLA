@@ -1808,3 +1808,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Bare-VLA notebook: new Stage 2b (preview, then step). No IK, no robot animation.
 - Tested: marker layout unit tests (numpy) and a MarkerArray build with ROS Humble messages. Not run with RViz or a
   robot.
+
+## Realcam bare SmolVLA: RoboTwin OOD-upright deploy + 60k run (2026-11-24, user-requested)
+- **Deploy:** `scripts/smolvla/deploy_bare_realcam.sh` (server + sim on GPU 0). Checkpoint
+  `realcam50_s10000_gscont/checkpoint_010000`, realcam scene, upright mug, fresh seeds 100-104 x 2 trials, same bare
+  protocol (ready start, LABELLED ORACLE arm, generic instruction, 8/16 steps, 600 steps, predicate at the end).
+- **Result (RoboTwin sim, RGB):** 3/10 [0.11, 0.60]. Successes: seed 100 (both trials, right arm), seed 103 t0 (right).
+  All 4 left-arm trials (seeds 101, 104) failed. Outputs on the server:
+  `runs/deploy/mug_cardbox/bare_realcam50/realcam50_s10000_gscont_checkpoint_010000/ood_upright/`.
+- **Training:** `configs/train/bare_vla/realcam50_s60000_gscont.yaml` started on GPU 1 (tmux window `rc60k`). This is a
+  fresh 60k run, not a resume (there is no resume option). Pending: run the same deploy on its final checkpoint with
+  `CK=runs/smolvla/bare_vla/realcam50_s60000_gscont/checkpoint_060000 bash scripts/smolvla/deploy_bare_realcam.sh`.
