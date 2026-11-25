@@ -1824,6 +1824,9 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   but different layouts from the mixed set. 60k mixed model: 7/10 [0.40, 0.89] (fails: seed 100 x2, 101 t1). So the
   earlier left 0/4 came from 2 specific scenes, not a general left-arm failure.
   Outputs: `round13_bare_realcam/realcam50_s60000_gscont/bare_ood_upright_left/`.
-- **Left-only model (in progress):** 30 left demos (`demo_custom_fr3duo_soft_realcam_left_n30`, all 30 left-arm
-  verified from scene_info), `configs/train/bare_vla/realcam_left30_s40000_gscont.yaml`, then the same left-only test.
-  Chain in tmux window `left30`: `SIDE=left N=30 NAME=realcam_left30_s40000_gscont bash scripts/smolvla/run_bare_realcam.sh`.
+- **Left-only model, 30 demos x 40k:** `realcam_left30_s40000_gscont` (30 left demos, all left-arm verified). Same
+  left-only test: 0/10 [0, 0.28]; predicate true mid-trial in 2 (seed 101 t1, 104 t0), false at the end. The mixed
+  60k model (50 demos, 20 left) did 7/10 on these scenes, so fewer, one-arm demos did not help.
+- **Left-only model, 50 demos x 60k (in progress):** `configs/train/bare_vla/realcam_left50_s60000_gscont.yaml`; same
+  demo count and steps as the mixed 60k model. Chain in tmux window `left50`:
+  `SIDE=left N=50 NAME=realcam_left50_s60000_gscont bash scripts/smolvla/run_bare_realcam.sh`, then the left-only test.

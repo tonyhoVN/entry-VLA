@@ -23,9 +23,11 @@ OUT=${OUT:-runs/deploy/mug_cardbox/round13_bare_realcam/$(basename "$(dirname "$
 PY=~/miniconda3/envs/smolvla/bin/python; RTPY=~/miniconda3/envs/robotwin/bin/python
 RAWR=data/raw/robotwin; EMB=place_mug_cardbox/fr3_duo_soft_realcam
 # scene: the task config the demos were collected in (box_y_shift, obj_in_head_view; + obj_side for SIDE=left)
+# (the left_n30 config gives the same scenes as left_n50: only episode_num differs, the test uses fresh seeds)
 if [ -z "$SIDE" ]; then TASK_CFG=demo_robodojo_fr3duo_soft_realcam; else TASK_CFG=demo_custom_fr3duo_soft_realcam${SFX}_n30; fi
 SEED_FILE=$RAWR/demo_custom_fr3duo_soft_realcam_n50/$EMB/seed.txt
-SEED_FILES="$SEED_FILE $RAWR/demo_custom_fr3duo_soft_realcam_left_n30/$EMB/seed.txt"   # every realcam collection
+# every realcam collection (n50 mixed, left_n30, left_n50, ...): a test seed must be none of their seeds
+SEED_FILES=$(ls $RAWR/demo_custom_fr3duo_soft_realcam*/$EMB/seed.txt 2>/dev/null)
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 mkdir -p "$OUT"; rm -f "$OUT/done" "$OUT/failed"
 fail() { echo "FAILED: $* $(date)" | tee -a "$OUT/failed"; [ -n "${SPID:-}" ] && kill "$SPID" 2>/dev/null; exit 1; }
