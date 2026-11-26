@@ -1827,11 +1827,16 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - **Left-only model, 30 demos x 40k:** `realcam_left30_s40000_gscont` (30 left demos, all left-arm verified). Same
   left-only test: 0/10 [0, 0.28]; predicate true mid-trial in 2 (seed 101 t1, 104 t0), false at the end. The mixed
   60k model (50 demos, 20 left) did 7/10 on these scenes, so fewer, one-arm demos did not help.
-- **Left-only model, 50 demos x 60k (in progress):** `configs/train/bare_vla/realcam_left50_s60000_gscont.yaml`; same
-  demo count and steps as the mixed 60k model. Chain in tmux window `left50`:
-  `SIDE=left N=50 NAME=realcam_left50_s60000_gscont bash scripts/smolvla/run_bare_realcam.sh`, then the left-only test.
-- **Left-only, 50 demos x 60k, one fixed instruction (in progress):** same 50 left demos, every prompt
+- **Left-only model, 50 demos x 60k:** `realcam_left50_s60000_gscont` (per-demo captions). Left-only test: 2/10.
+- **Left-only, 50 demos x 60k, one fixed instruction:** same 50 left demos, every prompt
   `left arm: Pick up the mug and place inside the cardbox` (`make_full_episode_library.py --instruction`, tag
-  `full_episode_fixed_v1`, export `bare_vla_realcam_left50_fixedinstr_train`, 1 task, 50 episodes, 7401 frames verified).
-  Config `realcam_left50_s60000_gscont_fixedinstr.yaml` on GPU 0 (GPU 1 trains the per-caption left50 run). Tmux window
-  `left50fix`, then the left-only test with that same sentence (`deploy_bare_realcam.sh INSTRUCTION=...`).
+  `full_episode_fixed_v1`, 1 task, 50 episodes, 7401 frames verified). Left-only test with that sentence: 10/10.
+  Caveat: the per-caption model was tested with the generic "Put the mug in the rectangular box.", the fixed model
+  with its exact training sentence, so instruction match and caption diversity are confounded.
+  Outputs: `round13_bare_realcam/realcam_left50_s60000_gscont[_fixedinstr]/bare_ood_upright_left/`.
+- **Fixed-instruction data scaling (2026-11-26, in progress):** `realcam_left30_s40000_gscont_fixedinstr` (30 left
+  demos, GPU 0, tmux `left30fix`) and `realcam_left15_s20000_gscont_fixedinstr` (first 15 of the same 30, nested, via
+  `run_bare_realcam.sh SRC_N=30 N=15` -> export `--max-train-eps 15`; GPU 1, tmux `left15fix`). Training only; the
+  left-only test is not chained. Test command per model (PORT distinct if run together):
+  `SIDE=left INSTRUCTION="Pick up the mug and place inside the cardbox" CK=runs/smolvla/bare_vla/<name>/checkpoint_<steps>
+  bash scripts/smolvla/deploy_bare_realcam.sh`.
