@@ -9,12 +9,20 @@
 # Server, entry-VLA root, inside tmux:   bash scripts/pi05/run_bare_pi05.sh
 #   N=15 STEPS=20000 LORA=1 bash scripts/pi05/run_bare_pi05.sh     (LoRA, 15 demos, 20k steps)
 #   STAGES="train eval" (default)  DRY=1 only validates the config (no weights, no training)
+#   REPO=local/bare_vla_realcam_left50_fixedinstr_train CFG=pi05_bare_realcam EXP=realcam_left50_s10000_fixedinstr \
+#     STEPS=10000 EVAL_SPLITS="train=local/bare_vla_realcam_left50_fixedinstr_train" bash scripts/pi05/run_bare_pi05.sh
+#            # any other export (2026-11-27): REPO = train export, CFG / EXP = checkpoint folder names, EVAL_SPLITS =
+#            # space-separated name=repo pairs for the offline eval (an export with no held-out split: its train set,
+#            # a fit check only)
 # Everything goes into runs/pi05/bare_vla/: checkpoints/<CFG>/<EXP>/<step>/, assets (norm stats), logs/, eval_*.
 set -uo pipefail
 STAGES=${STAGES:-train eval}; DRY=${DRY:-0}
 # N demos (15 | 30 | 45, the nested train exports), STEPS, LORA=1: LoRA on both Gemmas (SigLIP + projections still train)
 N=${N:-45}; STEPS=${STEPS:-60000}; LORA=${LORA:-0}
-EXP=mug51_n${N}_s${STEPS}$([ "$LORA" = 1 ] && echo _lora); CFG=pi05_bare_mug51
+EXP=${EXP:-mug51_n${N}_s${STEPS}$([ "$LORA" = 1 ] && echo _lora)}; CFG=${CFG:-pi05_bare_mug51}
+# train export and offline-eval exports (defaults: the mug51 nested exports + their held-out val / test)
+REPO=${REPO:-local/bare_vla_mug51_train_n$N}
+EVAL_SPLITS=${EVAL_SPLITS:-val=local/bare_vla_mug51_val test=local/bare_vla_mug51_test}
 LORA_ARG=(); [ "$LORA" = 1 ] && LORA_ARG=(--lora)
 OUT=runs/pi05/bare_vla; LOG=$OUT/logs/$EXP
 OPENPI_PY=~/ws_tony/openpi/.venv/bin/python
@@ -24,7 +32,7 @@ mkdir -p "$LOG"; rm -f "$LOG/done" "$LOG/failed"
 fail() { echo "FAILED: $* $(date)" | tee -a "$LOG/failed"; exit 1; }
 
 # common training/eval arguments (bs 32, horizon 16 = ~1 s at 0.06 s/step, as the SmolVLA runs)
-ARGS=(--config-name $CFG --exp-name $EXP --repo-id local/bare_vla_mug51_train_n$N --cameras wrist,head
+ARGS=(--config-name $CFG --exp-name $EXP --repo-id $REPO --cameras wrist,head
       --action-horizon 16 --batch-size 32 --steps $STEPS --save-interval 10000 --out $OUT "${LORA_ARG[@]}")
 
 for st in $STAGES; do
@@ -36,11 +44,12 @@ for st in $STAGES; do
       [ "$DRY" = 1 ] && exit 0
       $OPENPI_PY scripts/pi05/train_pi05.py "${ARGS[@]}" > "$LOG/train.log" 2>&1 || fail train ;;
     eval)
-      # offline H-step chunk error of the final checkpoint on the held-out val and test episodes
-      for sp in val test; do
+      # offline H-step chunk error of the final checkpoint on each EVAL_SPLITS export (name=repo)
+      for pair in $EVAL_SPLITS; do
+        sp=${pair%%=*}
         $OPENPI_PY scripts/pi05/eval_pi05_skill_offline.py --ckpt-root $OUT/checkpoints/$CFG/$EXP \
-          --steps $((STEPS - 1)) --config-name $CFG --repo-id local/bare_vla_mug51_train_n$N \
-          --val-repo-id local/bare_vla_mug51_$sp --cameras wrist,head --stride 1 --action-horizon 16 "${LORA_ARG[@]}" \
+          --steps $((STEPS - 1)) --config-name $CFG --repo-id $REPO \
+          --val-repo-id ${pair#*=} --cameras wrist,head --stride 1 --action-horizon 16 "${LORA_ARG[@]}" \
           --out $OUT/eval_${EXP}_$sp.json >"$LOG/eval_$sp.log" 2>&1 || fail "eval $sp"
       done ;;
     *) fail "unknown stage $st" ;;
