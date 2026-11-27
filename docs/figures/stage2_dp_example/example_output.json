@@ -1,0 +1,196 @@
+{
+  "provenance": "Synthetic inputs; actual repository matcher and costs",
+  "num_frames": 120,
+  "skills": [
+    {
+      "id": "S1",
+      "order": 1,
+      "skill": "open",
+      "kind": "contact",
+      "object": "drawer",
+      "target": null,
+      "arm": "left",
+      "claims": {
+        "left": {
+          "start_frame": 70,
+          "end_frame": 90
+        }
+      }
+    },
+    {
+      "id": "S2",
+      "order": 2,
+      "skill": "pick_up",
+      "kind": "grasp",
+      "object": "mug",
+      "target": null,
+      "arm": "left",
+      "claims": {
+        "left": {
+          "start_frame": 35,
+          "end_frame": 50
+        }
+      }
+    },
+    {
+      "id": "S3",
+      "order": 3,
+      "skill": "insert",
+      "kind": "place",
+      "object": "mug",
+      "target": "drawer",
+      "arm": "left",
+      "claims": {
+        "left": {
+          "start_frame": 51,
+          "end_frame": 65
+        }
+      }
+    },
+    {
+      "id": "S4",
+      "order": 4,
+      "skill": "press",
+      "kind": "contact",
+      "object": "button",
+      "target": null,
+      "arm": "right",
+      "claims": {
+        "right": {
+          "start_frame": 45,
+          "end_frame": 55
+        }
+      }
+    },
+    {
+      "id": "S5",
+      "order": 5,
+      "skill": "close",
+      "kind": "contact",
+      "object": "drawer",
+      "target": null,
+      "arm": "left",
+      "claims": {
+        "left": {
+          "start_frame": 70,
+          "end_frame": 90
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "kind": "contact",
+      "arm": "left",
+      "object": "drawer",
+      "s": 10,
+      "e": 30,
+      "iid": "left:0"
+    },
+    {
+      "kind": "grasp",
+      "arm": "left",
+      "object": "mug",
+      "s": 40,
+      "e": 50,
+      "iid": "left:1"
+    },
+    {
+      "kind": "place",
+      "arm": "left",
+      "object": "mug",
+      "s": 60,
+      "e": 65,
+      "iid": "left:1"
+    },
+    {
+      "kind": "contact",
+      "arm": "right",
+      "object": "button",
+      "s": 45,
+      "e": 55,
+      "iid": "right:0"
+    },
+    {
+      "kind": "contact",
+      "arm": "left",
+      "object": "drawer",
+      "s": 70,
+      "e": 90,
+      "iid": "left:2"
+    }
+  ],
+  "units": [
+    [
+      "single",
+      [
+        0
+      ]
+    ],
+    [
+      "pickplace",
+      [
+        1,
+        2
+      ]
+    ],
+    [
+      "single",
+      [
+        3
+      ]
+    ],
+    [
+      "single",
+      [
+        4
+      ]
+    ]
+  ],
+  "costs": [
+    [
+      90.0,
+      null,
+      null,
+      300.0,
+      0.0
+    ],
+    [
+      null,
+      0.0,
+      null,
+      null,
+      null
+    ],
+    [
+      null,
+      null,
+      0.0,
+      null,
+      null
+    ],
+    [
+      310.0,
+      null,
+      null,
+      0.0,
+      310.0
+    ],
+    [
+      90.0,
+      null,
+      null,
+      300.0,
+      0.0
+    ]
+  ],
+  "matches": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "dp_cost": 90,
+  "greedy_path_cost": 450
+}

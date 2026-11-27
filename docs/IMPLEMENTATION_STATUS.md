@@ -1840,3 +1840,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   left-only test is not chained. Test command per model (PORT distinct if run together):
   `SIDE=left INSTRUCTION="Pick up the mug and place inside the cardbox" CK=runs/smolvla/bare_vla/<name>/checkpoint_<steps>
   bash scripts/smolvla/deploy_bare_realcam.sh`.
+
+### Stage 2 DP explanatory example (2026-11-26)
+- Added `docs/figures/stage2_dp_example/`: multi-skill, two-arm DP illustration (PNG/editable SVG), generator, exact synthetic inputs/actual matcher output, and method explanation. Demonstrates pick/place grouping, independent arm clocks, and global cost 90 vs a tempting path costing 450. No support signal; resolved object IDs assumed.
+- Checked: actual `match_skills` assignment, local costs, total cost and absence of second-pass recovery via assertions; figure visually inspected. Core matching source unchanged. No simulator/model/training/full evaluation. No blockers or pending commands.
