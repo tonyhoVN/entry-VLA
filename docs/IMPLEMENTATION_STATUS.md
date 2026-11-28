@@ -1845,15 +1845,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 - Added `docs/figures/stage2_dp_example/`: multi-skill, two-arm DP illustration (PNG/editable SVG), generator, exact synthetic inputs/actual matcher output, and method explanation. Demonstrates pick/place grouping, independent arm clocks, and global cost 90 vs a tempting path costing 450. No support signal; resolved object IDs assumed.
 - Checked: actual `match_skills` assignment, local costs, total cost and absence of second-pass recovery via assertions; figure visually inspected. Core matching source unchanged. No simulator/model/training/full evaluation. No blockers or pending commands.
 
-## Bare pi0.5 on the 50 left realcam demos, 10k steps (2026-11-27, user-requested): training
-- Full fine-tune of `pi05_base` (no LoRA), the SmolVLA 10/10 model's data: export
-  `local/bare_vla_realcam_left50_fixedinstr_train` (50 left demos, world frame, one prompt "left arm: Pick up the mug
-  and place inside the cardbox", continuous gripper state and action as exported), bs 32, horizon 16, wrist + head.
+## Bare pi0.5 LoRA on the 50 left realcam demos, 10k steps (2026-11-27, user-requested): training
+- LoRA on both Gemmas of `pi05_base` (SigLIP + projections also train; as `mug51_n15_s20000_lora`). A full fine-tune
+  was started first and stopped by the user at step ~190; its outputs were deleted.
+- Data: the SmolVLA 10/10 model's export `local/bare_vla_realcam_left50_fixedinstr_train` (50 left demos, world frame,
+  one prompt "left arm: Pick up the mug and place inside the cardbox", continuous gripper state and action as
+  exported), bs 32, horizon 16, wrist + head.
 - `scripts/pi05/run_bare_pi05.sh` gains `REPO`, `CFG`, `EXP`, `EVAL_SPLITS` overrides (defaults unchanged). Command
   (server GPU 0, tmux `pi05left50`; dry-run passed):
-  `GPU=0 REPO=local/bare_vla_realcam_left50_fixedinstr_train CFG=pi05_bare_realcam EXP=realcam_left50_s10000_fixedinstr
-  STEPS=10000 EVAL_SPLITS="train=local/bare_vla_realcam_left50_fixedinstr_train" bash scripts/pi05/run_bare_pi05.sh`
-- Outputs `runs/pi05/bare_vla/checkpoints/pi05_bare_realcam/realcam_left50_s10000_fixedinstr/{9999}`; offline eval on
-  the train set only (fit check). No sim test chained. Earlier pi0.5 runs went 4.2-4.6 s/step (~12 h for 10k).
+  `GPU=0 LORA=1 REPO=local/bare_vla_realcam_left50_fixedinstr_train CFG=pi05_bare_realcam
+  EXP=realcam_left50_s10000_fixedinstr_lora STEPS=10000 EVAL_SPLITS="train=local/bare_vla_realcam_left50_fixedinstr_train"
+  bash scripts/pi05/run_bare_pi05.sh`
+- Outputs `runs/pi05/bare_vla/checkpoints/pi05_bare_realcam/realcam_left50_s10000_fixedinstr_lora/9999`; offline eval
+  on the train set only (fit check). No sim test chained.
 - SmolVLA `realcam_left30_s40000_gscont_fixedinstr` and `realcam_left15_s20000_gscont_fixedinstr` finished (done);
   not sim-tested yet.
