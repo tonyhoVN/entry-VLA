@@ -282,17 +282,19 @@ def check_token_order(runner, img_hw):
 # ----------------------------------------------------------------------------------------------------------------
 # Plots
 # ----------------------------------------------------------------------------------------------------------------
-def overlay(ax, img, amap, vmax, regions, title):
-    """Image the model saw (padded canvas) + attention per token, nearest-upsampled so cells stay visible; the table
-    line (bg/scene boundary) is drawn in cyan."""
+def overlay(ax, img, amap, vmax, regions, title, crop=(0, 0)):
+    """Image the model saw + attention per token, nearest-upsampled so cells stay visible; the table line
+    (bg/scene boundary) is drawn in cyan. crop = (pad_top, pad_left): drop the black padding of the canvas from
+    both the image and the upsampled map, so only the original picture is shown."""
     from matplotlib import cm
+    pt, pl = crop
     up = np.kron(amap, np.ones((CANVAS // amap.shape[0], CANVAS // amap.shape[1])))
-    ax.imshow(img)
-    ax.imshow(cm.inferno(np.clip(up / vmax, 0, 1)), alpha=0.55)
+    ax.imshow(img[pt:, pl:])
+    ax.imshow(cm.inferno(np.clip(up[pt:, pl:] / vmax, 0, 1)), alpha=0.55)
     cell = CANVAS // amap.shape[0]
     for r in range(amap.shape[0] - 1):                        # boundary between a 'bg' row and a 'scene' row
         if (regions[r] == "bg").any() and (regions[r + 1] == "scene").all():
-            ax.axhline((r + 1) * cell - 0.5, color="cyan", lw=1, ls="--")
+            ax.axhline((r + 1) * cell - pt - 0.5, color="cyan", lw=1, ls="--")
     ax.set_title(title, fontsize=8)
     ax.axis("off")
 
@@ -302,6 +304,10 @@ def main():
     ap.add_argument("--config", default=None, help="required unless --plot-only")
     ap.add_argument("--plot-only", default=None, metavar="OUT",
                     help="only draw the figures from OUT/summary.json + arrays.npz (needs matplotlib, no model)")
+    ap.add_argument("--show-padding", action="store_true",
+                    help="figures: keep the black letterbox padding (default: original image area only)")
+    ap.add_argument("--ablation-panels", action="store_true",
+                    help="figures: add the background-painted head / wrist panels (default: original images only)")
     ap.add_argument("--checkpoint", default=None, help="override config checkpoint")
     ap.add_argument("--device", default=None, help="override config device (cpu or cuda:N)")
     ap.add_argument("--seed", type=int, default=None, help="override config noise seed")
@@ -310,7 +316,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="config, sample files, checkpoint metadata only")
     a = ap.parse_args()
     if a.plot_only:
-        make_figures(a.plot_only)
+        make_figures(a.plot_only, a.show_padding, a.ablation_panels)
         return
     if not a.config:
         raise SystemExit("--config is required (or --plot-only OUT)")
@@ -440,10 +446,10 @@ def main():
     except ImportError:
         print(f"matplotlib missing in this env: copy {out} and run --plot-only {out} where it is installed")
         return
-    make_figures(out)
+    make_figures(out, a.show_padding, a.ablation_panels)
 
 
-def make_figures(out):
+def make_figures(out, show_padding=False, ablation_panels=False):
     """All figures from summary.json + arrays.npz. One shared colour scale (99th percentile of every token
     attention, all frames, head and wrist) so sim and real panels compare directly."""
     import matplotlib
@@ -456,22 +462,33 @@ def make_figures(out):
     regions = cell_regions(grid, *hw, bg_frac)                  # same for head and wrist (same size)
     allv = np.concatenate([arr[f"{i}/map_{c}"].ravel() for i in range(len(results)) for c in ("head", "wrist")])
     vmax = float(np.percentile(allv, 99))
+    # crop: the letterbox padding (top rows for 240 x 320) is not part of the camera image; its attention share is
+    # still reported in the titles and summary.json
+    _, pt, pl, _, _ = pad_geometry(*hw)
+    crop = (0, 0) if show_padding else (pt, pl)
+    # the colour scale ignores padding tokens when they are not shown
+    if not show_padding:
+        keep = (regions != "pad").ravel()
+        allv = np.concatenate([arr[f"{i}/map_{c}"].ravel()[keep] for i in range(len(results))
+                               for c in ("head", "wrist")])
+        vmax = float(np.percentile(allv, 99))
 
     # per frame: head, wrist, and (if run) the same with the head background painted
     for i, r in enumerate(results):
-        abl = f"{i}/map_abl_head" in arr.files
+        abl = ablation_panels and f"{i}/map_abl_head" in arr.files
         ncol = 4 if abl else 2
-        fig, axs = plt.subplots(1, ncol, figsize=(3.2 * ncol, 3.6))
+        fig, axs = plt.subplots(1, ncol, figsize=(3.2 * ncol, 3.0 if crop[0] else 3.6))
         o = r["original"]
         overlay(axs[0], arr[f"{i}/disp_head"], arr[f"{i}/map_head"], vmax, regions,
-                f"head  (bg {o['region_share']['head']['bg']:.2f}, pad {o['region_share']['head']['pad']:.2f})")
-        overlay(axs[1], arr[f"{i}/disp_wrist"], arr[f"{i}/map_wrist"], vmax, regions, "wrist")
+                f"head  (bg {o['region_share']['head']['bg']:.2f}, pad {o['region_share']['head']['pad']:.2f})", crop=crop)
+        overlay(axs[1], arr[f"{i}/disp_wrist"], arr[f"{i}/map_wrist"], vmax, regions, "wrist", crop=crop)
         if abl:
             e = r["ablation_effect"]
             overlay(axs[2], arr[f"{i}/disp_abl_head"], arr[f"{i}/map_abl_head"], vmax, regions,
                     f"head, bg painted: dxyz {e['mean_dxyz_m'] * 100:.1f} cm\n"
-                    f"(noise {r['noise_baseline']['mean_dxyz_m'] * 100:.1f} cm)")
-            overlay(axs[3], arr[f"{i}/disp_wrist"], arr[f"{i}/map_abl_wrist"], vmax, regions, "wrist (input unchanged)")
+                    f"(noise {r['noise_baseline']['mean_dxyz_m'] * 100:.1f} cm)", crop=crop)
+            overlay(axs[3], arr[f"{i}/disp_wrist"], arr[f"{i}/map_abl_wrist"], vmax, regions, 
+                    "wrist (input unchanged)", crop=crop)
         pf = o["prefix_fraction"]
         fig.suptitle(f"{r['label']}   prefix share: head {pf['head']:.2f}  wrist {pf['wrist']:.2f}  "
                      f"lang {pf['language']:.2f}  state {pf['state']:.2f}", fontsize=8)
@@ -482,8 +499,8 @@ def make_figures(out):
     # all frames, one figure, shared scale
     fig, axs = plt.subplots(len(results), 2, figsize=(6.4, 3.2 * len(results)), squeeze=False)
     for i, r in enumerate(results):
-        overlay(axs[i, 0], arr[f"{i}/disp_head"], arr[f"{i}/map_head"], vmax, regions, f"{r['label']} head")
-        overlay(axs[i, 1], arr[f"{i}/disp_wrist"], arr[f"{i}/map_wrist"], vmax, regions, "wrist")
+        overlay(axs[i, 0], arr[f"{i}/disp_head"], arr[f"{i}/map_head"], vmax, regions, f"{r['label']} head", crop=crop)
+        overlay(axs[i, 1], arr[f"{i}/disp_wrist"], arr[f"{i}/map_wrist"], vmax, regions, "wrist", crop=crop)
     fig.suptitle(f"action->image attention, shared scale (vmax {vmax:.2e} per token)", fontsize=9)
     fig.tight_layout()
     fig.savefig(os.path.join(out, "summary_maps.png"), dpi=90)
