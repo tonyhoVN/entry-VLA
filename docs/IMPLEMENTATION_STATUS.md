@@ -1860,3 +1860,18 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   on the train set only (fit check). No sim test chained.
 - SmolVLA `realcam_left30_s40000_gscont_fixedinstr` and `realcam_left15_s20000_gscont_fixedinstr` finished (done);
   not sim-tested yet.
+## SmolVLA action->image attention, sim vs real deploy (2026-11-27, user-requested)
+- `scripts/visualization/smolvla_attention_maps.py` + `configs/visualization/smolvla_attention_realcam_left50.yaml`:
+  records the 16 action tokens' softmax over the 177 prefix keys (wrist 64, head 64, language 48, state 1) in all
+  160 expert attention calls (10 steps x 16 layers), maps each image's 8 x 8 token grid onto the padded 512 canvas,
+  and re-runs each frame with the head background (rows above 0.5 H) painted the median sim wall colour, compared
+  with a second noise seed. Requests go through the policy server's own `Runner`. The smolvla env has no
+  matplotlib: compute on the server, then `--plot-only OUT` locally (entryvla env).
+- Run (8 frames: sim ep 0/3 frames 0/32; real runs 20261127_174934 / _181801 calls 0/2), checkpoint
+  `realcam_left50_s60000_gscont_fixedinstr/checkpoint_060000`, cuda:1. Token-grid order check passed.
+  Outputs `runs/attention/smolvla_realcam_left50_fixedinstr/` (local copy and server).
+- Result: head-image attention on background is 0.21-0.27 real vs 0.23-0.24 sim; modality and per-layer shares
+  are nearly the same. Painting the background moves the chunk 0.25-0.46 cm (noise 0.20-0.34 cm), sim 0.07-0.11 cm.
+  The head attention peaks on the mug and box cells in both. So the background does not explain the real failures.
+  8 frames, 1 seed, attention != influence (language 35-41 % and padding 11-14 % act as sinks).
+- Tests: `tests/test_smolvla_attention_maps.py` (5 offline, pass locally and on server).

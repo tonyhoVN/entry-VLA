@@ -1,0 +1,33 @@
+# Action->image attention, sim vs real, for the bare SmolVLA deployed on the real robot (2026-11-27, user-requested).
+# scripts/visualization/smolvla_attention_maps.py --config this file (server, smolvla env, HF_HUB_OFFLINE=1).
+# Phase-matched pairs: real call k starts at policy step 16k, so sim frame 16k is the same point in the demo clock.
+checkpoint: runs/smolvla/bare_vla/realcam_left50_s60000_gscont_fixedinstr/checkpoint_060000
+device: cuda:1
+seed: 0                       # flow-matching noise seed (seed + 1 = the noise baseline)
+image_hw: [240, 320]          # served / trained image size (smolvla_io.IMAGE_HW)
+out: runs/attention/smolvla_realcam_left50_fixedinstr
+
+# Head-image rows above this fraction of the height are "background" (behind the table edge). Real /ego table edge
+# ~0.53, sim ~0.56; 0.5 keeps the line inside the background and equals 3 of the 6 non-padding token rows.
+background_rows_frac: 0.5
+
+ablation:
+  enabled: true
+  fill_rgb: auto              # auto = median sim head-background pixel; or [r, g, b]
+
+sim:
+  root: data/smolvla/local/bare_vla_realcam_left50_fixedinstr_train   # the checkpoint's training export
+  samples:
+    - {episode: 0, frame: 0}    # ready pose (all demos start here)
+    - {episode: 0, frame: 32}   # approach
+    - {episode: 3, frame: 0}
+    - {episode: 3, frame: 32}
+
+real:
+  runs_dir: runs/ros_deploy/bare_vla
+  jpeg_quality: 95              # smolvla_policy_server.py default (--jpeg-quality)
+  samples:
+    - {run: "20261127_174934", call: 0}   # started at the ready pose (in-distribution state)
+    - {run: "20261127_174934", call: 2}
+    - {run: "20261127_181801", call: 0}   # started near the mug
+    - {run: "20261127_181801", call: 2}
