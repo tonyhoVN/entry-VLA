@@ -1638,14 +1638,17 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `runs/smolvla/bare_vla/real24_s10000_gscont/` (checkpoints 2500-10000). Train-set fit (NOT held-out), ckpt 10000,
   stride 4: H=16 chunk pos 0.90 cm / rot 1.1 deg / gripper 0.995 (hold-pose baseline 3.27 cm / 3.8 deg / 0.91).
   Not deployed; the ROS deploy notebook for bare VLA (`bare_vla_task_mug_cardbox.yaml`) is not yet pointed at it.
-- **Bare pi0.5 LoRA on the same 24 demos (user, 2026-11-30): RUNNING** on server GPU 1, tmux window `pi05real24`,
-  started ~00:27 (first launch interrupted by Ctrl-C at norm stats, relaunched). Same export
+- **Bare pi0.5 LoRA on the same 24 demos (user, 2026-11-30): DONE** on server GPU 1, tmux window `pi05real24`,
+  00:27-09:24 training (~9 h), eval 09:37. Train-set fit (NOT held-out; the eval JSON's "unseen scene seeds" note is
+  generic and wrong here), step 9999, stride 1, n 10862: H=16 chunk pos 0.58 cm / rot 0.75 deg / gripper 0.998
+  (hold-pose 3.22 cm / 3.8 deg / 0.91); first step 0.44 cm, last step 0.78 cm. SmolVLA real24 used stride 4, so the
+  two are close but not identical eval sets. (First launch interrupted by Ctrl-C at norm stats, relaunched.) Same export
   (`local/bare_vla_real24_train`; pi0.5 reads the continuous state + action as exported), 10k steps, bs 32, H 16,
   wrist + head, LoRA. Command: `REPO=local/bare_vla_real24_train CFG=pi05_bare_real EXP=real24_s10000_lora
   STEPS=10000 LORA=1 GPU=1 EVAL_SPLITS="train=local/bare_vla_real24_train" bash scripts/pi05/run_bare_pi05.sh`.
   Out `runs/pi05/bare_vla/checkpoints/pi05_bare_real/real24_s10000_lora/`, eval (train-fit only)
   `runs/pi05/bare_vla/eval_real24_s10000_lora_train.json`, logs `runs/pi05/bare_vla/logs/real24_s10000_lora/`.
-  Expected ~9 h (the left50 LoRA 10k run took ~9 h). No result yet.
+  Final checkpoint `./9999`.
 
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
