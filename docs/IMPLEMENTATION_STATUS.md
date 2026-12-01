@@ -1923,3 +1923,14 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   server, unreachable server, server `--help` / `--dry-run`): 5 passed. Not run: the real server, any timing of it.
 - Known stale test: `test_real_trained_config_maps_rail_hand_tcp_to_the_0195_urdf_tcp` expects the 0.0234 m TCP shift,
   but the user's uncommitted config edit sets `ros_hand_tcp_m: 0.195`.
+
+## Entry Method 1 on all 24 real demos, 10k steps (2026-12-01, user-requested): done
+- Config `configs/entry_model/real_place_mug_cardbox_real24_q38r10.yaml` (10-demo config, new cache / run paths; 10 cm
+  library, no augmentation). Launcher `STAGES="cache embed etrain" ... GPU=1 bash scripts/smolvla/run_real_entry_train.sh`,
+  log `logs/real24_q38r10_entry/` (server). Cache 44 / 2 / 2 samples (22 / 1 / 1 demos), 0 skipped; 228 s training,
+  best step 2000 -> `runs/entry_diffusion/real_place_mug_cardbox_real24_q38r10_s10000/best.pt`.
+- Medoid pose error (K = 16, one query per skill, val = demo 8, test = demo 9), 24-demo vs 10-demo model:
+  val grasp 1.4 cm / 0.06 rad (3.0 / 0.12), val place 3.7 / 0.11 (2.1 / 0.08); test grasp 10.6 / 1.50 (9.2 / 1.16),
+  test place 1.8 / 0.87 (3.4 / 1.09). Test rotation still fails for both skills. n = 1 per cell: pose agreement only.
+- Found: the deploy config's S2 instruction "place the mug into the cardbox" differs from the training text
+  "insert the mug into the cardbox" (entry model and skill SmolVLA); not edited (user's file), user told.
