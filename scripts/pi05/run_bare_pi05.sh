@@ -24,7 +24,8 @@ EXP=${EXP:-mug51_n${N}_s${STEPS}$([ "$LORA" = 1 ] && echo _lora)}; CFG=${CFG:-pi
 REPO=${REPO:-local/bare_vla_mug51_train_n$N}
 EVAL_SPLITS=${EVAL_SPLITS:-val=local/bare_vla_mug51_val test=local/bare_vla_mug51_test}
 LORA_ARG=(); [ "$LORA" = 1 ] && LORA_ARG=(--lora)
-OUT=runs/pi05/bare_vla; LOG=$OUT/logs/$EXP
+# OUT: run folder (default bare_vla; e.g. runs/pi05/skill_real for the decomposition skill data, 2026-12-01)
+OUT=${OUT:-runs/pi05/bare_vla}; LOG=$OUT/logs/$EXP
 OPENPI_PY=~/ws_tony/openpi/.venv/bin/python
 export HF_LEROBOT_HOME=data/smolvla HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=${GPU:-0}
 export XLA_PYTHON_CLIENT_MEM_FRACTION=${MEM:-0.92}      # full fine-tune: GPU must be otherwise free
