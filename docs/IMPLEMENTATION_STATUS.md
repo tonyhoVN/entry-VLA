@@ -1650,6 +1650,15 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `runs/pi05/bare_vla/eval_real24_s10000_lora_train.json`, logs `runs/pi05/bare_vla/logs/real24_s10000_lora/`.
   Final checkpoint `./9999`.
 
+- **Skill SmolVLA on all 24 demos, entry-radius augmented (user, 2026-12-01): RUNNING** on server GPU 1, tmux
+  `r24aug`, started 01:43. Variants for all 24 bags: `real_entry_radius_aug.py --variants 5` (Stage 2 only, Qwen3.8
+  Stage 0/1 plan `skill_coarse/qwen38.json`, no manual plan); demos 0-9 reproduce the 2026-11-23 variants exactly
+  (old manifest kept as `qwen38_cr_augmanifest_10demos_20261123.json`); 120 libraries, all 2 left-arm skills,
+  entry->contact 5.7-14.9 cm. Split as the 10-demo run: val episode 8, test 9, train 22 demos x 5 = 220 segments /
+  18394 frames (val 10 / 912, test 10 / 844). Config `configs/train/smolvla_place_mug_cardbox_real24_q38craug_s20000.yaml`
+  (entry frame, continuous gripper state + action, 20k steps), command in its header, log `logs/real24_q38craug_smolvla/`,
+  run `runs/smolvla/place_mug_cardbox_real24_q38craug_wristhead_contgrip_h16_s20000_seed0`. No result yet.
+
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
 - **Code:** `src/entry_vla/data/rosbag_real.py` (bag reader, resampling, tactile debounce, duo-URDF FK),

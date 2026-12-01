@@ -1,0 +1,52 @@
+# Single-arm skill SmolVLA on ALL 24 real teleop demos "Put mug inside cardbox" (10 bags 2026-11-19 + 14 bags
+# 2026-11-23), entry-radius augmented, 20k steps, GPU 1 (user, 2026-12-01).
+# Same recipe as smolvla_place_mug_cardbox_real_q38craug_s10000.yaml (10 demos), only the data and steps change:
+# - every demo has 5 Stage 2 variants with the entry radius r ~ U[6, 15] cm (scripts/phase_split/real_entry_radius_aug.py,
+#   libraries qwen38_cr_aug0..4; demos 0-9 reproduce the 2026-11-23 variants exactly, same seed), so the policy cannot
+#   key the release on "10 cm travelled since entry";
+# - split by demo, as the 10-demo run: val = episode 8, test = episode 9; train = the other 22 demos x 5 variants.
+# Entry frame, wrist + ego, horizon 16, continuous closedness state (max opening 0.0774 m) + teleop command as continuous
+# action, 15 Hz.
+# Launcher (server, entry-VLA root, tmux):
+#   STAGES="export_aug dry train eval" SCFG=configs/train/smolvla_place_mug_cardbox_real24_q38craug_s20000.yaml \
+#     AUG_NAME=place_mug_cardbox_real24_q38craug_wristhead LOG=logs/real24_q38craug_smolvla GPU=1 \
+#     bash scripts/smolvla/run_real_entry_train.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/place_mug_cardbox_real24_q38craug_wristhead_train
+  val_root: data/smolvla/local/place_mug_cardbox_real24_q38craug_wristhead_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous      # closedness 1 - opening / gripper_max_opening_m
+  closed_margin_m: 0.0005        # (binary state only; kept for the contract)
+  gripper_action: continuous     # export --gripper-cmd continuous: commanded closedness in [0, 1]
+  gripper_motion_eps_m: 0.0001   # (direction action only)
+  gripper_max_opening_m: 0.0774  # = 2 x export --finger-max-opening 0.0387
+  steps: 20000                   # user request (2026-12-01)
+  batch_size: 8
+  grad_accum: 4                  # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1
+  train_expert_only: 1
+  device: cuda:1                 # user (2026-12-01): GPU 1
+  seed: 0
+  num_workers: 4
+  log_every: 50
+  save_every: 5000
+  run_dir: runs/smolvla/place_mug_cardbox_real24_q38craug_wristhead_contgrip_h16_s20000_seed0
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py (held-out demos 8 and 9)
+  splits:
+    - val=data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_val            # 10 cm originals (episodes 8 / 9
+    - test=data/smolvla/local/place_mug_cardbox_real_q38r10_wristhead_test          # are unchanged in the 24 layout)
+    - val_aug=data/smolvla/local/place_mug_cardbox_real24_q38craug_wristhead_val    # 6-15 cm variants
+    - test_aug=data/smolvla/local/place_mug_cardbox_real24_q38craug_wristhead_test
+  device: cuda:1
+  batch_size: 16
+  stride: 1
+  seed: 0
