@@ -70,10 +70,15 @@ def main():
     rt = EntryRuntime(a.ckpt, a.device)
     print(f"entry model loaded in {rt.load_s} s: {json.dumps(rt.info())}", flush=True)
     if a.warmup_frame0:
+        # one throw-away prediction so the first robot call does not pay CUDA kernel / cuDNN start-up; a failed
+        # warm-up (e.g. object not in that frame) is only reported, the server still starts
         t0 = time.time()
-        rt.predict(load_frame0(a.warmup_frame0), a.warmup_arm, "pick_up", "pick up the " + a.warmup_object,
-                   a.warmup_object, samples=a.samples, top=a.top, seed=a.seed)
-        print(f"warm-up prediction {time.time() - t0:.1f} s", flush=True)
+        try:
+            rt.predict(load_frame0(a.warmup_frame0), a.warmup_arm, "pick_up", "pick up the " + a.warmup_object,
+                       a.warmup_object, samples=a.samples, top=a.top, seed=a.seed)
+            print(f"warm-up prediction {time.time() - t0:.1f} s", flush=True)
+        except Exception as e:                                     # noqa: BLE001
+            print(f"warm-up failed (server starts anyway): {type(e).__name__}: {e}", flush=True)
 
     def handle(req):
         """One request -> reply dict (errors are replies, never a server exit)."""
