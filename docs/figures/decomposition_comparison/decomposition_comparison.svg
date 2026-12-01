@@ -1,0 +1,630 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="1440pt" height="619.2pt" viewBox="0 0 1440 619.2" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-30T23:05:30.902071</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.5.1, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 619.2 
+L 1440 619.2 
+L 1440 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="table_1">
+    <g id="patch_2">
+     <path d="M 36 154.525783 
+L 213.84 154.525783 
+L 213.84 102.97296 
+L 36 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_1">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="132.060621" transform="rotate(-0, 53.784, 132.060621)">Method</text>
+    </g>
+    <g id="patch_3">
+     <path d="M 213.84 154.525783 
+L 309.6 154.525783 
+L 309.6 102.97296 
+L 213.84 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_2">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(223.416 125.295059)">Tactile</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(223.416 138.732434)">sensing</text>
+    </g>
+    <g id="patch_4">
+     <path d="M 309.6 154.525783 
+L 460.08 154.525783 
+L 460.08 102.97296 
+L 309.6 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_3">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(324.648 125.295059)">Gripper</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(324.648 138.732434)">signal</text>
+    </g>
+    <g id="patch_5">
+     <path d="M 460.08 154.525783 
+L 637.92 154.525783 
+L 637.92 102.97296 
+L 460.08 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_4">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(477.864 125.341934)">Camera / visual</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(477.864 138.779309)">observations</text>
+    </g>
+    <g id="patch_6">
+     <path d="M 637.92 154.525783 
+L 815.76 154.525783 
+L 815.76 102.97296 
+L 637.92 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_5">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(655.704 125.341934)">Robot motion /</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(655.704 138.779309)">torque cues</text>
+    </g>
+    <g id="patch_7">
+     <path d="M 815.76 154.525783 
+L 1020.96 154.525783 
+L 1020.96 102.97296 
+L 815.76 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_6">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(836.28 125.341934)">VLM in offline</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(836.28 138.779309)">decomposition</text>
+    </g>
+    <g id="patch_8">
+     <path d="M 1020.96 154.525783 
+L 1404 154.525783 
+L 1404 102.97296 
+L 1020.96 102.97296 
+z
+" style="fill: #e7edf1; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_7">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'; text-anchor: start" x="1059.264" y="132.060621" transform="rotate(-0, 1059.264, 132.060621)">How boundaries / labels are obtained</text>
+    </g>
+    <g id="patch_9">
+     <path d="M 36 206.078606 
+L 213.84 206.078606 
+L 213.84 154.525783 
+L 36 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_8">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="183.613444" transform="rotate(-0, 53.784, 183.613444)">STACK [1]</text>
+    </g>
+    <g id="patch_10">
+     <path d="M 213.84 206.078606 
+L 309.6 206.078606 
+L 309.6 154.525783 
+L 213.84 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_9">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="223.416" y="183.613444" transform="rotate(-0, 223.416, 183.613444)">NR</text>
+    </g>
+    <g id="patch_11">
+     <path d="M 309.6 206.078606 
+L 460.08 206.078606 
+L 460.08 154.525783 
+L 309.6 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_10">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 176.894757)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 190.332132)">width</text>
+    </g>
+    <g id="patch_12">
+     <path d="M 460.08 206.078606 
+L 637.92 206.078606 
+L 637.92 154.525783 
+L 460.08 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_11">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 176.894757)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 190.332132)">video</text>
+    </g>
+    <g id="patch_13">
+     <path d="M 637.92 206.078606 
+L 815.76 206.078606 
+L 815.76 154.525783 
+L 637.92 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_12">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 176.894757)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 190.332132)">joint torques</text>
+    </g>
+    <g id="patch_14">
+     <path d="M 815.76 206.078606 
+L 1020.96 206.078606 
+L 1020.96 154.525783 
+L 815.76 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_13">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 176.894757)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 190.332132)">video</text>
+    </g>
+    <g id="patch_15">
+     <path d="M 1020.96 206.078606 
+L 1404 206.078606 
+L 1404 154.525783 
+L 1020.96 154.525783 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_14">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 176.894757)">Video-LM proposal + refinement,</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 190.332132)">conditioned on proprioceptive cues</text>
+    </g>
+    <g id="patch_16">
+     <path d="M 36 257.631429 
+L 213.84 257.631429 
+L 213.84 206.078606 
+L 36 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_15">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="235.166267" transform="rotate(-0, 53.784, 235.166267)">AtomSkill [2]</text>
+    </g>
+    <g id="patch_17">
+     <path d="M 213.84 257.631429 
+L 309.6 257.631429 
+L 309.6 206.078606 
+L 213.84 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_16">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="223.416" y="235.166267" transform="rotate(-0, 223.416, 235.166267)">NR</text>
+    </g>
+    <g id="patch_18">
+     <path d="M 309.6 257.631429 
+L 460.08 257.631429 
+L 460.08 206.078606 
+L 309.6 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_17">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 228.44758)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 241.884955)">state changes</text>
+    </g>
+    <g id="patch_19">
+     <path d="M 460.08 257.631429 
+L 637.92 257.631429 
+L 637.92 206.078606 
+L 460.08 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_18">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 228.44758)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 241.884955)">observations</text>
+    </g>
+    <g id="patch_20">
+     <path d="M 637.92 257.631429 
+L 815.76 257.631429 
+L 815.76 206.078606 
+L 637.92 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_19">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="655.704" y="235.166267" transform="rotate(-0, 655.704, 235.166267)">NR</text>
+    </g>
+    <g id="patch_21">
+     <path d="M 815.76 257.631429 
+L 1020.96 257.631429 
+L 1020.96 206.078606 
+L 815.76 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_20">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 228.44758)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 241.884955)">semantic labels</text>
+    </g>
+    <g id="patch_22">
+     <path d="M 1020.96 257.631429 
+L 1404 257.631429 
+L 1404 206.078606 
+L 1020.96 206.078606 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_21">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 228.44758)">Gripper-change keyframes;</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 241.884955)">VLM labels each segment</text>
+    </g>
+    <g id="patch_23">
+     <path d="M 36 309.184251 
+L 213.84 309.184251 
+L 213.84 257.631429 
+L 36 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_22">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="286.71909" transform="rotate(-0, 53.784, 286.71909)">InSight [3]</text>
+    </g>
+    <g id="patch_24">
+     <path d="M 213.84 309.184251 
+L 309.6 309.184251 
+L 309.6 257.631429 
+L 213.84 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_23">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="223.416" y="286.71909" transform="rotate(-0, 223.416, 286.71909)">NR</text>
+    </g>
+    <g id="patch_25">
+     <path d="M 309.6 309.184251 
+L 460.08 309.184251 
+L 460.08 257.631429 
+L 309.6 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_24">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 280.000403)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 293.437778)">command changes</text>
+    </g>
+    <g id="patch_26">
+     <path d="M 460.08 309.184251 
+L 637.92 309.184251 
+L 637.92 257.631429 
+L 460.08 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_25">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 280.000403)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 293.437778)">video frames</text>
+    </g>
+    <g id="patch_27">
+     <path d="M 637.92 309.184251 
+L 815.76 309.184251 
+L 815.76 257.631429 
+L 637.92 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_26">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 280.000403)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 293.437778)">EE pose / motion</text>
+    </g>
+    <g id="patch_28">
+     <path d="M 815.76 309.184251 
+L 1020.96 309.184251 
+L 1020.96 257.631429 
+L 815.76 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_27">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 280.000403)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 293.437778)">video + motion</text>
+    </g>
+    <g id="patch_29">
+     <path d="M 1020.96 309.184251 
+L 1404 309.184251 
+L 1404 257.631429 
+L 1020.96 257.631429 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_28">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 280.000403)">Primitive plan aligned to gripper / motion</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 293.437778)">cues; local visual boundary refinement</text>
+    </g>
+    <g id="patch_30">
+     <path d="M 36 360.737074 
+L 213.84 360.737074 
+L 213.84 309.184251 
+L 36 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_29">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="338.271913" transform="rotate(-0, 53.784, 338.271913)">DeCo [4]</text>
+    </g>
+    <g id="patch_31">
+     <path d="M 213.84 360.737074 
+L 309.6 360.737074 
+L 309.6 309.184251 
+L 213.84 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_30">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="223.416" y="338.271913" transform="rotate(-0, 223.416, 338.271913)">NR</text>
+    </g>
+    <g id="patch_32">
+     <path d="M 309.6 360.737074 
+L 460.08 360.737074 
+L 460.08 309.184251 
+L 309.6 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_31">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 331.553225)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 344.9906)">open / close</text>
+    </g>
+    <g id="patch_33">
+     <path d="M 460.08 360.737074 
+L 637.92 360.737074 
+L 637.92 309.184251 
+L 460.08 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_32">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="477.864" y="338.271913" transform="rotate(-0, 477.864, 338.271913)">—*</text>
+    </g>
+    <g id="patch_34">
+     <path d="M 637.92 360.737074 
+L 815.76 360.737074 
+L 815.76 309.184251 
+L 637.92 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_33">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 331.553225)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 344.9906)">velocity keyframes</text>
+    </g>
+    <g id="patch_35">
+     <path d="M 815.76 360.737074 
+L 1020.96 360.737074 
+L 1020.96 309.184251 
+L 815.76 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_34">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="836.28" y="338.271913" transform="rotate(-0, 836.28, 338.271913)">—*</text>
+    </g>
+    <g id="patch_36">
+     <path d="M 1020.96 360.737074 
+L 1404 360.737074 
+L 1404 309.184251 
+L 1020.96 309.184251 
+z
+" style="fill: #f7f8f9; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_35">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 331.553225)">Gripper interaction cycles define atomic</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 344.9906)">tasks; near-zero velocity adds keyframes</text>
+    </g>
+    <g id="patch_37">
+     <path d="M 36 412.289897 
+L 213.84 412.289897 
+L 213.84 360.737074 
+L 36 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_36">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(53.784 383.106048)">Decompose &amp;</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(53.784 396.543423)">Recompose [5]</text>
+    </g>
+    <g id="patch_38">
+     <path d="M 213.84 412.289897 
+L 309.6 412.289897 
+L 309.6 360.737074 
+L 213.84 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_37">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'; text-anchor: start" x="223.416" y="389.824736" transform="rotate(-0, 223.416, 389.824736)">NR</text>
+    </g>
+    <g id="patch_39">
+     <path d="M 309.6 412.289897 
+L 460.08 412.289897 
+L 460.08 360.737074 
+L 309.6 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_38">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 383.106048)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(324.648 396.543423)">state changes</text>
+    </g>
+    <g id="patch_40">
+     <path d="M 460.08 412.289897 
+L 637.92 412.289897 
+L 637.92 360.737074 
+L 460.08 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_39">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 383.106048)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(477.864 396.543423)">keyframe pairs</text>
+    </g>
+    <g id="patch_41">
+     <path d="M 637.92 412.289897 
+L 815.76 412.289897 
+L 815.76 360.737074 
+L 637.92 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_40">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 383.106048)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(655.704 396.543423)">joint velocities</text>
+    </g>
+    <g id="patch_42">
+     <path d="M 815.76 412.289897 
+L 1020.96 412.289897 
+L 1020.96 360.737074 
+L 815.76 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_41">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 383.106048)">Yes</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(836.28 396.543423)">image pairs</text>
+    </g>
+    <g id="patch_43">
+     <path d="M 1020.96 412.289897 
+L 1404 412.289897 
+L 1404 360.737074 
+L 1020.96 360.737074 
+z
+" style="fill: #ffffff; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_42">
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 383.106048)">Gripper / stopping keyframes; VLM labels</text>
+     <text style="fill: #243747; font: 12px 'DejaVu Sans'" transform="translate(1059.264 396.543423)">with gripper-transition constraints</text>
+    </g>
+    <g id="patch_44">
+     <path d="M 36 463.84272 
+L 213.84 463.84272 
+L 213.84 412.289897 
+L 36 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_43">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'; text-anchor: start" x="53.784" y="441.377559" transform="rotate(-0, 53.784, 441.377559)">Ours†</text>
+    </g>
+    <g id="patch_45">
+     <path d="M 213.84 463.84272 
+L 309.6 463.84272 
+L 309.6 412.289897 
+L 213.84 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_44">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(223.416 434.658871)">Yes</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(223.416 448.096246)">real runs</text>
+    </g>
+    <g id="patch_46">
+     <path d="M 309.6 463.84272 
+L 460.08 463.84272 
+L 460.08 412.289897 
+L 309.6 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_45">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(324.648 434.658871)">Yes</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(324.648 448.096246)">width / command</text>
+    </g>
+    <g id="patch_47">
+     <path d="M 460.08 463.84272 
+L 637.92 463.84272 
+L 637.92 412.289897 
+L 460.08 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_46">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(477.864 434.611996)">Yes</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(477.864 448.049371)">RGB; depth gap†</text>
+    </g>
+    <g id="patch_48">
+     <path d="M 637.92 463.84272 
+L 815.76 463.84272 
+L 815.76 412.289897 
+L 637.92 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_47">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(655.704 434.611996)">Yes</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(655.704 448.049371)">TCP trajectory</text>
+    </g>
+    <g id="patch_49">
+     <path d="M 815.76 463.84272 
+L 1020.96 463.84272 
+L 1020.96 412.289897 
+L 815.76 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_48">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(836.28 434.658871)">Yes</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(836.28 448.096246)">video</text>
+    </g>
+    <g id="patch_50">
+     <path d="M 1020.96 463.84272 
+L 1404 463.84272 
+L 1404 412.289897 
+L 1020.96 412.289897 
+z
+" style="fill: #eaf2f6; stroke: #bcc5cd; stroke-width: 0.65; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_49">
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(1059.264 434.565121)">Semantic hypotheses + physical events;</text>
+     <text style="fill: #243747; font: 700 12px 'DejaVu Sans'" transform="translate(1059.264 448.096246)">DP matching and within-skill phase refinement</text>
+    </g>
+   </g>
+   <g id="text_50">
+    <text style="fill: #243747; font: 700 25px 'DejaVu Sans'; text-anchor: start" x="36" y="49.213054" transform="rotate(-0, 36, 49.213054)">Inputs used for demonstration decomposition</text>
+   </g>
+   <g id="text_51">
+    <text style="fill: #52616d; font: 13px 'DejaVu Sans'; text-anchor: start" x="36" y="77.928049" transform="rotate(-0, 36, 77.928049)">Scope: offline temporal boundaries and semantic segment labels — not policy inputs or test-time planning.</text>
+   </g>
+   <g id="text_52">
+    <text style="fill: #52616d; font: 11px 'DejaVu Sans'; text-anchor: start" x="36" y="501.303401" transform="rotate(-0, 36, 501.303401)">Yes = explicitly used in the described decomposition pipeline. NR = not reported as a decomposition input; not evidence of impossibility.</text>
+   </g>
+   <g id="text_53">
+    <text style="fill: #52616d; font: 11px 'DejaVu Sans'; text-anchor: start" x="36" y="521.675081" transform="rotate(-0, 36, 521.675081)">* DeCo uses RGB-D and a VLM in its wider framework, but its described offline decomposition is driven by gripper interactions / keyframes.</text>
+   </g>
+   <g id="text_54">
+    <text style="fill: #52616d; font: 11px 'DejaVu Sans'; text-anchor: start" x="36" y="542.046761" transform="rotate(-0, 36, 542.046761)">† Ours: tactile is used in recorded real runs; depth gap is an optional geometry cue. Available contact takes priority; distance fills missing contact.</text>
+   </g>
+   <g id="text_55">
+    <text style="fill: #52616d; font: 11px 'DejaVu Sans'; text-anchor: start" x="36" y="562.418441" transform="rotate(-0, 36, 562.418441)">“Motion / torque” is broader than motion alone: STACK explicitly provides joint torques. A VLM on image pairs is not necessarily a video model.</text>
+   </g>
+   <g id="text_56">
+    <text style="fill: #52616d; font: 11px 'DejaVu Sans'; text-anchor: start" x="36" y="582.790121" transform="rotate(-0, 36, 582.790121)">Sources: [1] STACK IV-A · [2] AtomSkill v2 III-A · [3] InSight v2 III-B, App. C-A · [4] DeCo v2 III-A/B/C · [5] Decompose &amp; Recompose v1 §3.2.</text>
+   </g>
+  </g>
+ </g>
+</svg>

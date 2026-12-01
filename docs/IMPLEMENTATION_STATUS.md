@@ -1886,3 +1886,7 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   The head attention peaks on the mug and box cells in both. So the background does not explain the real failures.
   8 frames, 1 seed, attention != influence (language 35-41 % and padding 11-14 % act as sinks).
 - Tests: `tests/test_smolvla_attention_maps.py` (5 offline, pass locally and on server).
+
+### Literature decomposition comparison (2026-11-30)
+- Added `docs/figures/decomposition_comparison/`: source-reviewed table in PNG/SVG/CSV/LaTeX, source manifest, evidence notes and generator. Scope is offline boundaries + labels; separates inference-time planning and reports missing evidence as NR. Reviewed STACK, AtomSkill v2, InSight v2, DeCo v2, Decompose & Recompose v1, and implemented inputs for ours.
+- Checked: generator, CSV dimensions and visual layout. LaTeX not compiled. No core code changes, robot/model runs or performance claims; no blockers.

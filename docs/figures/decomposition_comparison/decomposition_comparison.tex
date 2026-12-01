@@ -1,0 +1,21 @@
+% Requires \usepackage{booktabs,tabularx,array}; replace source numbers with your BibTeX citations.
+\begin{table*}[t]
+\centering\small
+\caption{Inputs used for offline demonstration decomposition (boundary detection and semantic labeling). NR: not reported as a decomposition input.}
+\label{tab:decomposition-inputs}
+\begin{tabularx}{\textwidth}{@{}lccXXXX@{}}
+\toprule
+Method & Tactile & Gripper & Visual input & Motion / torque & Offline VLM & Decomposition mechanism \\
+\midrule
+STACK [1] & NR & Yes & Video & Joint torques & Video & Proposal and refinement with proprioceptive cues \\
+AtomSkill [2] & NR & Yes & Observations & NR & Semantic labels & Gripper-change boundaries; VLM annotation \\
+InSight [3] & NR & Yes & Video & EE motion & Video + motion & Primitive-plan alignment; local refinement \\
+DeCo [4] & NR & Yes & --$^*$ & Joint velocity & --$^*$ & Gripper cycles; velocity keyframes \\
+Decompose \& Recompose [5] & NR & Yes & Keyframe pairs & Joint velocity & Image pairs & Keyframes; gripper-constrained labels \\
+\textbf{Ours}$^\dagger$ & Yes & Yes & RGB; depth gap & TCP motion & Video & Physical events; DP; within-skill phases \\
+\bottomrule
+\end{tabularx}
+\par\raggedright\footnotesize
+$^*$DeCo uses vision and a VLM elsewhere, including inference-time planning; these are not credited as offline decomposition inputs.\\
+$^\dagger$Tactile is used in real recordings; depth gap is optional. Contact has priority over distance fallback. NR does not mean the modality cannot be used.
+\end{table*}

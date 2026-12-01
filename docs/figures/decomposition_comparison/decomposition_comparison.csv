@@ -1,0 +1,7 @@
+Method,Tactile sensing,Gripper signal,Camera / visual observations,Robot motion / torque cues,VLM in offline decomposition,How boundaries / labels are obtained
+STACK [1],NR,Yes width,Yes video,Yes joint torques,Yes video,"Video-LM proposal + refinement, conditioned on proprioceptive cues"
+AtomSkill [2],NR,Yes state changes,Yes observations,NR,Yes semantic labels,Gripper-change keyframes; VLM labels each segment
+InSight [3],NR,Yes command changes,Yes video frames,Yes EE pose / motion,Yes video + motion,Primitive plan aligned to gripper / motion cues; local visual boundary refinement
+DeCo [4],NR,Yes open / close,—*,Yes velocity keyframes,—*,Gripper interaction cycles define atomic tasks; near-zero velocity adds keyframes
+Decompose & Recompose [5],NR,Yes state changes,Yes keyframe pairs,Yes joint velocities,Yes image pairs,Gripper / stopping keyframes; VLM labels with gripper-transition constraints
+Ours†,Yes real runs,Yes width / command,Yes RGB; depth gap†,Yes TCP trajectory,Yes video,Semantic hypotheses + physical events; DP matching and within-skill phase refinement

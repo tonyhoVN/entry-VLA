@@ -1,0 +1,32 @@
+[
+  {
+    "id": 1,
+    "method": "STACK",
+    "url": "https://jiajunwu.com/papers/stack_icra.pdf",
+    "section": "IV-A, Temporal segmentation"
+  },
+  {
+    "id": 2,
+    "method": "AtomSkill",
+    "url": "https://arxiv.org/html/2512.18368v2#S3.SS1",
+    "section": "III-A"
+  },
+  {
+    "id": 3,
+    "method": "InSight",
+    "url": "https://arxiv.org/pdf/2606.24884v2",
+    "section": "III-B; Appendix C-A"
+  },
+  {
+    "id": 4,
+    "method": "DeCo",
+    "url": "https://arxiv.org/html/2505.00527v2#S3.SS2",
+    "section": "III-A/III-B; III-C for inference VLM"
+  },
+  {
+    "id": 5,
+    "method": "Decompose and Recompose",
+    "url": "https://arxiv.org/html/2605.01448v1#S3.SS2",
+    "section": "3.2 Atomic Skill Collection"
+  }
+]
