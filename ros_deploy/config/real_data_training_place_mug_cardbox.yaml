@@ -107,7 +107,17 @@ moveit:
   gripper_velocity_scaling: 1.0
 
 entry:
-  mode: ssh                          # ssh (GPU server) | local (subprocess here) | file (existing JSON, debug only)
+  mode: server                       # server (persistent model on the GPU server, via ssh tunnel) | ssh (one-shot
+                                     # predictor over ssh, reloads every model per call) | local | file (debug only)
+  server:                            # scripts/entry_model/entry_model_server.py (entrytrain env, server GPU 1)
+    host: localhost                  # ssh tunnel: ssh -N -L 6040:localhost:6040 hierlab@10.154.19.84
+    port: 6040
+    authkey: entry-vla-entry
+    connect_timeout_s: 10
+  # user (2026-12-01), TEMPORARY: only the egocentric head camera goes to the model, to save time. The model was
+  # trained on the merged head + wrist cloud and head + skill-wrist crops, so this is an input shift (recorded in
+  # each prediction's camera_override). Remove the line to send all cameras again.
+  send_cameras: [head]
   max_candidates: 8                  # tried in rank order; all rejected = planning failure (kept in the record)
   side_rule: {axis: 1, positive: left}    # real-trained: W = rail_link, the left arm is on +y (arm "auto" only; the
                                          # skills below fix the left arm, the only arm in the training demos)

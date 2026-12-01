@@ -48,14 +48,16 @@ def main():
                     help="F2G pose yaw/size fit to the object cloud: auto = as the checkpoint's cache was built; "
                          "always = for every entry object with an elongated footprint (fixes 90 deg swaps of a box "
                          "even if training used raw F2G poses); never = raw F2G pose")
+    ap.add_argument("--cameras", default=None,
+                    help="comma list restricting the views (e.g. head); default = the training cache's camera lists. "
+                         "Fewer views than training is an input shift and is recorded in the output")
     ap.add_argument("--dry-run", action="store_true")
     apply_yaml_defaults(ap, "predict")
     a = ap.parse_args()
     if not 1 <= a.samples <= 256 or not 1 <= a.top <= a.samples:
         raise SystemExit("need 1 <= --top <= --samples <= 256")
-    from entry_vla.data.robotwin_entry import (load_frame0, make_grounder, model_text, resolve_cameras, skill_sample,
-                                               text_template_of)
-    from entry_vla.evaluation.entry_pose_eval import ranked_candidates
+    from entry_vla.data.robotwin_entry import load_frame0, model_text, resolve_cameras, text_template_of
+    from entry_vla.deploy.entry_runtime import restrict_cameras
     import torch
 
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False) if os.path.exists(a.ckpt) else None
@@ -75,7 +77,9 @@ def main():
            "object_role": None, "T_WE": np.eye(4)}
     views = load_frame0(a.frame0) if os.path.exists(a.frame0) else None
     if a.dry_run:
-        cams = {k: resolve_cameras(det[k], a.arm, views) for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
+        allowed = a.cameras.split(",") if a.cameras else None
+        cams = {k: resolve_cameras(restrict_cameras(det[k], a.arm, allowed), a.arm, views)
+                for k in ("cloud_cams", "crop_cams")} if views else "no frame0"
         print(json.dumps({"dry_run": True, "ckpt_step": ck["step"], "cache": targs["cache"], "cameras": cams,
                           "detector": {k: det.get(k) for k in ("kind", "name", "vlm", "server")},
                           "feature_model": index["vlm"]["model_id"], "text": model_text(row, text_template), "text_template": text_template,
@@ -83,107 +87,19 @@ def main():
                           "geo": {k: index.get("geo", {}).get(k) for k in ("camera", "checkpoint_path", "radio_checkpoint_path")}
                           if index.get("geo") else None, "pose_frame": index.get("pose_frame")}))
         return
-    from entry_vla.models.entry_diffusion import EntryDiffusion, EntryDiffusionConfig
-    from entry_vla.models.vlm_features import VLMFeatures
-    from entry_vla.perception.segmentation import make_segmenter
-
+    # load the checkpoint, detector, SAM 2.1, VLM and diffusion model (entry_vla.deploy.entry_runtime), then predict.
+    # elapsed_s keeps its old meaning in this one-shot CLI: model loading + prediction.
+    from entry_vla.deploy.entry_runtime import EntryRuntime
     t0 = time.time()
-    feat_id = index["vlm"]["model_id"]                    # frozen crop/text feature model the checkpoint expects
-    grounder = make_grounder(det, a.device)
-    segmenter = make_segmenter(det["segmenter"], a.device)
-    s = skill_sample(row, views, grounder, segmenter, det["cloud_cams"], det["crop_cams"],
-                     text_template=text_template, grounding_template=det["grounding_template"],
-                     n_points=index["params"]["n_points"], crop_size=index["params"]["crop_size"],
-                     voxel_m=det["voxel_m"], seed=a.seed, anchor_cam=det.get("anchor_cam"),
-                     max_anchor_dist_m=det.get("max_anchor_dist_m", 0.05))
-    if s is None:
-        raise SystemExit(f"{a.object!r} not detected (or no depth in its masks) at frame 0")
-    if det.get("kind", "qwen_sam") == "qwen_sam" and det["vlm"] == feat_id:
-        vlm = VLMFeatures(grounder.model, grounder.processor, a.device)     # same frozen Qwen3-VL weights
-    else:                                                                  # e.g. qwen38_sam: detector is a server
-        vlm = VLMFeatures.load(feat_id, a.device)
-    text = (vlm.text(str(s["instruction"])) - fn["mu_t"]) / fn["sd_t"]
-    cf = vlm.crops(list(s["crops"]))[:targs["max_views"]]
-    crop_feat = np.zeros((targs["max_views"], cf.shape[1]), np.float32)
-    crop_feat[:len(cf)] = (cf - fn["mu_v"]) / fn["sd_v"]
-    mask = np.arange(targs["max_views"]) < len(cf)
-    point_encoder = ck["config"].get("point_encoder", "pointnet")
-    pose_frame = index.get("pose_frame")                 # None: centroid frame | f2g_object: F2G object pose frame
-    obj_points, geo_info, T_WO, f2g = s["obj_points"].copy(), None, None, None
-    if point_encoder != "pointnet" or pose_frame:        # frozen F2G-Pose on the geo camera's view
-        from entry_vla.models.f2g_embed import embedder_from_index
-        geo = index["geo"]
-        d = json.loads(str(s["detections"])).get(geo["camera"])
-        if not isinstance(d, dict) or d.get("rejected"):
-            raise SystemExit(f"no usable {geo['camera']} detection of {a.object!r} for F2G-Pose")
-        v = views[geo["camera"]]
-        gmask = np.asarray(segmenter.segment(v.rgb, np.asarray(d["bbox_xyxy"])), bool) & v.valid
-        embedder = embedder_from_index(geo, a.device)
-        f2g = embedder.embed(v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask)
-        geo_info = {"camera": geo["camera"], "mask_px": int(gmask.sum()), "f2g_size_m": f2g["size_m"].round(4).tolist()}
-        if pose_frame:
-            from entry_vla.data.object_frame import POSE_FRAME_KIND, T_WO_from_camera, points_to_object
-            if pose_frame["kind"] != POSE_FRAME_KIND or pose_frame["camera"] != geo["camera"]:
-                raise SystemExit(f"unsupported pose frame {pose_frame}")
-            T_WO = T_WO_from_camera(views[pose_frame["camera"]].T_WC, f2g["R_cam_obj"], f2g["t_cam_obj_m"])
-            from entry_vla.perception.skill_decompose import SKILLS        # same rule as robotwin_entry.entry_object
-            role = "target" if SKILLS.get(a.skill, {}).get("kind") == "place" else "object"
-            as_trained = bool(pose_frame.get("refine")) and role in (pose_frame.get("refine_roles") or [])
-            refine = {"auto": as_trained, "always": True, "never": False}[a.refine_pose]
-            geo_info["refine_pose"] = a.refine_pose
-            geo_info["refine_as_trained"] = as_trained
-            if refine:
-                # rotate F2G's pose about its up axis so its long side lies along the cloud's long side and re-fit
-                # centre and size to the cloud (a box whose long and short sides F2G swapped is turned 90 deg)
-                from entry_vla.data.object_frame import refine_yaw_with_cloud
-                T_WO, size_fit, info = refine_yaw_with_cloud(T_WO, f2g["size_m"], obj_points[:, :3] + s["centroid"])
-                geo_info["yaw_correction_deg"] = info["yaw_correction_deg"]
-                geo_info["refine_info"] = info
-                if info.get("applied"):
-                    geo_info["box_size_m"] = np.asarray(size_fit).round(4).tolist()   # cloud-fitted (x, y, z)
-            obj_points[:, :3] = points_to_object(T_WO, obj_points[:, :3] + s["centroid"])
-            geo_info["T_WO"] = T_WO.round(5).tolist()
-    n_store = obj_points.shape[0]
-    pts = obj_points[np.linspace(0, n_store - 1, targs["n_points"]).astype(int)]
-    dev = torch.device(a.device)
-    model = EntryDiffusion(EntryDiffusionConfig(**ck["config"])).to(dev).eval()
-    model.load_state_dict(ck["model"])
-    T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x)[None], dtype=dt, device=dev)  # noqa: E731
-    batch = {"obj_points": T(pts), "centroid": T(s["centroid"]), "text_feat": T(text), "crop_feat": T(crop_feat),
-             "crop_mask": T(mask, torch.bool)}
-    if point_encoder != "pointnet":
-        feat = f2g["feature"]
-        if index["geo"].get("frame", "camera") == "object":     # re-encode the view in F2G's own object frame
-            T_CO = np.eye(4)
-            T_CO[:3, :3], T_CO[:3, 3] = f2g["R_cam_obj"], f2g["t_cam_obj_m"]
-            feat = embedder.embed(
-                v.rgb, np.where(v.valid, v.depth_m, 0.0), v.K, gmask, diagnostics=False, T_CO=T_CO)["feature_object"]
-            geo_info["frame"] = "object"
-        batch["geo_feat"] = T((feat - fn["mu_g"]) / fn["sd_g"])
-    g = torch.Generator(device=dev).manual_seed(a.seed)
-    with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=targs.get("precision") == "bf16"):
-        P, R = model.sample(batch, a.samples, a.ddim_steps or targs["ddim_steps"], targs["guidance"], g)
-    P, R = P[0].float().cpu().numpy(), R[0].float().cpu().numpy()
-    out = {"format": "entry_vla.entry_prediction/1", "backend": "robotwin", "frame0": os.path.abspath(a.frame0),
-           "arm": a.arm, "skill": a.skill, "instruction": a.instruction, "object": a.object,
-           "model_text": str(s["instruction"]), "text_template": text_template, "ckpt": os.path.abspath(a.ckpt), "frame": 0,
-           "centroid_world": s["centroid"].astype(float).tolist(), "detections": json.loads(str(s["detections"])),
-           "n_object_points": int(s["n_obj_points_raw"]), "samples": a.samples,
-           # the merged object cloud the model saw (RoboTwin world, up to 2048 evenly spaced points), for plots
-           "object_points_world": (s["obj_points"][np.linspace(0, len(s["obj_points"]) - 1,
-                                                               min(2048, len(s["obj_points"]))).astype(int), :3]
-                                   + s["centroid"]).round(4).tolist(),
-           "sample_spread_m": float(np.linalg.norm(P - P.mean(0), axis=1).mean()),
-           "candidates": ranked_candidates(P, R, s["centroid"], a.top, T_WO=T_WO), "quaternion_order": "xyzw",
-           "pose_frame": (pose_frame or {}).get("kind", "centroid"),
-           "detector": det.get("name"), "feature_model": feat_id,
-           "point_encoder": point_encoder, "geo": geo_info,
-           "note": "frame-0 detector+SAM2.1 object cloud (views merged, cross-view check, RGB-D) + diffusion; "
-                   "no gripper head",
-           "elapsed_s": round(time.time() - t0, 1),
-           # time inside HTTP calls to a detector server (qwen38_sam: the Qwen3.8 server); None = local detector
-           "server_s": (round(float(sum(grounder.latencies_s)), 3) if hasattr(grounder, "latencies_s") else None),
-           "server_calls": len(getattr(grounder, "latencies_s", []))}
+    rt = EntryRuntime(a.ckpt, a.device)
+    try:
+        out = rt.predict(views, a.arm, a.skill, a.instruction, a.object, samples=a.samples, top=a.top, seed=a.seed,
+                         ddim_steps=a.ddim_steps, refine_pose=a.refine_pose,
+                         cameras=a.cameras.split(",") if a.cameras else None, frame0=os.path.abspath(a.frame0))
+    except RuntimeError as e:                        # not detected / no usable geo detection
+        raise SystemExit(str(e))
+    out["predict_s"], out["load_s"] = out["elapsed_s"], rt.load_s
+    out["elapsed_s"] = round(time.time() - t0, 1)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(out, open(a.out, "w"), indent=1)
     print(json.dumps({k: out[k] for k in ("centroid_world", "n_object_points", "sample_spread_m", "elapsed_s")}),

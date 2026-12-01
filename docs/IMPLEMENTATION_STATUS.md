@@ -1905,3 +1905,21 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
 ### Literature decomposition comparison (2026-11-30)
 - Added `docs/figures/decomposition_comparison/`: source-reviewed table in PNG/SVG/CSV/LaTeX, source manifest, evidence notes and generator. Scope is offline boundaries + labels; separates inference-time planning and reports missing evidence as NR. Reviewed STACK, AtomSkill v2, InSight v2, DeCo v2, Decompose & Recompose v1, and implemented inputs for ours.
 - Checked: generator, CSV dimensions and visual layout. LaTeX not compiled. No core code changes, robot/model runs or performance claims; no blockers.
+
+## Persistent entry-model server for the real deploy (2026-12-01, user-requested): code + config, not run
+- Why: on the real deploy (run 20261201_115313) one entry prediction took 13.0 s (S1) / 8.7 s (S2) in `entry.mode: ssh`.
+  Measured: ssh/scp ~1.3 s, remote Python + torch/transformers import 1.8 s, Qwen box detection 2.9 / 2.5 s; the rest
+  is mostly reloading Qwen3-VL-4B + SAM 2.1 + the diffusion model on every call (estimate, not timed separately).
+- `src/entry_vla/deploy/entry_runtime.py` (`EntryRuntime`): the predictor logic of `predict_robotwin_entry.py`, moved
+  unchanged into a class that loads once and predicts many times; the CLI now calls it (`elapsed_s` still = load + predict;
+  new `load_s` / `predict_s`). New `--cameras` option restricts the views.
+- `scripts/entry_model/entry_model_server.py`: loads once, serves `predict` / `info` / `close` on localhost (multiprocessing
+  connection, frame 0 sent as npz bytes); checks that the client's `entry.model.ckpt` is the loaded one.
+- `ros_deploy/rosdeploy/entry.py`: `entry.mode: server` (connect, predict, close per skill, through an ssh tunnel) and
+  `entry.send_cameras`. Real deploy config now uses `mode: server`, port 6040, and TEMPORARILY `send_cameras: [head]`
+  (user request, to save time). The model was trained on the merged head + wrist cloud and head + skill-wrist crops, so
+  head-only is an input shift; every prediction records it under `camera_override`.
+- Tests: `tests/test_entry_server.py` (synthetic: camera restriction, npz subset, client/server round trip against a fake
+  server, unreachable server, server `--help` / `--dry-run`): 5 passed. Not run: the real server, any timing of it.
+- Known stale test: `test_real_trained_config_maps_rail_hand_tcp_to_the_0195_urdf_tcp` expects the 0.0234 m TCP shift,
+  but the user's uncommitted config edit sets `ros_hand_tcp_m: 0.195`.

@@ -48,8 +48,14 @@ def validate(cfg: Dict) -> None:
         raise ValueError("robot.tcp_source must be fk or tf")
     if cfg["moveit"].get("backend", "moveit_py") not in ("moveit_py", "action"):
         raise ValueError("moveit.backend must be moveit_py or action")
-    if cfg["entry"]["mode"] not in ("ssh", "local", "file"):
-        raise ValueError("entry.mode must be ssh, local or file")
+    if cfg["entry"]["mode"] not in ("server", "ssh", "local", "file"):
+        raise ValueError("entry.mode must be server, ssh, local or file")
+    if cfg["entry"]["mode"] == "server" and not all(k in (cfg["entry"].get("server") or {}) for k in ("port", "authkey")):
+        raise ValueError("entry.mode server needs entry.server.port and entry.server.authkey")
+    # send_cameras: model camera names of frame0_cameras (e.g. head); anything else would be a silent no-op
+    bad = sorted(set(cfg["entry"].get("send_cameras") or []) - set(cfg["entry"]["frame0_cameras"]))
+    if bad:
+        raise ValueError(f"entry.send_cameras {bad} not in entry.frame0_cameras {sorted(cfg['entry']['frame0_cameras'])}")
     for k in cfg["entry"]["frame0_cameras"].values():
         if k not in cfg["cameras"] or not cfg["cameras"][k].get("depth_topic"):
             raise ValueError(f"frame-0 camera {k} needs a cameras entry with a depth_topic")
