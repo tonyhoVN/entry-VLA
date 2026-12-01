@@ -1650,14 +1650,20 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `runs/pi05/bare_vla/eval_real24_s10000_lora_train.json`, logs `runs/pi05/bare_vla/logs/real24_s10000_lora/`.
   Final checkpoint `./9999`.
 
-- **Skill SmolVLA on all 24 demos, entry-radius augmented (user, 2026-12-01): RUNNING** on server GPU 1, tmux
-  `r24aug`, started 01:43. Variants for all 24 bags: `real_entry_radius_aug.py --variants 5` (Stage 2 only, Qwen3.8
+- **Skill SmolVLA on all 24 demos, entry-radius augmented (user, 2026-12-01): DONE** on server GPU 1, tmux
+  `r24aug`, 01:43-03:44 (120 min), eval 03:45. Offline, ckpt 20000, held-out demos (1 per split), H=16 chunks, stride 1:
+  val pick_up 1.46 cm / 2.4 deg / grip 0.96, place 0.78 / 0.8 / 0.89; test pick_up 1.37 / 1.7 / 0.84, place
+  0.98 / 1.2 / 0.87 (10 cm entry). Variants: val_aug place 0.75 cm, test_aug place 1.23 cm. All-skill val 1.16 cm /
+  1.7 deg / 0.93, test 1.18 / 1.5 / 0.85 vs hold-pose 1.30 / 1.2 / 0.72 and 1.30 / 0.9 / 0.77: position barely beats
+  holding still and rotation does not; gripper accuracy is the clear gain. 10-demo s10000 for reference: val pick_up
+  1.85 / 4.1 / 0.89, place 0.91 / 0.8 / 0.85; test pick_up 1.30 / 1.6 / 0.88, place 0.87 / 1.3 / 0.86. n = 1 demo per
+  split: no success claim. Variants for all 24 bags: `real_entry_radius_aug.py --variants 5` (Stage 2 only, Qwen3.8
   Stage 0/1 plan `skill_coarse/qwen38.json`, no manual plan); demos 0-9 reproduce the 2026-11-23 variants exactly
   (old manifest kept as `qwen38_cr_augmanifest_10demos_20261123.json`); 120 libraries, all 2 left-arm skills,
   entry->contact 5.7-14.9 cm. Split as the 10-demo run: val episode 8, test 9, train 22 demos x 5 = 220 segments /
   18394 frames (val 10 / 912, test 10 / 844). Config `configs/train/smolvla_place_mug_cardbox_real24_q38craug_s20000.yaml`
   (entry frame, continuous gripper state + action, 20k steps), command in its header, log `logs/real24_q38craug_smolvla/`,
-  run `runs/smolvla/place_mug_cardbox_real24_q38craug_wristhead_contgrip_h16_s20000_seed0`. No result yet.
+  run `runs/smolvla/place_mug_cardbox_real24_q38craug_wristhead_contgrip_h16_s20000_seed0` (checkpoints 5k-20k).
 
 ## Skill decomposition on a real dual-Franka teleop rosbag (2026-11-18)
 
