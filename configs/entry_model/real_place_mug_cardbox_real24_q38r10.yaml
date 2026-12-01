@@ -1,0 +1,78 @@
+# Entry-pose diffusion Method 1 on ALL 24 real demos (10 bags 2026-11-19 + 14 bags 2026-11-23), user request
+# (2026-12-01): 10k steps, GPU 1, no entry-radius augmentation (10 cm contact-radius library, as the 10-demo model).
+# Only the cache / run paths differ from real_place_mug_cardbox_q38r10.yaml (copied below, its header kept for the
+# settings). Same split: val = episode 8, test = episode 9; train = the other 22 demos.
+# Launcher (server, entry-VLA root, tmux):
+#   STAGES="cache embed etrain" ECFG=configs/entry_model/real_place_mug_cardbox_real24_q38r10.yaml \
+#     LOG=logs/real24_q38r10_entry GPU=1 bash scripts/smolvla/run_real_entry_train.sh
+#
+# Entry-pose diffusion, Method 1 (centroid frame: text + PointNet++ merged object cloud + ego/wrist crops + centroid),
+# on the REAL dual-Franka teleop demos "Put mug inside cardbox" (10 rosbags, 2026-11-19). Labels: the Qwen3.8 skill
+# library with the 10 cm contact-radius entry rule (skill_library/qwen38_contact_radius_10cm, Stage 3 needs_review).
+# Data: data/entry_process/real_dual_arm/robotwin_layout (scripts/phase_split/real_to_robotwin_layout.py, built locally
+# from the bags; episode_i = i-th bag by name, mapping in its index.json). Settings otherwise as
+# robotwin_place_mug_cardbox_d1104.yaml (Method 1), including its detector (local Qwen3-VL-4B + SAM 2.1).
+# Real-setup differences (declared, not substituted):
+#   - RGB-D from all three RealSense cameras: EGO ("head", /ego/aligned_depth_to_color/image_raw, uint16 mm -> m) and
+#     the two wrists. The head cloud anchors the cross-view check, as in the sim Method 1 config: a wrist detection
+#     whose 3D centroid lies > 5 cm outside the head cloud's box is rejected (the right wrist sees the left arm and the
+#     rail, never the table; the left wrist misses the objects at frame 0 in demos 0, 1, 6, 9).
+#   - (2026-11-20 run without head depth: wrist-only clouds off by up to 2.5 m; aborted, see IMPLEMENTATION_STATUS.)
+#   - only the left arm moves (8 train samples per skill kind); the right arm stays in its assumed ready pose.
+# GPU (user, 2026-11-20): everything on GPU 1 after the Qwen3.8 vLLM server is stopped.
+
+cache:           # scripts/entry_model/build_robotwin_entry_cache.py (entrytrain env)
+  task: place_mug_cardbox_real
+  libraries: data/entry_process/real_dual_arm/robotwin_layout/libraries
+  tag: qwen38_contact_radius_10cm
+  states: data/entry_process/real_dual_arm/robotwin_layout/states
+  frame0: data/entry_process/real_dual_arm/robotwin_layout/frame0
+  cache: data/entry_train/real_place_mug_cardbox_real24_q38r10
+  frame_rule: library_entry                     # Stage 2 skills[i].entry (the contact-radius entry frame)
+  labels: [grounded, accepted, needs_review]
+  # episode-level split, the same as the SmolVLA export: val = 06_30_09, test = 06_32_33 (last two bags); never tune on test
+  val_episodes: [8]
+  test_episodes: [9]
+  cloud_cams: [head, left_wrist, right_wrist]   # merged, not filtered (cross-view rejection only)
+  crop_cams: [head, skill_wrist]
+  anchor_cam: head                              # EGO cloud = the reference view
+  max_anchor_dist_m: 0.05
+  text_template: "{arm} arm: {instruction}"
+  grounding_template: "move the gripper to the {object}"
+  n_points: 2048
+  crop_size: 224
+  voxel_m: 0.005
+  detector: qwen_sam                            # local Qwen3-VL-4B boxes + SAM 2.1 (as the d1104 Method 1 config)
+  vlm: Qwen/Qwen3-VL-4B-Instruct
+  segmenter: sam2.1
+  device: cuda:1
+  seed: 0
+
+embed:           # scripts/entry_model/embed_vlm_features.py
+  cache: data/entry_train/real_place_mug_cardbox_real24_q38r10
+  model_id: Qwen/Qwen3-VL-4B-Instruct
+  device: cuda:1
+  batch: 8
+
+train:           # scripts/entry_model/train_entry_diffusion.py; single GPU, bf16 autocast, small batch
+  cache: data/entry_train/real_place_mug_cardbox_real24_q38r10
+  out: runs/entry_diffusion/real_place_mug_cardbox_real24_q38r10_s10000
+  device: cuda:1
+  precision: bf16
+  steps: 10000                                  # user request (2026-11-20): fixed 10k steps
+  batch_size: 32
+  eval_every: 250
+  patience: 0                                   # no early stop (fixed steps); best.pt still = best val
+  samples: 16
+  ddim_steps: 25
+  n_points: 1024
+  max_views: 2
+  lr: 3.0e-4
+  seed: 0
+
+predict:
+  ckpt: runs/entry_diffusion/real_place_mug_cardbox_real24_q38r10_s10000/best.pt
+  samples: 32
+  top: 8
+  device: cuda:1
+  seed: 0
