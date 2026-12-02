@@ -1,5 +1,5 @@
 # Single-arm skill SmolVLA on ALL 24 real teleop demos "Put mug inside cardbox", NO entry augmentation: fixed 10 cm
-# contact-radius entry (Qwen3.8 library qwen38_contact_radius_10cm), 60k steps, GPU 1 (user, 2026-12-02; 10k version: ..._s60000.yaml).
+# contact-radius entry (Qwen3.8 library qwen38_contact_radius_10cm), 60k steps, GPU 1 (user, 2026-12-02; 10k version: ..._s10000.yaml).
 # Same recipe as smolvla_place_mug_cardbox_real24_q38craug_s20000.yaml; only the data (10 cm instead of 5 x 6-15 cm
 # variants) and the steps change. Train export = the one made for the pi0.5 run (export_pi05_skill_lerobot.py, entry
 # frame, wrist + head, continuous gripper, 15 Hz): 44 segments / 3672 frames, 22 demos. Split by demo: val = episode 8,
