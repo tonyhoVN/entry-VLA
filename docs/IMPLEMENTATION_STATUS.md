@@ -1934,3 +1934,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   test place 1.8 / 0.87 (3.4 / 1.09). Test rotation still fails for both skills. n = 1 per cell: pose agreement only.
 - Found: the deploy config's S2 instruction "place the mug into the cardbox" differs from the training text
   "insert the mug into the cardbox" (entry model and skill SmolVLA); not edited (user's file), user told.
+
+## pi0.5 LoRA on 24 real demos, decomposition data (10 cm entry), 10k steps (2026-12-01, user-requested): done
+- Export `local/place_mug_cardbox_real24_q38r10_wristhead_train` (44 segments / 3672 frames, 22 demos; entry frame, wrist +
+  head, continuous gripper, 15 Hz). Launcher `OUT=runs/pi05/skill_real REPO=... CFG=pi05_skill_real
+  EXP=real24_q38r10_s10000_lora STEPS=10000 LORA=1 GPU=1 MEM=0.7 bash scripts/pi05/run_bare_pi05.sh`.
+  3.2 s/step, 13:37-22:34 (~9 h). Checkpoint `runs/pi05/skill_real/checkpoints/pi05_skill_real/real24_q38r10_s10000_lora/9999`.
+- Offline (step 9999, stride 1, val = demo 8, test = demo 9, 10 cm exports; pos cm / rot deg / gripper acc):
+  val pick_up 1.29 / 2.0 / 0.98, place 0.59 / 0.9 / 0.94 (all 0.98 cm / 1.5 / 0.96 vs hold 1.30 / 1.2 / 0.74);
+  test pick_up 1.23 / 1.3 / 0.97, place 0.83 / 0.7 / 0.91 (all 1.03 / 1.0 / 0.94 vs hold 1.34 / 0.9 / 0.78).
+  Imitation error on 1 demo per split, not task success. Deploy: server with `--entry-relative`, `vla.frame: entry`.
