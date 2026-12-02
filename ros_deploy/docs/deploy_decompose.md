@@ -43,6 +43,21 @@ CUDA_VISIBLE_DEVICES=1 ~/miniconda3/envs/entrytrain/bin/python scripts/entry_mod
 
 Leave `--device cuda:0` for the entry server as it is: inside `CUDA_VISIBLE_DEVICES=1`, GPU 1 is named `cuda:0`.
 
+Entry server start-up notes:
+- **Which checkpoint is loaded:** the `predict: ckpt` of the `--config` YAML. A `--ckpt <path>` on the command
+  line overrides it, e.g. `--ckpt runs/entry_diffusion/<run>/last.pt`. `best.pt` is the step with the lowest
+  validation error; `last.pt` is the final step. The server prints the loaded checkpoint on its
+  `entry model loaded` line.
+- **The deploy config does not change the server's model.** The server loads the checkpoint once at start-up.
+  The deploy config's `entry.ckpt` is sent with every request only as a check: if it differs from the loaded
+  one, each prediction fails with `restart the server with that ckpt`. To switch models: stop the server
+  (Ctrl-C), restart it with the new `--ckpt`, set the same path in `entry.ckpt`, and restart the notebook kernel.
+  All paths are relative to the server's `~/ws_tony/entry-VLA`.
+- **Warm-up (optional):** `--warmup-frame0` runs one throw-away prediction at start-up. Without it, the
+  first robot call is slower (CUDA start-up, the lazily loaded F2G embedder); the results are the same. Keep it
+  when you report latency. If the warm-up fails (e.g. the object is not visible in that frame), the server
+  still starts.
+
 ## 3. Open the tunnels (robot PC, one terminal each)
 
 ```bash
