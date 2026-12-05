@@ -178,8 +178,13 @@ def collect(a):
     segs, skipped, kept_train = [], collections.Counter(), set()
     # --tag may list several libraries (comma-separated, e.g. entry-radius variants of the same demos): each library
     # adds its own segments; the split is still by episode, so a demo's variants all land in the same split
+    # numeric episode order within each task (a plain string sort puts episode_10 before episode_2, so
+    # --max-train-eps would not keep the first N episodes by index)
+    def _ep_key(p):
+        task, ep = p.split(os.sep)[-4:-2]
+        return task, int(ep.split("_")[-1])
     paths = [p for tag in a.tag.split(",") for p in
-             sorted(glob.glob(os.path.join(a.libraries, "*", "episode_*", tag, "skill_library.json")))]
+             sorted(glob.glob(os.path.join(a.libraries, "*", "episode_*", tag, "skill_library.json")), key=_ep_key)]
     for path in paths:
         task, ep = path.split(os.sep)[-4:-2]
         if a.tasks and task not in a.tasks.split(","):
