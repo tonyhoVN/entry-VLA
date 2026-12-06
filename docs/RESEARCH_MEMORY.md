@@ -51,9 +51,13 @@ Code: `src/entry_vla/perception/skill_decompose.py`. Docs: `docs/skill_library_d
   in the **entry frame**: the TCP pose at the entry becomes the identity. Inputs are the wrist and head cameras.
 - Gripper (real data): continuous state and continuous action (closedness in [0, 1]). The soft pads open to
   0.0774 m. The binary state with a direction action is used only for the d1104 simulation checkpoints.
-- Instruction: one fixed text per skill, with no arm name. In simulation, the bare SmolVLA trained on one fixed
-  prompt placed the mug in 10/10 trials, against 2/10 with varied prompts. Each model was tested with a different
-  instruction, so the two numbers are not a controlled comparison.
+- Instruction: **CURRENT** = the arm name is a prefix, `"<left|right> arm: <instruction>"` (`arm_prompt: true`, stored
+  in the checkpoint's `entry_vla_contract.json`). This holds for the current real skill SmolVLA and the real bare
+  SmolVLA. The server and client read the flag and build the prompt to match. **NOT USED**: the no-arm prompt
+  (`arm_prompt: false`, only the 2026-11-07 RoboTwin d1104 checkpoints).
+- One fixed instruction text per skill rather than varied phrasings (**CURRENT** for new runs). In simulation, the
+  bare SmolVLA trained on one fixed prompt placed the mug in 10/10 trials, against 2/10 with varied prompts. Each model
+  was tested with a different instruction, so the two numbers are not a controlled comparison.
 - **CURRENT**: entry-radius augmentation. Stage 2 is rerun with 5 entry radii per demo, drawn from U[6, 15] cm
   (`real_entry_radius_aug.py`). The VLA then sees starts at several distances from contact, not only at 10 cm.
 
@@ -110,9 +114,37 @@ temporarily sends the head camera only (`send_cameras: [head]`), which is an inp
 
 # 4. Deployment
 
-## 4.1 Skill composition (real robot, `ros_deploy/`)
+## 4.1 Skill composition: from instruction to a per-arm state machine
 
-For each skill in order (S1 pick up, then S2 place; the skill order is set in the task file):
+The skills are composed from the skill library in four steps (`docs/deployment_skill_composition.md`,
+`src/entry_vla/deploy/task_graph.py`):
+
+1. **LLM task graph (Stage 0).** Qwen3.8 reads the user instruction and a catalog of the skills the library can
+   execute. For each step it picks one library skill; the skill name and VLA instruction are copied from the library,
+   not invented. It also writes the object, the dependencies (`depends_on`), and success and failure conditions.
+   The plan is then validated, for example by inserting a missing pick-up before a place.
+2. **Library selection.** Each step is matched to library records with the same skill and object, which gives a VLA
+   time budget. A skill that never occurs in the library stops the run.
+3. **Arm assignment** (`allocate_arms`), in this order:
+   - the arm named in the instruction;
+   - else the arm already holding the object;
+   - a handover uses both arms (giver and taker);
+   - else the arm on the object's side of the workspace, or the arm with fewer skills so far.
+4. **State machine.** One finite-state machine per arm (`fsm` in `task_graph.json`). Each state records its previous
+   state, the other-arm skills it waits for, the arm it must start together with (two-arm skills), and the next state
+   on success; every failure leads to `failed`. A Mermaid diagram (`task_graph.mmd`) is drawn from it. Dependencies
+   only point to earlier skills, so there is no deadlock.
+
+Then the **Scheduler** executes the graph by following each arm's state machine. Each skill runs as in §4.2.
+
+| Where | Status |
+|---|---|
+| RoboTwin deploy (`src/entry_vla/deploy/runtime.py`) | **CURRENT**: the full chain above, with a `VideoMonitor` deciding success or failure of each skill |
+| Real robot (`ros_deploy/`) | **NOT YET**: no task graph or state machine. A fixed task file lists S1 (pick up), then S2 (place), on the left arm, and they run in that order. |
+
+## 4.2 One skill at execution (real robot, `ros_deploy/`)
+
+For each skill:
 1. **Entry prediction:** frame-0 RGB-D goes to the persistent entry-model server (port 6040, loaded once), which
    returns ranked candidate entry poses.
 2. **Free motion:** MoveIt plans to the entry pose (IK seeded with the current joints, then a joint goal). The plan
@@ -122,18 +154,15 @@ For each skill in order (S1 pick up, then S2 place; the skill order is set in th
 4. **Manipulation:** the skill SmolVLA (port 6030) works in the entry frame. It is queried a fixed 6 times per skill,
    and the first 8 of each 16-step chunk are executed.
 
-Not yet in place:
-- **Termination:** there is no learned or video termination check on the real robot (fixed query budget). The
-  `VideoMonitor` in `docs/deployment_skill_composition.md` exists for simulation only.
-- **Online task planning:** Stage 0 planning at deploy time is implemented for RoboTwin. The real deploy uses the
-  fixed two-skill task file.
+Not yet in place on the real robot: a termination check (it uses a fixed query budget; the `VideoMonitor` runs only
+in RoboTwin).
 
-## 4.2 Bare-VLA baseline
+## 4.3 Bare-VLA baseline
 
 One policy runs the whole task from the start pose. It has no entry model, no skills and no MoveIt, and it runs open
 loop for a fixed number of queries. Guide: `ros_deploy/docs/deploy_bare_vla.md`.
 
-## 4.3 Evaluation rules
+## 4.4 Evaluation rules
 
 - Report success with seeds, trial counts and Wilson intervals. Planner failures stay in the denominator.
 - Report RoboTwin and real-robot results separately.
