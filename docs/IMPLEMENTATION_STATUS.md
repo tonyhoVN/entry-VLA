@@ -1955,4 +1955,6 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   3.40 / 3.0 / 0.92; test 3.49 / 5.9 / 0.98 vs 3.59 / 5.3 / 0.94. Barely better than holding the pose in position,
   worse in rotation (one demo per split; imitation error, not task success).
 - Bare SmolVLA, 20k steps (`configs/train/bare_vla/real10_s20000_gscont.yaml`, `run_bare_real.sh` NAME=real10_s20000_gscont
-  STAGES=train GPU=1): training, run dir `runs/smolvla/bare_vla/real10_s20000_gscont`.
+  STAGES=train GPU=1): done (112 min), `runs/smolvla/bare_vla/real10_s20000_gscont/checkpoint_020000`. Offline
+  error vs hold-pose: val 4.34 cm / 6.6 deg / 0.97 vs 3.45 / 3.0 / 0.92; test 4.19 / 7.3 / 0.97 vs 3.63 / 5.4 / 0.94.
+  Worse than holding the pose in position and rotation; only the gripper is better.
