@@ -13,7 +13,7 @@ set -uo pipefail
 STAGES=${STAGES:-export train eval}; STEPS=${STEPS:-10000}
 LAYOUT=data/entry_process/real_dual_arm/robotwin_layout; TASK=place_mug_cardbox_real; TAG=qwen38_contact_radius_10cm
 OPENPI=~/ws_tony/openpi/.venv/bin/python
-REPO=bare_vla_real10                              # LeRobot repos local/${REPO}_{train,val,test}
+BASE=bare_vla_real10                              # LeRobot repos local/${BASE}_{train,val,test}
 EXP=real10_s${STEPS}_lora; OUT=runs/pi05/bare_vla; LOG=$OUT/logs/$EXP
 mkdir -p "$LOG"
 fail() { echo "FAILED: $* $(date)" | tee -a "$LOG/failed"; exit 1; }
@@ -27,7 +27,7 @@ if [[ " $STAGES " == *" export "* ]]; then
       --tag $TAG --states $LAYOUT/states --tasks $TASK --val-eps 8 --test-eps 9 --max-train-eps 8 \
       --cameras wrist,head --frame world --full-episode --max-frames 0 --finger-max-opening 0.0387 \
       --gripper-cmd continuous --step-s 0.0667 --fps 15 \
-      --split $sp --repo-id "local/${REPO}_$sp" > "$LOG/export_$sp.log" 2>&1 || fail "export $sp"
+      --split $sp --repo-id "local/${BASE}_$sp" > "$LOG/export_$sp.log" 2>&1 || fail "export $sp"
     echo "$(date +%T) export $sp: $(tail -1 "$LOG/export_$sp.log" | cut -c1-200)"
   done
 fi
@@ -35,6 +35,6 @@ fi
 # 2) training + offline eval: the generic bare pi0.5 runner (norm stats from the train export only)
 ST=""; for s in train eval; do [[ " $STAGES " == *" $s "* ]] && ST="$ST $s"; done
 [ -z "$ST" ] && exit 0
-STAGES="$ST" REPO=local/${REPO}_train CFG=pi05_bare_real EXP=$EXP STEPS=$STEPS LORA=1 OUT=$OUT \
-  EVAL_SPLITS="val=local/${REPO}_val test=local/${REPO}_test" MEM=${MEM:-0.85} \
+STAGES="$ST" REPO=local/${BASE}_train CFG=pi05_bare_real EXP=$EXP STEPS=$STEPS LORA=1 OUT=$OUT \
+  EVAL_SPLITS="val=local/${BASE}_val test=local/${BASE}_test" MEM=${MEM:-0.85} \
   bash scripts/pi05/run_bare_pi05.sh || fail "run_bare_pi05"

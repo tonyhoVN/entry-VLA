@@ -1,0 +1,46 @@
+# Bare SmolVLA on the FIRST 10 real teleop demos of "Put mug inside cardbox" (user, 2026-12-07), 20000 steps, GPU 1.
+# Same data and split as the bare pi0.5 real10 run (scripts/pi05/run_bare_pi05_real10.sh) and the 10-demo skill
+# models: train = episodes 0-7, val = episode 8, test = episode 9 (held out; offline eval only, no tuning).
+# Same recipe as real24_s10000_gscont.yaml: whole demos (no skill split, no entry), world frame W = rail_link,
+# TCP = the 0.195 m URDF hand_tcp, prompt "left arm: Put mug inside cardbox", wrist + ego cameras, 15 Hz.
+# Gripper: continuous state (measured closedness 1 - opening / 0.0774 m) and continuous action (teleop command as
+# closedness, export --gripper-cmd continuous).
+# Exports (already made by run_bare_pi05_real10.sh): data/smolvla/local/bare_vla_real10_{train,val,test}.
+# Server, entry-VLA root, tmux:   NAME=real10_s20000_gscont STAGES=train GPU=1 bash scripts/smolvla/run_bare_real.sh
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/bare_vla_real10_train
+  val_root: data/smolvla/local/bare_vla_real10_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16
+  gripper_state: continuous       # measured closedness 1 - opening / max_opening, as exported
+  closed_margin_m: 0.0005         # (binary state only; kept for the contract)
+  gripper_action: continuous      # teleop command as closedness in [0, 1]
+  gripper_motion_eps_m: 0.0001    # (direction action only)
+  gripper_max_opening_m: 0.0774   # = 2 x export --finger-max-opening 0.0387
+  steps: 20000                    # user request (2026-12-07)
+  batch_size: 8
+  grad_accum: 4                   # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 100
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1        # action expert + projections trained, VLM frozen (lerobot defaults)
+  train_expert_only: 1
+  device: cuda:1                  # user: GPU 1
+  seed: 0
+  num_workers: 4
+  log_every: 50
+  save_every: 5000
+  run_dir: runs/smolvla/bare_vla/real10_s20000_gscont
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py (held-out demos 8 and 9)
+  splits:
+    - val=data/smolvla/local/bare_vla_real10_val
+    - test=data/smolvla/local/bare_vla_real10_test
+  device: cuda:1
+  batch_size: 16
+  stride: 1
+  seed: 0
