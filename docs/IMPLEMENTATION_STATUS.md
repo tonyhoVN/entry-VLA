@@ -1963,3 +1963,5 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   `--resume-from` (launcher `RESUME=...`): weights + step + LR schedule continue, AdamW moments restart (not saved
   in checkpoints), data order restarts from the seed. So steps 50k-60k are close to, not identical with, an
   uninterrupted run. Loss at 50,050 = 0.013 (0.020 before the kill): the weights loaded.
+  Done (resumed part 56 min): `runs/smolvla/bare_vla/real24_s60000_gscont/checkpoint_060000`. Train-set fit only (no
+  held-out demos): 0.34 cm / 0.4 deg / gripper 1.00, vs 0.90 / 1.1 / 1.00 for the 10k run and 3.27 / 3.8 / 0.91 hold-pose.
