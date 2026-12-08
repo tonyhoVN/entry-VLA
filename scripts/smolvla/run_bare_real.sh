@@ -7,7 +7,7 @@
 #   export  data/smolvla/local/bare_vla_real24_train: whole demos (--full-episode), world frame, continuous gripper
 #           command, 15 Hz real timing, soft-gripper max opening; --val-eps 999 = nothing held out
 #   train   dry-run -> train -> offline eval on the train split (fit check only); runs/smolvla/bare_vla/$NAME/
-# Env: NAME (config basename), GPU (overrides the config's cuda:N). Writes <R>/logs/done or <R>/logs/failed.
+# Env: NAME (config basename), GPU (overrides the config's cuda:N), RESUME (checkpoint dir to continue from). Writes <R>/logs/done or <R>/logs/failed.
 set -uo pipefail
 STAGES=${STAGES:-export train}; DRY=${DRY:-0}
 LAYOUT=data/entry_process/real_dual_arm/robotwin_layout; TASK=place_mug_cardbox_real; TAG=qwen38_contact_radius_10cm
@@ -15,6 +15,8 @@ OPENPI=~/ws_tony/openpi/.venv/bin/python; PY=~/miniconda3/envs/smolvla/bin/pytho
 NAME=${NAME:-real24_s10000_gscont}; CFG=configs/train/bare_vla/$NAME.yaml; R=runs/smolvla/bare_vla/$NAME; LOG=$R/logs
 REPO=${REPO:-bare_vla_real24}
 DEV=(); [ -n "${GPU:-}" ] && DEV=(--device "cuda:$GPU")
+# RESUME=<run>/checkpoint_NNNNNN: continue an interrupted training from that checkpoint (weights + step)
+[ -n "${RESUME:-}" ] && DEV+=(--resume-from "$RESUME")
 [ -f "$CFG" ] || { echo "no config $CFG"; exit 1; }
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 mkdir -p "$LOG"; rm -f "$LOG/done" "$LOG/failed"

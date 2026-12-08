@@ -1958,3 +1958,8 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   STAGES=train GPU=1): done (112 min), `runs/smolvla/bare_vla/real10_s20000_gscont/checkpoint_020000`. Offline
   error vs hold-pose: val 4.34 cm / 6.6 deg / 0.97 vs 3.45 / 3.0 / 0.92; test 4.19 / 7.3 / 0.97 vs 3.63 / 5.4 / 0.94.
   Worse than holding the pose in position and rotation; only the gripper is better.
+- Bare SmolVLA, all 24 real demos, 60k steps (`configs/train/bare_vla/real24_s60000_gscont.yaml`, 2026-12-07): the
+  tmux session was killed at step ~54.9k; resumed from `checkpoint_050000` with the new trainer option
+  `--resume-from` (launcher `RESUME=...`): weights + step + LR schedule continue, AdamW moments restart (not saved
+  in checkpoints), data order restarts from the seed. So steps 50k-60k are close to, not identical with, an
+  uninterrupted run. Loss at 50,050 = 0.013 (0.020 before the kill): the weights loaded.

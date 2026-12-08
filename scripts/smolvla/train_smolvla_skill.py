@@ -78,6 +78,9 @@ def build_parser():
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--save-every", type=int, default=500)
     ap.add_argument("--run-dir", default=None)
+    ap.add_argument("--resume-from", default=None,
+                    help="checkpoint_NNNNNN dir of THIS run: load its weights and continue from its step (the LR "
+                         "schedule continues; AdamW moments restart, they are not saved with checkpoints)")
     ap.add_argument("--dry-run", action="store_true", help="validate config and data only (no weights, GPU, optimizer)")
     return ap
 
@@ -96,10 +99,24 @@ def validate(a):
         problems.append("gripper_motion_eps_m must be in [0, 0.01) m")
     if not set(a.cameras) <= {"wrist", "head"} or not a.cameras:
         problems.append("cameras must be a non-empty subset of wrist, head")
+    if getattr(a, "resume_from", None):
+        # resume: the checkpoint must hold weights + its contract (which records the step it was saved at)
+        if not os.path.exists(os.path.join(a.resume_from, "model.safetensors")):
+            problems.append(f"--resume-from {a.resume_from}: no model.safetensors")
+        elif not os.path.exists(os.path.join(a.resume_from, CONTRACT_FILE)):
+            problems.append(f"--resume-from {a.resume_from}: no {CONTRACT_FILE} (step unknown)")
+        elif not 0 < resume_step(a.resume_from) < a.steps:
+            problems.append(f"--resume-from step {resume_step(a.resume_from)} must be in (0, steps={a.steps})")
     for k in ("train_root", "run_dir"):
         if not getattr(a, k):
             problems.append(f"--{k.replace('_', '-')} is required")
     return problems
+
+
+def resume_step(ckpt_dir):
+    """Training step a checkpoint was saved at (recorded in its contract)."""
+    with open(os.path.join(ckpt_dir, CONTRACT_FILE)) as fh:
+        return int(json.load(fh)["step"])
 
 
 def lr_at(step, a):
@@ -238,6 +255,14 @@ def main(argv=None):
                    "frame": contract["frame"], "pre_entry_frames": contract["pre_entry_frames"],
                    "pre_entry_rows": contract["pre_entry_rows"], "arm_prompt": contract["arm_prompt"]}, fh, indent=1)
     policy, pre, post, cfg = build_policy(a, stats, image_hw)
+    start = 0
+    if a.resume_from:
+        # resume (weights only): the policy was built from the base checkpoint with this run's config; now its
+        # weights are replaced by the saved ones. Strict load = same architecture / config as the original run.
+        from safetensors.torch import load_model
+        load_model(policy, os.path.join(a.resume_from, "model.safetensors"), strict=True, device=a.device)
+        start = resume_step(a.resume_from)
+        print(f"resumed weights from {a.resume_from} at step {start}", flush=True)
     ds, _, _ = make_torch_dataset(train, a.horizon, a.cameras)
     g = torch.Generator().manual_seed(a.seed)
     loader = torch.utils.data.DataLoader(ds, batch_size=a.batch_size, shuffle=True, drop_last=True, generator=g,
@@ -249,11 +274,13 @@ def main(argv=None):
     dev = torch.device(a.device)
     if dev.type == "cuda":
         torch.cuda.reset_peak_memory_stats(dev)
-    log = open(os.path.join(a.run_dir, "train_log.jsonl"), "w")
+    # resume: append to the existing log (rows after the resume step are recomputed and written again)
+    log = open(os.path.join(a.run_dir, "train_log.jsonl"), "a" if start else "w")
     print(f"trainable params {n_train / 1e6:.1f} M; {len(ds)} samples; effective batch {a.batch_size * a.grad_accum}",
           flush=True)
     policy.train()
-    it, t0, step = iter(loader), time.time(), 0
+    # step counts optimizer updates; a resumed run continues the count (and so the LR schedule) from `start`
+    it, t0, step = iter(loader), time.time(), start
     while step < a.steps:
         for gp in opt.param_groups:
             gp["lr"] = lr_at(step, a)
@@ -295,7 +322,7 @@ def main(argv=None):
                 json.dump({**contract, "step": step}, fh, indent=1)
             print(f"saved {out}", flush=True)
     log.close()
-    print(json.dumps({"done": step, "run_dir": a.run_dir, "minutes": round((time.time() - t0) / 60, 1)}))
+    print(json.dumps({"done": step, "resumed_from": start or None, "run_dir": a.run_dir, "minutes": round((time.time() - t0) / 60, 1)}))
     return 0
 
 
