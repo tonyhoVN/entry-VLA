@@ -1965,3 +1965,10 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   uninterrupted run. Loss at 50,050 = 0.013 (0.020 before the kill): the weights loaded.
   Done (resumed part 56 min): `runs/smolvla/bare_vla/real24_s60000_gscont/checkpoint_060000`. Train-set fit only (no
   held-out demos): 0.34 cm / 0.4 deg / gripper 1.00, vs 0.90 / 1.1 / 1.00 for the 10k run and 3.27 / 3.8 / 0.91 hold-pose.
+
+## pi0.5 LoRA on 10 real demos, decomposition data (10 cm entry), 10k steps (2026-12-09, user-requested): training
+- Export `local/place_mug_cardbox_real_q38r10_wristhead_{train,val,test}` (the 10-demo skill-SmolVLA data: train demos
+  0-7, val 8, test 9). Launcher: `OUT=runs/pi05/skill_real CFG=pi05_skill_real EXP=real10_q38r10_s10000_lora
+  STEPS=10000 LORA=1 GPU=0 MEM=0.7 REPO=local/place_mug_cardbox_real_q38r10_wristhead_train EVAL_SPLITS="val=... test=..."
+  bash scripts/pi05/run_bare_pi05.sh`. GPU 0 (GPU 1 had another user's job). 3.2 s/step (~9 h); offline eval after.
+  Deploy like the 24-demo skill model: server `--entry-relative`, `vla.frame: entry`.
