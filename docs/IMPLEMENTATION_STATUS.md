@@ -1966,9 +1966,13 @@ put_plate 0/0. open_drawer cannot be placed in the bimanual workspace (replaced 
   Done (resumed part 56 min): `runs/smolvla/bare_vla/real24_s60000_gscont/checkpoint_060000`. Train-set fit only (no
   held-out demos): 0.34 cm / 0.4 deg / gripper 1.00, vs 0.90 / 1.1 / 1.00 for the 10k run and 3.27 / 3.8 / 0.91 hold-pose.
 
-## pi0.5 LoRA on 10 real demos, decomposition data (10 cm entry), 10k steps (2026-12-09, user-requested): training
+## pi0.5 LoRA on 10 real demos, decomposition data (10 cm entry), 10k steps (2026-12-09, user-requested): done
 - Export `local/place_mug_cardbox_real_q38r10_wristhead_{train,val,test}` (the 10-demo skill-SmolVLA data: train demos
   0-7, val 8, test 9). Launcher: `OUT=runs/pi05/skill_real CFG=pi05_skill_real EXP=real10_q38r10_s10000_lora
   STEPS=10000 LORA=1 GPU=0 MEM=0.7 REPO=local/place_mug_cardbox_real_q38r10_wristhead_train EVAL_SPLITS="val=... test=..."
   bash scripts/pi05/run_bare_pi05.sh`. GPU 0 (GPU 1 had another user's job). 3.2 s/step (~9 h); offline eval after.
   Deploy like the 24-demo skill model: server `--entry-relative`, `vla.frame: entry`.
+- Finished 09:01 (checkpoint `runs/pi05/skill_real/checkpoints/pi05_skill_real/real10_q38r10_s10000_lora/9999`). Offline
+  imitation error, 16-step chunks, stride 1 (pos / rot / gripper acc; not task success):
+  val (demo 8) 1.23 cm / 2.4° / 0.90 vs hold pose 1.30 / 1.2 / 0.74; test (demo 9) 1.09 / 1.2 / 0.91 vs 1.34 / 0.9 / 0.78.
+  Per skill val: pick_up 1.80 / 3.5 / 0.93, place 0.53 / 1.0 / 0.86; test: pick_up 1.27 / 1.6 / 0.93, place 0.92 / 0.7 / 0.89.
