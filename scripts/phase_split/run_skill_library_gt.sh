@@ -25,11 +25,15 @@
 #      TAG (<BACKEND>_skill_v1), BASE_URL (qwen38 server, http://localhost:8000/v1), GPU (replay, 1), JOBS (2),
 #      MEDIA (1: timeline, contact sheet, skill clips), REDO=1 (redo every step), DRY=1 (list episodes and exit),
 #      WRIST (0; 1 = steps 5-7), STRIDE (wrist depth pixel stride, 2), WRIST_OVERRIDES (key=value overrides of
-#      configs/event_segment.yaml for wrist_contact_signals.py, e.g. "wrist_depth.tip_m=0.03").
+#      configs/event_segment.yaml for wrist_contact_signals.py, e.g. "wrist_depth.tip_m=0.03"),
+#      LIB_TAG (Stage 2 library folder name, default TAG; Stage 1 output keeps TAG), REFINE_OVERRIDES (key=value
+#      overrides of configs/skill_library.yaml for Stage 2, e.g. the fixed 10 cm entry (2026-12-09):
+#      LIB_TAG=qwen38_contact_radius_10cm REFINE_OVERRIDES="refine.entry_mode=contact_radius refine.contact_radius_m=0.10").
 set -uo pipefail
 CONFIG=${CONFIG:-demo_robodojo_fr3duo_soft}; NS=${NS:-fr3duo_soft}; BACKEND=${BACKEND:-qwen38}
 TAG=${TAG:-${BACKEND}_skill_v1}; BASE_URL=${BASE_URL:-http://localhost:8000/v1}; GPU=${GPU:-1}; JOBS=${JOBS:-2}
 MEDIA=${MEDIA:-1}; EPS=${EPS:-$(seq 0 19)}; WRIST=${WRIST:-0}; STRIDE=${STRIDE:-2}; WRIST_OVERRIDES=${WRIST_OVERRIDES:-}
+LIB_TAG=${LIB_TAG:-$TAG}; REFINE_OVERRIDES=${REFINE_OVERRIDES:-}
 PY=${PY:-$HOME/miniconda3/envs/robotwin/bin/python}
 export PATH=$(dirname "$PY"):$PATH
 DATASET=${DATASET:-$CONFIG}; ROOT=data/entry_process/$NS; RAWC=data/raw/robotwin/$DATASET
@@ -47,7 +51,7 @@ for t in $TASKS; do
     [ -f "$RAW/data/$E.hdf5" ] && [ -f "$RAW/instruction/$E.json" ] || continue
     [ -n "$(find "$RAW/data/$E.hdf5" -mmin -2)" ] && continue          # still being written
     LIB=skill_library_s2gt; [ "$WRIST" = 1 ] && LIB=skill_library_wrist
-    [ "${REDO:-0}" != 1 ] && [ -f "$ROOT/$LIB/$t/$E/$TAG/skill_library.json" ] && continue
+    [ "${REDO:-0}" != 1 ] && [ -f "$ROOT/$LIB/$t/$E/$LIB_TAG/skill_library.json" ] && continue
     JOBLIST+=("$t $i $RAW")
   done
 done
@@ -57,7 +61,7 @@ echo "${#JOBLIST[@]} episodes to do: $RAWC (config $CONFIG) -> $ROOT, Stage 1 $B
 one() {
   local t=$1 i=$2 RAW=$3 E; E=$(printf episode_%07d "$i")
   local ST=$ROOT/robotwin_states/$t/$E V=$ROOT/robotwin_views_masked/$t/$E
-  local C=$ROOT/skill_coarse/$t/$E/$TAG.json F=$ROOT/skill_library_s2gt/$t/$E/$TAG L=logs/phase_split/gt_$NS/${t}_$E.log
+  local C=$ROOT/skill_coarse/$t/$E/$TAG.json F=$ROOT/skill_library_s2gt/$t/$E/$LIB_TAG L=logs/phase_split/gt_$NS/${t}_$E.log
   local new=${REDO:-0}
   local wd=(); [ "$WRIST" = 1 ] && wd=(--wrist-depth "$STRIDE")
   if [ ! -f "$ST/states.npz" ] || { [ "$WRIST" = 1 ] && [ ! -f "$ST/wrist_depth.npz" ]; } || [ "$new" = 1 ]; then
@@ -76,7 +80,7 @@ one() {
         >> "$L" 2>&1 || { echo "$t $E stage 0/1 failed ($L)"; return; }
   fi
   local media=(); [ "$MEDIA" = 1 ] || media=(--no-media)
-  $PY scripts/phase_split/skill_refine.py --coarse "$C" --states "$ST" --out "$F" "${media[@]}" \
+  $PY scripts/phase_split/skill_refine.py --coarse "$C" --states "$ST" --out "$F" "${media[@]}" $REFINE_OVERRIDES \
       >> "$L" 2>&1 || { echo "$t $E stage 2 failed ($L)"; return; }
   if [ "$WRIST" = 1 ]; then
     local W=$ROOT/wrist_signals/$t/$E
@@ -92,7 +96,7 @@ one() {
 }
 # deepseek is hosted: its base_url comes from configs/video_segment.yaml, not the local server's
 BS_URL=$BASE_URL; [ "$BACKEND" = deepseek ] && BS_URL=https://api.deepseek.com/v1
-export -f one; export PY TAG GPU CONFIG NS ROOT BACKEND BS_URL MEDIA REDO WRIST STRIDE WRIST_OVERRIDES
+export -f one; export PY TAG LIB_TAG REFINE_OVERRIDES GPU CONFIG NS ROOT BACKEND BS_URL MEDIA REDO WRIST STRIDE WRIST_OVERRIDES
 printf '%s\n' "${JOBLIST[@]}" | xargs -P "$JOBS" -I{} bash -c 'one $@' _ {}
 [ "$WRIST" = 1 ] && $PY scripts/phase_split/compare_contact_estimate.py --tag "$TAG" --gt-lib $ROOT/skill_library_s2gt \
     --est-lib $ROOT/skill_library_wrist --states $ROOT/robotwin_states --signals $ROOT/wrist_signals \
