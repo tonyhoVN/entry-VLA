@@ -249,3 +249,12 @@ def test_segment_arrays_continuous_gripper_command_is_closedness():
     np.testing.assert_array_equal(act_b[:, 9], [0, 1, 1, 1, 1, 1])
     with pytest.raises(ValueError):
         ex.segment_arrays(S, "right", 0, 5, 0.04, gripper_cmd="half")
+
+
+def test_strip_arm_phrase_removes_arm_name_keeps_scene_side():
+    assert ex.strip_arm_phrase("pick up the red block with the right arm") == "pick up the red block"
+    assert ex.strip_arm_phrase("place the shoe into the box using the left arm") == "place the shoe into the box"
+    assert ex.strip_arm_phrase("place the red block on the left") == "place the red block on the left"
+    assert ex.strip_arm_phrase("pick up the left shoe") == "pick up the left shoe"
+    with pytest.raises(ValueError):
+        ex.strip_arm_phrase("left arm picks up the mug")

@@ -53,6 +53,7 @@ import collections
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -153,6 +154,22 @@ def split_of(i, val_eps, test_eps):
     return "val" if i in val_eps else "test" if i in test_eps else "train"
 
 
+# An arm-naming phrase in a VLM instruction ("... with the left arm", "... using the right hand"). Only the phrase
+# that names the acting arm is removed; scene words like "the left shoe" or "on the left of the table" stay, because
+# they describe the object or goal place, not which arm moves.
+ARM_PHRASE = re.compile(r"\s*,?\s*\b(?:with|using|by)\s+(?:the\s+)?(?:left|right)\s+(?:arm|hand|gripper)\b", re.I)
+ARM_WORD = re.compile(r"\b(?:left|right)\s+(?:arm|hand|gripper)\b", re.I)
+
+
+def strip_arm_phrase(prompt):
+    """Prompt without its arm-naming phrase(s), whitespace collapsed. Raises if an arm name is still left over
+    (a phrasing this rule does not cover), so a prompt that names the arm never reaches a no-arm dataset."""
+    out = " ".join(ARM_PHRASE.sub("", prompt).split())
+    if ARM_WORD.search(out):
+        raise ValueError(f"prompt still names an arm after stripping: {prompt!r} -> {out!r}")
+    return out
+
+
 def parse_alias(s):
     return dict(kv.split("=", 1) for kv in s.split(",") if kv)
 
@@ -167,6 +184,12 @@ def full_episode_segments(lib, task, ep, i, st, n_frames):
                     "prompt": lib.get("instruction") or task, "start_frame": 0, "end_frame": int(n_frames) - 1,
                     "entry_frame": 0, "pre_entry_frames": 0, "pre_entry_lower_bound": 0, "pre_entry_phase": None})
     return out
+
+
+def prompt_of(sk, a):
+    """Skill prompt: the VLM vla_instruction (or the skill name); --strip-arm-phrases removes "with the left arm"."""
+    p = sk.get("vla_instruction") or sk["skill"]
+    return strip_arm_phrase(p) if getattr(a, "strip_arm_phrases", False) else p
 
 
 def collect(a):
@@ -225,7 +248,7 @@ def collect(a):
                 s0, lo, prev = pre_entry_start(s, sk, runs_of_arm.get(sk["arm"], []), getattr(a, "pre_entry_frames", 0))
                 segs.append({"task": task, "episode": ep, "episode_index": i, "states": st, "skill_id": sk["id"],
                              "run": r, "skill": alias.get(sk["skill"], sk["skill"]), "arm": sk["arm"], "label": sk.get("label"),
-                             "coordination": sk.get("coordination"), "prompt": sk.get("vla_instruction") or sk["skill"],
+                             "coordination": sk.get("coordination"), "prompt": prompt_of(sk, a),
                              "start_frame": int(s0), "end_frame": int(e), "entry_frame": int(s),
                              "pre_entry_frames": int(s - s0), "pre_entry_lower_bound": int(lo),
                              "pre_entry_phase": prev, "library_tag": path.split(os.sep)[-2]})
@@ -259,6 +282,9 @@ def main():
                     help="start segments up to this many frames before the entry (0 = at the entry)")
     ap.add_argument("--cameras", default="wrist,head", help="wrist (skill arm) and/or head (egocentric)")
     ap.add_argument("--no-arm-prompt", action="store_true", help="prompt without the 'left arm: ' prefix")
+    ap.add_argument("--strip-arm-phrases", action="store_true",
+                    help="also remove arm-naming phrases inside the instruction ('with the left arm'); scene words "
+                         "('the left shoe', 'on the left') stay; errors if an arm name would remain")
     ap.add_argument("--image-hw", type=int, nargs=2, default=[240, 320], metavar=("H", "W"))
     ap.add_argument("--fps", type=int, default=17, help="LeRobot fps label (RoboTwin frames are 0.06 s apart)")
     ap.add_argument("--min-frames", type=int, default=5, help="drop segments shorter than this")
@@ -303,7 +329,11 @@ def main():
                       "episodes": len({(s["task"], s["episode"]) for s in segs}), "dropped_short": len(short),
                       "dropped_long": dict(collections.Counter(s["task"] for s in long_)),
                       "skipped": dict(skipped), "arm": count("arm"), "skill": count("skill"), "label": count("label"),
-                      "coordination": count("coordination"), "task": count("task")}, indent=1))
+                      "coordination": count("coordination"), "task": count("task"),
+                      # prompts still naming an arm ("left arm") vs only a scene side ("on the left")
+                      "prompts_naming_arm": sum(bool(ARM_WORD.search(s["prompt"])) for s in segs),
+                      "prompts_with_left_right_word": sum(bool(re.search(r"\b(left|right)\b", s["prompt"], re.I))
+                                                          for s in segs)}, indent=1))
     if a.dry_run:
         return
     if not a.repo_id:
@@ -352,7 +382,7 @@ def main():
         print(f"{task}/{ep}: {len(group)} segments ({len(index)}/{len(segs)})", flush=True)
     meta = {"split": a.split, "val_eps": a.val_eps, "test_eps": a.test_eps, "skill_alias": a.skill_alias, "frame": a.frame, "pre_entry_frames": a.pre_entry_frames,
             "full_episode": a.full_episode, "max_train_eps": a.max_train_eps, "libraries": a.libraries, "tag": a.tag,
-            "cameras": cams, "arm_prompt": not a.no_arm_prompt,
+            "cameras": cams, "arm_prompt": not a.no_arm_prompt, "strip_arm_phrases": a.strip_arm_phrases,
             "labels": a.labels, "coordination": a.coordination, "min_max_frames": [a.min_frames, a.max_frames],
             "dropped_long": [{k: s[k] for k in ("task", "episode", "skill_id", "start_frame", "end_frame")} for s in long_], "image_hw": [H, W], "fps_label": a.fps,
             "step_s": a.step_s, "state": "measured TCP [xyz, rot6d, gripper closedness]",

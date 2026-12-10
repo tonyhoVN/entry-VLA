@@ -11,12 +11,13 @@
 #      TASK (place_mug_cardbox), LIB (data/entry_process/fr3duo_soft/skill_library_s2gt), STATES
 #      (data/entry_process/fr3duo_soft/robotwin_states), VAL_EPS (14,16,18), TEST_EPS (11,13,17),
 #      EXPORT_ARGS ("--frame entry"; e.g. "--frame world --pre-entry-frames 10"), STAGES ("export dry train eval"),
-#      LOG (logs/smolvla/<NAME>). Writes $LOG/done or $LOG/failed at the end.
+#      LOG (logs/smolvla/<NAME>), SPLITS (train val test; "train val" when there is no test split). Writes $LOG/done or
+#      $LOG/failed at the end.
 set -eo pipefail
 : "${CFG:?set CFG}" "${NAME:?set NAME}"
 TASK=${TASK:-place_mug_cardbox}; LIB=${LIB:-data/entry_process/fr3duo_soft/skill_library_s2gt}
-STATES=${STATES:-data/entry_process/fr3duo_soft/robotwin_states}; VAL_EPS=${VAL_EPS:-14,16,18}; TEST_EPS=${TEST_EPS:-11,13,17}
-EXPORT_ARGS=${EXPORT_ARGS:---frame entry}; STAGES=${STAGES:-export dry train eval}; LOG=${LOG:-logs/smolvla/$NAME}
+STATES=${STATES:-data/entry_process/fr3duo_soft/robotwin_states}; VAL_EPS=${VAL_EPS:-14,16,18}; TEST_EPS=${TEST_EPS-11,13,17}  # TEST_EPS= (empty) = no test split
+EXPORT_ARGS=${EXPORT_ARGS:---frame entry}; SPLITS=${SPLITS:-train val test}; STAGES=${STAGES:-export dry train eval}; LOG=${LOG:-logs/smolvla/$NAME}
 OPENPI=~/ws_tony/openpi/.venv/bin/python; PY=~/miniconda3/envs/smolvla/bin/python
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 mkdir -p "$LOG"; rm -f "$LOG/done" "$LOG/failed"
@@ -27,11 +28,11 @@ echo "$(date) CFG=$CFG NAME=$NAME RUN=$RUN STAGES=$STAGES"
 for st in $STAGES; do
   case $st in
     export)
-      for s in train val test; do
+      for s in $SPLITS; do
         # shellcheck disable=SC2086
         HF_LEROBOT_HOME=data/smolvla $OPENPI scripts/pi05/export_pi05_skill_lerobot.py --libraries "$LIB" \
           --tag qwen38_skill_v1 --states "$STATES" --tasks "$TASK" --labels grounded --val-eps "$VAL_EPS" \
-          --test-eps "$TEST_EPS" --skill-alias insert=place --cameras wrist,head $EXPORT_ARGS \
+          ${TEST_EPS:+--test-eps "$TEST_EPS"} --skill-alias insert=place --cameras wrist,head $EXPORT_ARGS \
           --split $s --repo-id "local/${NAME}_$s" > "$LOG/export_$s.log" 2>&1
         echo "$(date +%T) export $s: $(tail -1 "$LOG/export_$s.log")"
       done ;;

@@ -1,0 +1,55 @@
+# One multi-skill, single-arm SmolVLA for 5 RoboTwin fr3-duo-soft tasks (sim, RGB wrist + head), 100k steps, prompts
+# that never name the arm (for cross-embodiment use). Tasks (20 demos each, s2gt skill library, label "grounded"):
+#   place_dual_shoes, hanging_mug, blocks_ranking_rgb, place_container_plate (raw: demo_robodojo_fr3duo_soft, arms start
+#   at the RoboTwin home pose) and place_mug_cardbox (raw: demo_custom_fr3duo_soft "d1104", arms start at the fr3
+#   ready pose). Each states.json names its own raw folder, so one export covers both sources.
+# Split by demo (scene seed): val = episodes 18-19 of every task, train = 0-17; no test split.
+# Frame: entry (state and actions in the TCP frame at the segment's first step), segments start at the entry.
+# Prompt: the skill's VLM instruction, no "<arm> arm: " prefix (--no-arm-prompt) and with arm phrases such as
+#   "with the left arm" removed (--strip-arm-phrases). Scene words that say where an object is ("the left shoe",
+#   "place the red block on the left") are kept: they define the goal, they do not pick the arm.
+# Gripper (CLAUDE.md convention): binary state (1 = opening > 0.5 mm below the 0.08 m max) and direction action
+#   (1 = fingers move inward, 0 = outward, else the previous command). Stored in the checkpoint contract.
+# Hyperparameters: the d1104 no-arm preset (smolvla_place_mug_cardbox_d1104_noarm_s5000.yaml) with 100k steps.
+# Launch (server, entry-VLA root, in tmux):
+#   CFG=configs/train/smolvla_fr3duo_soft_5task_noarm_s100000.yaml NAME=fr3duo_soft_5task_noarm_skill_wristhead \
+#   TASK=place_dual_shoes,hanging_mug,blocks_ranking_rgb,place_container_plate,place_mug_cardbox \
+#   VAL_EPS=18-19 TEST_EPS= SPLITS="train val" EXPORT_ARGS="--frame entry --no-arm-prompt --strip-arm-phrases" \
+#   bash scripts/smolvla/run_export_train_eval.sh
+# Paths relative to the entry-VLA root on the server. Flags override.
+train:            # scripts/smolvla/train_smolvla_skill.py
+  train_root: data/smolvla/local/fr3duo_soft_5task_noarm_skill_wristhead_train
+  val_root: data/smolvla/local/fr3duo_soft_5task_noarm_skill_wristhead_val
+  checkpoint: lerobot/smolvla_base
+  cameras: [wrist, head]
+  horizon: 16                   # 16 x 0.06 s = 0.96 s
+  gripper_state: binary         # 1 = opening < max - closed_margin_m
+  closed_margin_m: 0.0005
+  gripper_action: direction     # inward = close, outward = open
+  gripper_motion_eps_m: 0.0001  # opening change per 0.06 s step below which the previous command holds
+  gripper_max_opening_m: 0.08   # both fingers (2 x export --finger-max-opening 0.04)
+  steps: 100000
+  batch_size: 8
+  grad_accum: 4                 # effective batch 32
+  lr: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 1000
+  weight_decay: 1.0e-10
+  grad_clip: 10.0
+  precision: bf16
+  freeze_vision_encoder: 1      # lerobot SmolVLA fine-tuning defaults: action expert + state projection trained
+  train_expert_only: 1
+  device: cuda:0                # server GPU 0 (GPU 1 is used by another user)
+  seed: 0
+  num_workers: 4
+  log_every: 50
+  save_every: 10000
+  run_dir: runs/smolvla/fr3duo_soft_5task_noarm_wristhead_bingrip_h16_s100000_seed0
+
+eval:             # scripts/smolvla/eval_smolvla_skill_offline.py
+  splits:
+    - val=data/smolvla/local/fr3duo_soft_5task_noarm_skill_wristhead_val
+  device: cuda:0
+  batch_size: 16
+  stride: 1
+  seed: 0
